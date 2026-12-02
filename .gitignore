@@ -12,3 +12,5 @@
 dist/
 # private planning notes
 /docs/
+# test programs built by tests/*/build.sh
+tests/uwp/uwp.exe
