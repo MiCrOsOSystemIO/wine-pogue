@@ -16,3 +16,4 @@ dist/
 tests/uwp/uwp.exe
 # Python bytecode caches
 __pycache__/
+NOTES.md
