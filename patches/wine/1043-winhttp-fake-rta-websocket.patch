@@ -1,0 +1,232 @@
+Subject: winhttp: answer Xbox Live's real-time activity websocket in the fake
+
+libHttpClient (GDK games) opens rta.xboxlive.com through WinHTTP.  The fake connection answered the upgrade with an
+ordinary response, so it never connected and the games retried it.  It is now accepted and the websocket served in
+memory: subscriptions are acknowledged, pings and the close answered, and friends list events delivered.
+diff --git a/dlls/winhttp/net.c b/dlls/winhttp/net.c
+--- a/dlls/winhttp/net.c
++++ b/dlls/winhttp/net.c
+@@ -290,6 +290,7 @@
+  * (WINE_UWP_XBL_FAKE=0, WINE_UWP_OFFLINE, WINE_UWP_BLOCK_NET). */
+ static BOOL (CDECL *pxbl_fake_response)( const WCHAR *, const WCHAR *, const char *, size_t, DWORD *, char **, size_t * );
+ static void (CDECL *pxbl_fake_free)( void * );
++static BOOL (CDECL *pxbl_rta)( struct xbl_rta *, const char *, char *, unsigned int );
+ 
+ static BOOL env_set( const WCHAR *name )
+ {
+@@ -305,6 +306,7 @@
+     {
+         pxbl_fake_response = (void *)GetProcAddress( msxml3, "__wine_xbl_fake_response" );
+         pxbl_fake_free = (void *)GetProcAddress( msxml3, "__wine_xbl_fake_free" );
++        pxbl_rta = (void *)GetProcAddress( msxml3, "__wine_xbl_rta" );
+     }
+     return TRUE;
+ }
+@@ -363,6 +365,111 @@
+     buf[conn->fake_out_len] = 0;
+ }
+ 
++/* a frame to the websocket's client (unmasked, as a server's are), after what it hasn't read yet */
++static void fake_ws_queue( struct netconn *conn, unsigned char opcode, const char *data, size_t len )
++{
++    size_t left = conn->fake_in ? conn->fake_in_len - conn->fake_in_pos : 0, head = len < 126 ? 2 : 4;
++    unsigned char *buf;
++
++    if (len > 0xffff || !(buf = malloc( left + head + len ))) return;
++    if (left) memcpy( buf, conn->fake_in + conn->fake_in_pos, left );
++    buf[left] = 0x80 | opcode;
++    if (len < 126) buf[left + 1] = len;
++    else
++    {
++        buf[left + 1] = 126;
++        buf[left + 2] = len >> 8;
++        buf[left + 3] = len;
++    }
++    memcpy( buf + left + head, data, len );
++    free( conn->fake_in );
++    conn->fake_in = (char *)buf;
++    conn->fake_in_pos = 0;
++    conn->fake_in_len = left + head + len;
++}
++
++/* the whole frames the client has sent: real-time activity subscriptions, pings and the close */
++static void fake_ws_receive( struct netconn *conn )
++{
++    for (;;)
++    {
++        unsigned char *p = (unsigned char *)conn->fake_out, *mask;
++        size_t have = conn->fake_out_len, head = 2, len, i;
++        char reply[1200], *data;
++
++        if (have < 2) return;
++        len = p[1] & 0x7f;
++        if (len == 126)
++        {
++            if (have < 4) return;
++            len = p[2] << 8 | p[3];
++            head = 4;
++        }
++        else if (len == 127)
++        {
++            if (have < 10 || p[2] || p[3] || p[4] || p[5] || p[6]) return;
++            len = (size_t)p[7] << 16 | p[8] << 8 | p[9];
++            head = 10;
++        }
++        if (!(p[1] & 0x80) || have < head + 4 + len) return;
++        mask = p + head;
++        data = conn->fake_out + head + 4;
++        for (i = 0; i < len; i++) data[i] ^= mask[i % 4];
++
++        switch (p[0] & 0x0f)
++        {
++        case 1:   /* a message, in one frame as libHttpClient sends them */
++        {
++            char *text = malloc( len + 1 );
++            if (!text) break;
++            memcpy( text, data, len );
++            text[len] = 0;
++            if (pxbl_rta && pxbl_rta( &conn->fake_rta, text, reply, sizeof(reply) ))
++                fake_ws_queue( conn, 1, reply, strlen( reply ) );
++            free( text );
++            break;
++        }
++        case 8:   /* close */
++            fake_ws_queue( conn, 8, data, min( len, 2 ) );
++            break;
++        case 9:   /* ping */
++            fake_ws_queue( conn, 10, data, min( len, 125 ) );
++            break;
++        }
++        conn->fake_out_len -= head + 4 + len;
++        memmove( conn->fake_out, conn->fake_out + head + 4 + len, conn->fake_out_len );
++    }
++}
++
++/* waits for something to give the websocket's client, looking for events meanwhile */
++static DWORD fake_ws_recv( struct netconn *conn, void *buf, size_t len, int flags, int *recvd )
++{
++    char event[1200];
++
++    AcquireSRWLockExclusive( &conn->fake_lock );
++    while (!conn->fake_in && !conn->fake_closed)
++    {
++        if (!SleepConditionVariableSRW( &conn->fake_cv, &conn->fake_lock, 2000, 0 ))
++        {
++            while (pxbl_rta && pxbl_rta( &conn->fake_rta, NULL, event, sizeof(event) ))
++                fake_ws_queue( conn, 1, event, strlen( event ) );
++        }
++    }
++    if (conn->fake_in)
++    {
++        *recvd = min( len, conn->fake_in_len - conn->fake_in_pos );
++        memcpy( buf, conn->fake_in + conn->fake_in_pos, *recvd );
++        if (!(flags & MSG_PEEK)) conn->fake_in_pos += *recvd;
++        if (conn->fake_in_pos == conn->fake_in_len)
++        {
++            free( conn->fake_in );
++            conn->fake_in = NULL;
++        }
++    }
++    ReleaseSRWLockExclusive( &conn->fake_lock );
++    return ERROR_SUCCESS;
++}
++
+ /* the request sent so far, answered once it is whole (its headers, and as much body as Content-Length says) */
+ static void fake_answer( struct netconn *conn )
+ {
+@@ -405,6 +512,39 @@
+         snprintf( url, sizeof(url), "https://%s%s", host, target );
+         MultiByteToWideChar( CP_UTF8, 0, url, -1, urlW, ARRAY_SIZE(urlW) );
+     }
++    /* a real-time activity websocket (libHttpClient opens one for Xbox Live's live updates) */
++    if (pxbl_rta && !_strnicmp( host, "rta.", 4 ))
++    {
++        BOOL upgrade = FALSE;
++        char protocol[64] = "";
++
++        for (p = conn->fake_out; p < end; p = line_end + 2)
++        {
++            if (!(line_end = strstr( p, "\r\n" ))) break;
++            if (!_strnicmp( p, "Upgrade:", 8 )) upgrade = TRUE;
++            else if (!_strnicmp( p, "Sec-WebSocket-Protocol:", 23 ))
++            {
++                for (p += 23; *p == ' '; p++) ;
++                snprintf( protocol, sizeof(protocol), "Sec-WebSocket-Protocol: %.*s\r\n", (int)(line_end - p), p );
++            }
++        }
++        if (upgrade)
++        {
++            snprintf( head, sizeof(head), "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
++                      "Connection: Upgrade\r\n%s\r\n", protocol );
++            free( conn->fake_in );
++            if ((conn->fake_in = strdup( head )))
++            {
++                conn->fake_in_len = strlen( head );
++                conn->fake_in_pos = 0;
++                conn->fake_ws = TRUE;
++            }
++            free( conn->fake_out );
++            conn->fake_out = NULL;
++            conn->fake_out_len = 0;
++            return;
++        }
++    }
+     if (!pxbl_fake_response( methodW, urlW, body_len ? conn->fake_out + head_len : NULL, body_len, &status, &reply,
+                              &reply_len ))
+     {
+@@ -629,7 +769,11 @@
+ 
+     if (conn->fake)
+     {
++        AcquireSRWLockExclusive( &conn->fake_lock );
+         fake_send( conn, msg, len );
++        if (conn->fake_ws) fake_ws_receive( conn );
++        ReleaseSRWLockExclusive( &conn->fake_lock );
++        WakeAllConditionVariable( &conn->fake_cv );
+         *sent = len;
+         return ERROR_SUCCESS;
+     }
+@@ -774,6 +918,7 @@
+     *recvd = 0;
+     if (!len) return ERROR_SUCCESS;
+ 
++    if (conn->fake && conn->fake_ws) return fake_ws_recv( conn, buf, len, flags, recvd );
+     if (conn->fake)
+     {
+         if (!conn->fake_in) fake_answer( conn );
+@@ -844,7 +989,14 @@
+ {
+     SOCKET socket;
+ 
+-    if (conn->fake) return;
++    if (conn->fake)
++    {
++        AcquireSRWLockExclusive( &conn->fake_lock );
++        conn->fake_closed = TRUE;
++        ReleaseSRWLockExclusive( &conn->fake_lock );
++        WakeAllConditionVariable( &conn->fake_cv );
++        return;
++    }
+     socket = InterlockedExchange( (LONG *)&conn->socket, -1 );
+     closesocket( socket );
+ }
+diff --git a/dlls/winhttp/winhttp_private.h b/dlls/winhttp/winhttp_private.h
+--- a/dlls/winhttp/winhttp_private.h
++++ b/dlls/winhttp/winhttp_private.h
+@@ -123,6 +123,16 @@
+     BOOL fake;
+     char *fake_out, *fake_in;
+     size_t fake_out_len, fake_in_len, fake_in_pos;
++    /* an rta.xboxlive.com websocket among them: what was sent is read as its frames, the reply is queued as ours */
++    BOOL fake_ws, fake_closed;
++    SRWLOCK fake_lock;
++    CONDITION_VARIABLE fake_cv;
++    struct xbl_rta
++    {
++        UINT32 next_subscription;
++        UINT32 friends_subscription;
++        char friends[1024];
++    } fake_rta;   /* the same in msxml3/xbl_rta.c */
+ };
+ 
+ struct header

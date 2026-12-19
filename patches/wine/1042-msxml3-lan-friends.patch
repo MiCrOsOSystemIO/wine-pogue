@@ -1,0 +1,588 @@
+Subject: msxml3: the other wine-pogue players on the network are Minecraft's online friends
+
+While Minecraft runs, the fake Xbox Live broadcasts the player's XUID and gamertag on the local network (UDP 47584)
+and lists the other copies doing the same in the people endpoints, as friends who are online.  Real-time activity
+subscribers to the friends list (the UWP websocket here) are told when one appears or leaves.  Nothing leaves the
+local network.  WINE_UWP_LAN_FRIENDS=0 turns it off, as do the switches that turn off the fake.
+diff --git a/dlls/msxml3/Makefile.in b/dlls/msxml3/Makefile.in
+--- a/dlls/msxml3/Makefile.in
++++ b/dlls/msxml3/Makefile.in
+@@ -1,6 +1,6 @@
+ MODULE    = msxml3.dll
+ IMPORTS   = $(XSLT_PE_LIBS) $(XML2_PE_LIBS) uuid urlmon shlwapi oleaut32 ole32 user32 advapi32
+-DELAYIMPORTS = winhttp bcrypt
++DELAYIMPORTS = winhttp bcrypt ws2_32
+ EXTRAINCL = $(XSLT_PE_CFLAGS) $(XML2_PE_CFLAGS)
+ 
+ VER_FILEDESCRIPTION_STR = "Wine MSXML 3.0"
+@@ -23,7 +23,9 @@
+ 	factory.c \
+ 	httprequest.c \
+ 	httprequest2.c \
++	lan_friends.c \
+ 	xbl_fake.c \
++	xbl_rta.c \
+ 	main.c \
+ 	mc_fake.c \
+ 	msxml.mc \
+diff --git a/dlls/msxml3/msxml3.spec b/dlls/msxml3/msxml3.spec
+--- a/dlls/msxml3/msxml3.spec
++++ b/dlls/msxml3/msxml3.spec
+@@ -8,6 +8,7 @@
+ 
+ @ cdecl __wine_xbl_fake_response(wstr wstr ptr long ptr ptr ptr) xbl_fake_response
+ @ cdecl __wine_xbl_fake_free(ptr) xbl_fake_free
++@ cdecl __wine_xbl_rta(ptr str ptr long) xbl_rta
+ @ stdcall -private DllCanUnloadNow()
+ @ stdcall -private DllGetClassObject(ptr ptr ptr)
+ @ stdcall -private DllRegisterServer()
+diff --git a/dlls/msxml3/xbl_fake.c b/dlls/msxml3/xbl_fake.c
+--- a/dlls/msxml3/xbl_fake.c
++++ b/dlls/msxml3/xbl_fake.c
+@@ -833,6 +833,59 @@
+     sb_add( sb, "}}}" );
+ }
+ 
++/* the name of the player with this XUID: the signed-in one's, a friend's on the network, or a placeholder */
++static const char *name_of( const char *xuid, const char *own_xuid, const char *own_name, char *buf, size_t size )
++{
++    struct lan_friend list[LAN_MAX_FRIENDS];
++    unsigned int i, n;
++
++    if (!strcmp( xuid, own_xuid )) return own_name;
++    n = lan_friends_list( list, ARRAY_SIZE(list) );
++    for (i = 0; i < n; i++)
++    {
++        if (strcmp( list[i].xuid, xuid )) continue;
++        snprintf( buf, size, "%s", list[i].name );
++        return buf;
++    }
++    return "Player";
++}
++
++/* The people list (friends, followed players): the other wine-pogue players on the network, online in Minecraft.
++ * wanted, unless NULL: only these (the XUIDs a request names) */
++static void add_people( struct sbuf *sb, char wanted[][64], unsigned int wanted_count )
++{
++    struct lan_friend list[LAN_MAX_FRIENDS];
++    unsigned int i, j, n = lan_friends_list( list, ARRAY_SIZE(list) ), count = 0;
++
++    sb_add( sb, "{\"people\":[" );
++    for (i = 0; i < n; i++)
++    {
++        if (wanted)
++        {
++            for (j = 0; j < wanted_count && strcmp( wanted[j], list[i].xuid ); j++) ;
++            if (j == wanted_count) continue;
++        }
++        sb_add( sb, "%s{\"xuid\":\"%s\",\"isFavorite\":false,\"isFollowingCaller\":true,\"isFollowedByCaller\":true,"
++                    "\"isIdentityShared\":false,\"isFriend\":true,\"displayName\":\"", count++ ? "," : "", list[i].xuid );
++        json_escape( sb, list[i].name );
++        sb_add( sb, "\",\"gamertag\":\"" );
++        json_escape( sb, list[i].name );
++        sb_add( sb, "\",\"modernGamertag\":\"" );
++        json_escape( sb, list[i].name );
++        sb_add( sb, "\",\"uniqueModernGamertag\":\"" );
++        json_escape( sb, list[i].name );
++        sb_add( sb, "\",\"modernGamertagSuffix\":\"\",\"realName\":\"\",\"gamerScore\":\"0\",\"xboxOneRep\":\"GoodPlayer\","
++                    "\"displayPicRaw\":\"https://images-eds-ssl.xboxlive.com/image?url=friend&format=png\",\"useAvatar\":false,"
++                    "\"preferredColor\":{\"primaryColor\":\"107c10\",\"secondaryColor\":\"0e6b0e\",\"tertiaryColor\":\"0b5a0b\"},"
++                    "\"presenceState\":\"Online\",\"presenceText\":\"Minecraft\",\"presenceDevices\":null,"
++                    "\"presenceDetails\":[{\"IsBroadcasting\":false,\"Device\":\"WindowsOneCore\",\"PresenceText\":\"Minecraft\","
++                    "\"State\":\"Active\",\"TitleId\":\"896928775\",\"IsPrimary\":true,\"IsGame\":true}],"
++                    "\"titleHistory\":null,\"multiplayerSummary\":{\"InMultiplayerSession\":0,\"InParty\":0},"
++                    "\"isBroadcasting\":false}" );
++    }
++    sb_add( sb, "],\"totalCount\":%u}", count );
++}
++
+ /* frees a body xbl_fake_response made, for other DLLs (__wine_xbl_fake_free), whose heap may not be this one's */
+ void CDECL xbl_fake_free( void *body )
+ {
+@@ -842,7 +895,7 @@
+ BOOL xbl_fake_response( const WCHAR *method_w, const WCHAR *url_w, const char *req, size_t req_len, DWORD *status,
+                         char **body, size_t *body_len )
+ {
+-    char host[128], name[64], xuid[32], issued[40], expires[40], url[1024], path[1024], method[16];
++    char host[128], name[64], other[64], xuid[32], issued[40], expires[40], url[1024], path[1024], method[16];
+     char ids[24][64], settings[48][64];
+     struct sbuf sb = { 0 };
+     unsigned int i, n, ns;
+@@ -861,6 +914,7 @@
+     time_string( issued, sizeof(issued), 0 );
+     time_string( expires, sizeof(expires), 1 );
+     *status = 200;
++    lan_friends_start();
+ 
+     if (mc_fake_host( host )) route = mc_fake_response( host, method, path, req, status, &sb );
+     else if (!strncmp( host, "images-eds", 10 ))
+@@ -877,7 +931,7 @@
+         /* the player's own picture (WINE_UWP_GAMERPIC): the gamer picture URLs the fake gives out */
+         if ((strstr( path, "url=gamerpic" ) || strstr( path, "url=default" )) && (sb.data = read_gamerpic( &sb.len )))
+             route = "gamerpic";
+-        else if (strstr( path, "url=gamerpic" ) || strstr( path, "url=default" ))
++        else if (strstr( path, "url=gamerpic" ) || strstr( path, "url=default" ) || strstr( path, "url=friend" ))
+         {
+             /* without one of the player's own, the default picture rather than an empty one */
+             if (!(sb.data = malloc( sizeof(default_gamerpic_png) ))) return FALSE;
+@@ -900,7 +954,7 @@
+         char who[32];
+ 
+         route = "gamercard";
+-        if (start && sscanf( start, "/users/xuid(%31[0-9])", who ) == 1 && strcmp( who, xuid )) gamertag = "Player";
++        if (start && sscanf( start, "/users/xuid(%31[0-9])", who ) == 1) gamertag = name_of( who, xuid, name, other, sizeof(other) );
+         sb_add( &sb, "{\"gamertag\":\"" );
+         json_escape( &sb, gamertag );
+         sb_add( &sb, "\",\"name\":\"\",\"location\":\"\",\"bio\":\"\",\"gamerscore\":0,\"tier\":\"Gold\",\"motto\":\"\","
+@@ -919,7 +973,7 @@
+         for (i = 0; i < n; i++)
+         {
+             if (i) sb_add( &sb, "," );
+-            add_profile_user( &sb, ids[i], !strcmp( ids[i], xuid ) ? name : "Player", settings, ns );
++            add_profile_user( &sb, ids[i], name_of( ids[i], xuid, name, other, sizeof(other) ), settings, ns );
+         }
+         sb_add( &sb, "]}" );
+     }
+@@ -964,11 +1018,20 @@
+     {
+         route = "social";
+         if (strstr( path, "/summary" ))
+-            sb_add( &sb, "{\"targetFollowingCount\":0,\"targetFollowerCount\":0,\"isCallerFollowingTarget\":false,\"isTargetFollowingCaller\":false,"
++        {
++            struct lan_friend list[LAN_MAX_FRIENDS];
++            n = lan_friends_list( list, ARRAY_SIZE(list) );
++            sb_add( &sb, "{\"targetFollowingCount\":%u,\"targetFollowerCount\":%u,\"isCallerFollowingTarget\":false,\"isTargetFollowingCaller\":false,"
+                          "\"hasCallerMarkedTargetAsFavorite\":false,\"hasCallerMarkedTargetAsIdentityShared\":false,\"legacyFriendStatus\":\"\","
+-                         "\"availablePeopleSlots\":null,\"recentChangeCount\":0,\"watermark\":\"\"}" );
++                         "\"availablePeopleSlots\":null,\"recentChangeCount\":0,\"watermark\":\"\"}", n, n );
++        }
++        else if (!strcmp( method, "POST" ) && (strstr( path, "/people/xuids" ) || strstr( path, "/people/batch" )))
++        {
++            n = json_strings( req, "xuids", ids, ARRAY_SIZE(ids) );
++            add_people( &sb, ids, n );
++        }
+         else if (!strcmp( method, "GET" ) || strstr( path, "/people" ))
+-            sb_add( &sb, "{\"people\":[],\"totalCount\":0}" );
++            add_people( &sb, NULL, 0 );
+     }
+     else if (!strncmp( host, "titlehub.", 9 ))
+     {
+diff --git a/dlls/msxml3/xbl_fake.h b/dlls/msxml3/xbl_fake.h
+--- a/dlls/msxml3/xbl_fake.h
++++ b/dlls/msxml3/xbl_fake.h
+@@ -13,3 +13,15 @@
+ extern BOOL mc_fake_host( const char *host );
+ extern const char *mc_fake_response( const char *host, const char *method, const char *path, const char *req,
+                                      DWORD *status, struct sbuf *sb );
++
++/* lan_friends.c: the other wine-pogue players on the network with Minecraft open */
++#define LAN_MAX_FRIENDS 32
++
++struct lan_friend
++{
++    char xuid[21];
++    char name[48];
++};
++
++void lan_friends_start(void);
++unsigned int lan_friends_list( struct lan_friend *out, unsigned int max );
+diff --git a/dlls/msxml3/lan_friends.c b/dlls/msxml3/lan_friends.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/msxml3/lan_friends.c
+@@ -0,0 +1,178 @@
++/*
++ * Friends on the local network: the other wine-pogue players with Minecraft open, for the fake Xbox Live's friends list.
++ *
++ * While the game runs, its player's XUID and gamertag are broadcast on the local network every few seconds, and the
++ * ones other copies broadcast are kept until they stop.  Nothing else is sent, and nothing leaves the network
++ * (broadcasts are not routed).  WINE_UWP_LAN_FRIENDS=0 turns it off, as do the switches that turn off the fake itself.
++ */
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "winsock2.h"
++#include "ws2tcpip.h"
++#include "mstcpip.h"
++#include "windef.h"
++#include "winbase.h"
++#include "wine/debug.h"
++#include "xbl_fake.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(msxml);
++
++#define LAN_PORT      47584
++#define LAN_MAGIC     "wine-pogue-friend 1\n"
++#define LAN_INTERVAL  3000   /* ms between announcements */
++#define LAN_EXPIRY    10000  /* ms without one before a player is gone */
++
++static SRWLOCK lock = SRWLOCK_INIT;
++static struct lan_friend friends[LAN_MAX_FRIENDS];
++static ULONGLONG last_seen[LAN_MAX_FRIENDS];
++static unsigned int friend_count;
++
++unsigned int lan_friends_list( struct lan_friend *out, unsigned int max )
++{
++    ULONGLONG now = GetTickCount64();
++    unsigned int i, n = 0;
++
++    AcquireSRWLockShared( &lock );
++    for (i = 0; i < friend_count && n < max; i++)
++        if (now - last_seen[i] < LAN_EXPIRY) out[n++] = friends[i];
++    ReleaseSRWLockShared( &lock );
++    return n;
++}
++
++/* another copy's announcement: whether it is from a player not listed yet */
++static BOOL heard( char *packet, const char *own_xuid )
++{
++    char *xuid, *name, *p;
++    ULONGLONG now = GetTickCount64();
++    unsigned int i, slot;
++    BOOL is_new;
++
++    if (strncmp( packet, LAN_MAGIC, sizeof(LAN_MAGIC) - 1 )) return FALSE;
++    xuid = packet + sizeof(LAN_MAGIC) - 1;
++    if (!(name = strchr( xuid, '\n' ))) return FALSE;
++    *name++ = 0;
++    if (!(p = strchr( name, '\n' ))) return FALSE;
++    *p = 0;
++    /* anyone on the network can send these: take only what a player's can be */
++    if (!*xuid || strlen( xuid ) >= sizeof(friends[0].xuid) || strspn( xuid, "0123456789" ) != strlen( xuid )) return FALSE;
++    if (!strcmp( xuid, own_xuid ) || !*name || strlen( name ) >= sizeof(friends[0].name)) return FALSE;
++    for (p = name; *p; p++) if ((unsigned char)*p < 0x20) return FALSE;
++
++    AcquireSRWLockExclusive( &lock );
++    for (i = 0; i < friend_count && strcmp( friends[i].xuid, xuid ); i++) ;
++    if (i == friend_count)
++    {
++        /* a new one: in a place a player has left, or after the last */
++        for (slot = 0; slot < friend_count && now - last_seen[slot] < LAN_EXPIRY; slot++) ;
++        i = slot;
++        is_new = i < LAN_MAX_FRIENDS;
++        if (i == friend_count && is_new) friend_count++;
++    }
++    else is_new = now - last_seen[i] >= LAN_EXPIRY;
++    if (i < friend_count)
++    {
++        strcpy( friends[i].xuid, xuid );
++        strcpy( friends[i].name, name );
++        last_seen[i] = now;
++    }
++    ReleaseSRWLockExclusive( &lock );
++    if (is_new) TRACE( "%s (%s) is on the network\n", debugstr_a(name), xuid );
++    return is_new;
++}
++
++/* to every interface's broadcast address (255.255.255.255 alone leaves by one of them only) */
++static void announce( SOCKET s, const char *packet )
++{
++    struct sockaddr_in to = { 0 };
++    INTERFACE_INFO info[32];
++    DWORD size = 0;
++    unsigned int i;
++
++    to.sin_family = AF_INET;
++    to.sin_port = htons( LAN_PORT );
++    if (!WSAIoctl( s, SIO_GET_INTERFACE_LIST, NULL, 0, info, sizeof(info), &size, NULL, NULL ))
++    {
++        for (i = 0; i < size / sizeof(*info); i++)
++        {
++            if (!(info[i].iiFlags & IFF_UP) || (info[i].iiFlags & IFF_LOOPBACK)) continue;
++            to.sin_addr.s_addr = info[i].iiAddress.AddressIn.sin_addr.s_addr | ~info[i].iiNetmask.AddressIn.sin_addr.s_addr;
++            sendto( s, packet, strlen( packet ), 0, (struct sockaddr *)&to, sizeof(to) );
++        }
++    }
++    to.sin_addr.s_addr = INADDR_BROADCAST;
++    sendto( s, packet, strlen( packet ), 0, (struct sockaddr *)&to, sizeof(to) );
++}
++
++static DWORD WINAPI lan_thread( void *arg )
++{
++    char own_xuid[32] = "", own_name[64], mine[192] = "", packet[256];
++    struct sockaddr_in addr = { 0 }, from;
++    int on = 1, len, from_len;
++    ULONGLONG next = 0, now;
++    WSADATA data;
++    SOCKET s;
++
++    SetThreadDescription( GetCurrentThread(), L"wine_pogue_lan_friends" );
++    if (WSAStartup( MAKEWORD(2, 2), &data )) return 0;
++    if ((s = socket( AF_INET, SOCK_DGRAM, IPPROTO_UDP )) == INVALID_SOCKET) return 0;
++    setsockopt( s, SOL_SOCKET, SO_REUSEADDR, (char *)&on, sizeof(on) );
++    setsockopt( s, SOL_SOCKET, SO_BROADCAST, (char *)&on, sizeof(on) );
++    addr.sin_family = AF_INET;
++    addr.sin_port = htons( LAN_PORT );
++    if (bind( s, (struct sockaddr *)&addr, sizeof(addr) ))
++    {
++        WARN( "can't listen on port %u: %d\n", LAN_PORT, WSAGetLastError() );
++        closesocket( s );
++        return 0;
++    }
++
++    for (;;)
++    {
++        struct timeval timeout;
++        fd_set set;
++
++        if ((now = GetTickCount64()) >= next)
++        {
++            /* the player is known once the game has asked for its Xbox user (twinapi.appcore, xgameruntime), which
++             * may be after its first request: nothing to announce until then */
++            next = now + 500;
++            if (GetEnvironmentVariableA( "WINE_UWP_XUID", own_xuid, sizeof(own_xuid) ))
++            {
++                player_name( own_name, sizeof(own_name) );
++                snprintf( mine, sizeof(mine), LAN_MAGIC "%s\n%s\n", own_xuid, own_name );
++                announce( s, mine );
++                next = now + LAN_INTERVAL;
++            }
++        }
++        FD_ZERO( &set );
++        FD_SET( s, &set );
++        timeout.tv_sec = (next - now) / 1000;
++        timeout.tv_usec = (next - now) % 1000 * 1000;
++        if (select( 0, &set, NULL, NULL, &timeout ) <= 0) continue;
++        from_len = sizeof(from);
++        if ((len = recvfrom( s, packet, sizeof(packet) - 1, 0, (struct sockaddr *)&from, &from_len )) <= 0) continue;
++        packet[len] = 0;
++        /* answer a newcomer at once, so that it needn't wait for our next one to list us */
++        if (heard( packet, own_xuid ) && mine[0]) sendto( s, mine, strlen( mine ), 0, (struct sockaddr *)&from, from_len );
++    }
++}
++
++void lan_friends_start(void)
++{
++    static LONG started;
++    WCHAR path[MAX_PATH], *name;
++    char value[8];
++    HMODULE module;
++    HANDLE thread;
++
++    if (InterlockedExchange( &started, 1 )) return;
++    if (GetEnvironmentVariableA( "WINE_UWP_LAN_FRIENDS", value, sizeof(value) ) && value[0] == '0') return;
++    if (!GetModuleFileNameW( NULL, path, ARRAY_SIZE(path) ) || !(name = wcsrchr( path, '\\' )) ||
++        wcsicmp( name + 1, L"Minecraft.Windows.exe" )) return;
++    /* the thread runs as long as the process */
++    if (!GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
++                             (const WCHAR *)lan_thread, &module )) return;
++    if ((thread = CreateThread( NULL, 0, lan_thread, NULL, 0, NULL ))) CloseHandle( thread );
++}
+diff --git a/dlls/msxml3/xbl_rta.c b/dlls/msxml3/xbl_rta.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/msxml3/xbl_rta.c
+@@ -0,0 +1,147 @@
++/*
++ * The fake Xbox Live's real-time activity service, for the websockets the fake answers: winhttp's (GDK games) and
++ * Windows.Networking.Sockets' (UWP games).  It accepts every subscription, and tells the subscriber to the friends
++ * list when a player on the network appears or leaves (lan_friends.c).
++ */
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "windef.h"
++#include "winbase.h"
++#include "objbase.h"
++#include "wine/debug.h"
++#include "xbl_fake.h"
++
++/* the same in winhttp/net.c and windows.networking/websocket.c */
++struct xbl_rta
++{
++    UINT32 next_subscription;
++    UINT32 friends_subscription;
++    char friends[1024];   /* the friends' XUIDs the subscriber has been told of, each in quotes */
++};
++
++/* the event for the XUIDs of from that aren't in other: whether there are any */
++static BOOL friends_event( UINT32 subscription, const char *type, const char *from, const char *other, char *reply,
++                           unsigned int size )
++{
++    const char *p, *end;
++    char xuid[32];
++    int len, start, n = 0;
++
++    start = len = snprintf( reply, size, "[3,%u,{\"NotificationType\":\"%s\",\"Xuids\":[", subscription, type );
++    for (p = from; (p = strchr( p, '"' )) && (end = strchr( p + 1, '"' )); p = end + 1)
++    {
++        if (end - p + 1 >= sizeof(xuid)) continue;
++        memcpy( xuid, p, end - p + 1 );
++        xuid[end - p + 1] = 0;
++        if (strstr( other, xuid ) || len + strlen( xuid ) + 8 >= size) continue;
++        len += sprintf( reply + len, "%s%s", n++ ? "," : "", xuid );
++    }
++    if (len == start) return FALSE;
++    strcpy( reply + len, "]}]" );
++    return TRUE;
++}
++
++/* what to tell the subscriber of the friends list of those come and gone, one event a call */
++static BOOL friends_changes( struct xbl_rta *rta, char *reply, unsigned int size )
++{
++    struct lan_friend list[LAN_MAX_FRIENDS];
++    char now[1024];
++    unsigned int i, n, len = 0;
++
++    if (!rta->friends_subscription) return FALSE;
++    n = lan_friends_list( list, ARRAY_SIZE(list) );
++    now[0] = 0;
++    for (i = 0; i < n && len + sizeof(list[i].xuid) + 3 < sizeof(now); i++)
++        len += sprintf( now + len, "\"%s\"", list[i].xuid );
++
++    if (friends_event( rta->friends_subscription, "Added", now, rta->friends, reply, size ))
++    {
++        /* keep those gone, for the next call */
++        char merged[2048];
++        snprintf( merged, sizeof(merged), "%s", rta->friends );
++        for (i = 0; i < n; i++)
++        {
++            char xuid[32];
++            sprintf( xuid, "\"%s\"", list[i].xuid );
++            if (!strstr( merged, xuid )) strcat( merged, xuid );
++        }
++        lstrcpynA( rta->friends, merged, sizeof(rta->friends) );
++        return TRUE;
++    }
++    if (friends_event( rta->friends_subscription, "Removed", rta->friends, now, reply, size ))
++    {
++        strcpy( rta->friends, now );
++        return TRUE;
++    }
++    return FALSE;
++}
++
++static const char *skip( const char *p )
++{
++    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
++    return p;
++}
++
++/* the reply to a subscriber's message, [1, seq, "uri"] (subscribe) or [2, seq, subscription] (unsubscribe) */
++static BOOL answer( struct xbl_rta *rta, const char *msg, char *reply, unsigned int size )
++{
++    const char *p = skip( msg );
++    long type, seq;
++    char *end;
++
++    if (*p++ != '[') return FALSE;
++    type = strtol( skip( p ), &end, 10 );
++    p = skip( end );
++    if (*p++ != ',') return FALSE;
++    seq = strtol( skip( p ), &end, 10 );
++    p = skip( end );
++    if (*p++ != ',') return FALSE;
++    p = skip( p );
++
++    if (type == 1 && *p == '"')
++    {
++        UINT32 subscription = ++rta->next_subscription;
++        char uri[1024];
++        unsigned int i = 0;
++
++        for (p++; *p && *p != '"' && i < sizeof(uri) - 1; p++)
++        {
++            if (*p == '\\' && p[1]) p++;
++            uri[i++] = *p;
++        }
++        uri[i] = 0;
++        if (strstr( uri, "social.xboxlive.com/" ) && strstr( uri, "/friends" )) rta->friends_subscription = subscription;
++        if (strstr( uri, "rta.xboxlive.com/connections" ))
++        {
++            GUID guid;
++            CoCreateGuid( &guid );
++            snprintf( reply, size, "[1,%ld,0,%u,\"%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x\"]", seq,
++                      subscription, (unsigned int)guid.Data1, guid.Data2, guid.Data3, guid.Data4[0], guid.Data4[1],
++                      guid.Data4[2], guid.Data4[3], guid.Data4[4], guid.Data4[5], guid.Data4[6], guid.Data4[7] );
++        }
++        else snprintf( reply, size, "[1,%ld,0,%u,null]", seq, subscription );
++        return TRUE;
++    }
++    if (type == 2)
++    {
++        snprintf( reply, size, "[2,%ld,0]", seq );
++        return TRUE;
++    }
++    return FALSE;
++}
++
++/* msg NULL: an event the subscriber is due, if there is one (__wine_xbl_rta) */
++BOOL CDECL xbl_rta( struct xbl_rta *rta, const char *msg, char *reply, unsigned int size )
++{
++    char value[8];
++    BOOL ret = msg ? answer( rta, msg, reply, size ) : friends_changes( rta, reply, size );
++
++    if (GetEnvironmentVariableA( "WINE_UWP_XBL_LOG", value, sizeof(value) ) && value[0] && value[0] != '0')
++    {
++        if (msg) fprintf( stderr, "xbl_fake: rta -> %s\n", msg );
++        if (ret) fprintf( stderr, "xbl_fake: rta <- %s\n", reply );
++    }
++    return ret;
++}
+diff --git a/dlls/windows.networking/websocket.c b/dlls/windows.networking/websocket.c
+--- a/dlls/windows.networking/websocket.c
++++ b/dlls/windows.networking/websocket.c
+@@ -157,6 +157,13 @@
+     char *fake_partial;        /* the frames of a message being sent */
+     UINT32 fake_partial_len;
+     UINT32 fake_next_subscription;
++    /* for msxml3's events (__wine_xbl_rta); the same in msxml3/xbl_rta.c */
++    struct xbl_rta
++    {
++        UINT32 next_subscription;
++        UINT32 friends_subscription;
++        char friends[1024];
++    } fake_rta;
+ };
+ 
+ struct fake_message
+@@ -608,7 +615,7 @@
+     UINT32 len = strlen( text );
+     struct fake_message *message;
+ 
+-    if (fake_env_set( L"WINE_UWP_XBL_LOG" )) fprintf( stderr, "xbl_fake: rta <- %s\n", text );
++    if (fake_env_set( L"WINE_UWP_XBL_LOG" ) && strncmp( text, "[3,", 3 )) fprintf( stderr, "xbl_fake: rta <- %s\n", text );
+     if (!(message = malloc( offsetof( struct fake_message, data[len] ) ))) return;
+     message->next = NULL;
+     message->len = len;
+@@ -665,6 +672,7 @@
+                       guid.Data4[4], guid.Data4[5], guid.Data4[6], guid.Data4[7] );
+         }
+         else snprintf( reply, sizeof(reply), "[1,%ld,0,%u,null]", seq, subscription );
++        if (strstr( uri, "social.xboxlive.com/" ) && strstr( uri, "/friends" )) impl->fake_rta.friends_subscription = subscription;
+         fake_queue( impl, reply );
+     }
+     else if (type == 2)
+@@ -676,6 +684,21 @@
+     }
+ }
+ 
++/* tells the app of friends that have appeared on the network or left it (msxml3's lan_friends.c) */
++static void fake_friends_check( struct websocket *impl )
++{
++    static BOOL (CDECL *prta)( struct xbl_rta *, const char *, char *, unsigned int );
++    char event[1200];
++
++    if (!impl->fake_rta.friends_subscription) return;
++    if (!prta)
++    {
++        HMODULE msxml3 = LoadLibraryExW( L"msxml3.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32 );
++        if (!msxml3 || !(prta = (void *)GetProcAddress( msxml3, "__wine_xbl_rta" ))) return;
++    }
++    while (prta( &impl->fake_rta, NULL, event, sizeof(event) )) fake_queue( impl, event );
++}
++
+ /* delivers the answers, until the app closes the socket */
+ static DWORD WINAPI fake_thread( void *arg )
+ {
+@@ -688,7 +711,7 @@
+     RoInitialize( RO_INIT_MULTITHREADED );
+     for (;;)
+     {
+-        WaitForSingleObject( impl->fake_event, INFINITE );
++        if (WaitForSingleObject( impl->fake_event, 2000 ) == WAIT_TIMEOUT) fake_friends_check( impl );
+         for (;;)
+         {
+             IMessageWebSocketMessageReceivedEventArgs *args;
