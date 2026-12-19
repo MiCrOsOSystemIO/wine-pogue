@@ -1,0 +1,103 @@
+Subject: msxml3: fake Xbox Live: return a written multiplayer session with the player as its member
+
+The fake session directory answered a written session with no members. Minecraft (GDK), once it offers multiplayer,
+writes a lobby session and reads itself back from it: Xbox Services found no current user and the game crashed on a
+null pointer as a world started. The reply now carries the constants and properties sent, the player as member 0 and
+membersInfo as the service gives it; handle queries answer with an empty result list.
+
+diff --git a/dlls/msxml3/xbl_fake.c b/dlls/msxml3/xbl_fake.c
+--- a/dlls/msxml3/xbl_fake.c
++++ b/dlls/msxml3/xbl_fake.c
+@@ -757,6 +757,73 @@
+     }
+ }
+ 
++/* the value of "key" among an object's own members (obj: its '{'), and its length; NULL if it has none */
++static const char *json_member( const char *obj, const char *key, int *len )
++{
++    size_t klen = strlen( key );
++    const char *p, *name = NULL, *value = NULL;
++    int depth = 0;
++    BOOL wanted = FALSE;
++
++    if (!obj || *obj != '{') return NULL;
++    for (p = obj; *p; p++)
++    {
++        if (*p == '"')
++        {
++            name = p + 1;
++            for (p++; *p && *p != '"'; p++) if (*p == '\\' && p[1]) p++;
++            if (!*p) break;
++            if (depth == 1 && !value) wanted = (size_t)(p - name) == klen && !memcmp( name, key, klen );
++        }
++        else if (*p == ':' && depth == 1 && wanted && !value)
++        {
++            for (value = p + 1; *value == ' '; value++) ;
++        }
++        else if (*p == '{' || *p == '[') depth++;
++        else if (*p == '}' || *p == ']')
++        {
++            if (!--depth) break;
++        }
++        else if (*p == ',' && depth == 1)
++        {
++            if (value) break;
++            wanted = FALSE;
++        }
++    }
++    if (!value) return NULL;
++    *len = p - value;
++    return value;
++}
++
++/* The multiplayer session a game writes, as the service answers: its constants and properties, with the player as its
++ * only member (games look for themselves in it: Minecraft crashes on a session without them) */
++static void add_session( struct sbuf *sb, const char *req, const char *name, const char *xuid, const char *issued,
++                         const char *expires )
++{
++    const char *constants, *properties, *members, *me, *mine = NULL;
++    int constants_len, properties_len, len, mine_len;
++
++    constants = json_member( req, "constants", &constants_len );
++    properties = json_member( req, "properties", &properties_len );
++    if ((members = json_member( req, "members", &len )) && (me = json_member( members, "me", &len )))
++        mine = json_member( me, "properties", &mine_len );
++
++    sb_add( sb, "{\"contractVersion\":107,\"correlationId\":\"00000000-0000-0000-0000-000000000001\","
++                "\"branch\":\"00000000-0000-0000-0000-000000000002\",\"changeNumber\":1,\"startTime\":\"%s\",\"nextTimer\":\"%s\"",
++            issued, expires );
++    if (constants) sb_add( sb, ",\"constants\":%.*s", constants_len, constants );
++    else sb_add( sb, ",\"constants\":{\"system\":{},\"custom\":{}}" );
++    if (properties) sb_add( sb, ",\"properties\":%.*s", properties_len, properties );
++    else sb_add( sb, ",\"properties\":{\"system\":{},\"custom\":{}}" );
++    sb_add( sb, ",\"membersInfo\":{\"first\":0,\"next\":1,\"count\":1,\"accepted\":1},\"members\":{\"0\":{\"next\":1,"
++                "\"constants\":{\"system\":{\"xuid\":\"%s\",\"index\":0},\"custom\":{}},\"gamertag\":\"", xuid );
++    json_escape( sb, name );
++    sb_add( sb, "\",\"joinTime\":\"%s\",\"properties\":", issued );
++    if (mine) sb_add( sb, "%.*s", mine_len, mine );
++    else sb_add( sb, "{\"system\":{\"active\":true},\"custom\":{}}" );
++    sb_add( sb, "}}}" );
++}
++
+ /* frees a body xbl_fake_response made, for other DLLs (__wine_xbl_fake_free), whose heap may not be this one's */
+ void CDECL xbl_fake_free( void *body )
+ {
+@@ -919,14 +986,10 @@
+     else if (!strncmp( host, "sessiondirectory.", 17 ) || !strncmp( host, "multiplayeractivity.", 20 ))
+     {
+         route = "sessions";
+-        /* a session the app creates or joins comes back as it was sent, as the service's first revision of it */
+-        if (req && req[0] == '{' && (!strcmp( method, "PUT" ) || !strcmp( method, "POST" )))
+-        {
+-            sb_add( &sb, "{\"contractVersion\":107,\"correlationId\":\"00000000-0000-0000-0000-000000000001\",\"branch\":\"00000000-0000-0000-0000-000000000002\","
+-                         "\"changeNumber\":1,\"startTime\":\"%s\",\"nextTimer\":\"%s\",\"members\":{}", issued, expires );
+-            if (strstr( req, "\"properties\"" )) sb_add( &sb, ",\"properties\":{}" );
+-            sb_add( &sb, "}" );
+-        }
++        if (strstr( path, "/handles/query" )) sb_add( &sb, "{\"results\":[]}" );
++        /* a session the app creates or joins comes back as the service's first revision of it */
++        else if (req && req[0] == '{' && (!strcmp( method, "PUT" ) || !strcmp( method, "POST" )))
++            add_session( &sb, req, name, xuid, issued, expires );
+         else if (!strcmp( method, "GET" )) sb_add( &sb, "{\"results\":[]}" );
+     }
+     else if (!strcmp( method, "GET"))
