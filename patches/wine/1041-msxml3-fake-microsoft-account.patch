@@ -1,0 +1,654 @@
+Subject: msxml3: a fake Microsoft account for Minecraft
+
+Minecraft Bedrock offers multiplayer, LAN included, only to a player signed in to its own services: it exchanges its
+Xbox Live token at PlayFab, starts a session at authorization.franchise.minecraft-services.net and has a token signed
+there for each game joined, which the host checks with the keys that service publishes. mc_fake.c answers all of it in
+the process for the offline Xbox user, behind the fake Xbox Live's exports and switches, on every HTTP path it covers
+(winhttp takes the new hosts). The multiplayer tokens are signed with a key in every copy of wine-pogue, so its
+players accept each other. ws2_32 does not resolve these hosts, so a game's own network code cannot reach them with
+the fake tokens.
+
+diff --git a/dlls/msxml3/Makefile.in b/dlls/msxml3/Makefile.in
+--- a/dlls/msxml3/Makefile.in
++++ b/dlls/msxml3/Makefile.in
+@@ -1,6 +1,6 @@
+ MODULE    = msxml3.dll
+ IMPORTS   = $(XSLT_PE_LIBS) $(XML2_PE_LIBS) uuid urlmon shlwapi oleaut32 ole32 user32 advapi32
+-DELAYIMPORTS = winhttp
++DELAYIMPORTS = winhttp bcrypt
+ EXTRAINCL = $(XSLT_PE_CFLAGS) $(XML2_PE_CFLAGS)
+ 
+ VER_FILEDESCRIPTION_STR = "Wine MSXML 3.0"
+@@ -25,6 +25,7 @@
+ 	httprequest2.c \
+ 	xbl_fake.c \
+ 	main.c \
++	mc_fake.c \
+ 	msxml.mc \
+ 	msxml3_v1.idl \
+ 	mxnamespace.c \
+diff --git a/dlls/msxml3/xbl_fake.h b/dlls/msxml3/xbl_fake.h
+new file mode 100644
+--- /dev/null
++++ b/dlls/msxml3/xbl_fake.h
+@@ -0,0 +1,15 @@
++/* shared by the fake Xbox Live (xbl_fake.c) and the fake Minecraft services (mc_fake.c) */
++
++#include <stddef.h>
++
++struct sbuf { char *data; size_t len, size; };
++
++extern void sb_add( struct sbuf *sb, const char *fmt, ... );
++extern void json_escape( struct sbuf *sb, const char *str );
++extern const char *player_name( char *buf, size_t size );
++extern const char *player_xuid( char *buf, size_t size );
++extern void time_string( char *buf, size_t size, int add_days );
++
++extern BOOL mc_fake_host( const char *host );
++extern const char *mc_fake_response( const char *host, const char *method, const char *path, const char *req,
++                                     DWORD *status, struct sbuf *sb );
+diff --git a/dlls/msxml3/mc_fake_key.h b/dlls/msxml3/mc_fake_key.h
+new file mode 100644
+--- /dev/null
++++ b/dlls/msxml3/mc_fake_key.h
+@@ -0,0 +1,82 @@
++/* The key mc_fake.c signs its multiplayer tokens with, and publishes: the same in every copy of wine-pogue, so that one
++ * player's copy checks the tokens another's signed.  It protects nothing: a LAN game between copies of wine-pogue takes
++ * each player's name on trust, as an offline one does.  In BCRYPT_RSAFULLPRIVATE_BLOB order, after its header. */
++
++static const BYTE mc_key_blob[] =
++{
++    0x01,0x00,0x01,0xd2,0x94,0x88,0xdd,0x0d,0x09,0xb9,0xaa,0x56,0x31,0x03,0x99,0xc6,
++    0x55,0xa7,0x9f,0x07,0x6e,0x23,0x8f,0x4f,0x82,0x47,0x28,0x11,0x79,0xe8,0x53,0xf1,
++    0x00,0x38,0xb4,0x20,0x2b,0x90,0xe5,0x14,0x23,0xaa,0x1a,0x16,0x57,0x0d,0xa6,0xba,
++    0x02,0x3b,0x6d,0x3f,0xa8,0x4c,0x62,0xc4,0xb0,0x5e,0x28,0xe4,0xf4,0x72,0x93,0x7e,
++    0x58,0xfd,0x68,0xe1,0xe6,0x11,0x86,0x79,0x3f,0xbf,0x9f,0xc6,0x66,0xca,0x41,0xb5,
++    0x39,0xf4,0xc0,0xe2,0x11,0x0e,0xd6,0x3b,0x18,0x94,0x6d,0xa6,0xd5,0x9b,0xe6,0xb8,
++    0x3d,0x25,0x33,0xc8,0x03,0x4c,0xf7,0x8e,0xc3,0x73,0xf6,0x3c,0xe9,0x20,0x55,0xa8,
++    0x44,0x48,0x1a,0xc4,0x48,0x25,0x10,0x6d,0x1b,0x71,0xb7,0x61,0x1d,0xab,0x11,0x9d,
++    0x7c,0x05,0xe1,0xd0,0x4f,0x6b,0x26,0xc7,0x41,0x15,0xa9,0x3b,0x8a,0x51,0xa0,0xd6,
++    0x6f,0xd4,0x0a,0xc3,0x3f,0x0f,0x5b,0x2d,0xd7,0xf1,0x14,0xb6,0xbe,0xc1,0xe8,0x13,
++    0xde,0x29,0xa8,0x37,0x3c,0x31,0xfe,0x68,0x1c,0xa1,0x29,0xb7,0x82,0x76,0x04,0x98,
++    0x0c,0xc0,0x30,0x65,0x32,0x95,0x0d,0xfc,0xe6,0x8b,0xd8,0x4c,0x66,0x46,0xb8,0xb2,
++    0x47,0x76,0x73,0xbd,0x8d,0x12,0xfe,0xd4,0xd5,0xba,0xd9,0x01,0xf4,0x4a,0x47,0xfa,
++    0x9a,0x4e,0x8e,0x00,0xaa,0xf9,0x10,0x0f,0x91,0x61,0x96,0xab,0x14,0xf3,0xf0,0xd1,
++    0x22,0x6b,0x8f,0x41,0x3e,0x8e,0xba,0x93,0x49,0x6c,0x64,0xe5,0xb0,0x6e,0x56,0x6a,
++    0xd9,0xde,0xc1,0x5e,0x33,0x02,0xbb,0x05,0xa3,0x81,0x3d,0x0e,0x74,0x4f,0x8a,0xf9,
++    0x92,0x4b,0x73,0xe9,0x5f,0xa7,0x17,0x49,0x0c,0x13,0x3e,0xbb,0x51,0x92,0x84,0xb2,
++    0x95,0x3d,0x2c,0x47,0x66,0x9e,0x95,0xfd,0x95,0xd0,0x4f,0x9a,0x89,0x83,0x9d,0x25,
++    0x28,0x35,0xc4,0x12,0x5a,0x44,0xe6,0x55,0xc4,0x43,0x75,0x31,0x24,0x08,0x82,0x49,
++    0x89,0x48,0xbb,0xff,0x43,0xad,0x2d,0x21,0x1e,0x11,0x3f,0x8c,0x69,0x96,0x5e,0x3f,
++    0x36,0xd7,0x13,0x8e,0x97,0x20,0x9b,0x6c,0x84,0xa8,0x37,0xb9,0x87,0xda,0x6c,0xb5,
++    0xb6,0xe1,0xf9,0x2f,0x0c,0x7a,0x46,0xde,0x24,0xc6,0x29,0xbc,0x39,0x7a,0x14,0x43,
++    0xab,0x12,0x49,0x7a,0xa9,0x62,0xc9,0x09,0xdb,0xdc,0xa3,0xfc,0xec,0x87,0x25,0x5a,
++    0x70,0x44,0xbd,0xef,0x51,0x3a,0x0d,0x85,0x52,0x67,0x96,0xd7,0xc7,0x2b,0xab,0x2c,
++    0x8d,0x2f,0xf7,0xe6,0xff,0x25,0xce,0x14,0xf2,0x3a,0xc5,0x45,0xe8,0x80,0x65,0x7c,
++    0x35,0x84,0x40,0xdf,0xa6,0xe0,0x9f,0x71,0xdc,0xc1,0x70,0x76,0xa7,0x7d,0x63,0xa0,
++    0xdb,0xc1,0x61,0x2e,0xa7,0x2d,0x68,0x8b,0xd8,0x9d,0x97,0xab,0x76,0x19,0x13,0x13,
++    0x68,0xc4,0xb1,0x56,0x6b,0x3c,0x0d,0x74,0xcd,0x88,0xee,0xde,0x47,0x82,0xe4,0x4c,
++    0xb1,0x3a,0x86,0x4f,0x4a,0x10,0x35,0x39,0x52,0xc1,0xcb,0xbb,0x0d,0x0c,0x14,0xed,
++    0xe1,0x3e,0x2f,0xa5,0x2c,0x60,0x01,0x81,0x75,0xd0,0x46,0xb5,0xd0,0xec,0x6f,0xdd,
++    0xd7,0x31,0xe5,0x02,0x7c,0x57,0x7c,0x16,0x01,0x02,0x31,0x30,0xaa,0x01,0x30,0xf2,
++    0x4e,0x41,0x9c,0x45,0x8c,0xe5,0x8e,0x94,0x3d,0xeb,0x1f,0x32,0xb6,0x33,0x1a,0xe7,
++    0xfa,0xd9,0x65,0x2d,0x09,0x07,0x6e,0xa7,0xeb,0x0b,0x9f,0xb4,0x78,0x46,0x65,0x13,
++    0x2d,0x57,0x93,0xbe,0xe7,0x9f,0xbc,0xe4,0x25,0xd0,0x00,0x3c,0x9b,0x42,0xe9,0xc5,
++    0x6c,0xe0,0x0b,0x49,0x5b,0x60,0x26,0x6e,0xf0,0xa3,0xef,0xee,0x9e,0xbc,0x81,0x9f,
++    0xfd,0x3d,0x2b,0x02,0x54,0xa6,0x0b,0xaa,0x73,0x69,0xf2,0xb0,0x7f,0x03,0xc4,0x86,
++    0x40,0x67,0xfa,0xdf,0x2e,0x6c,0xdd,0x71,0x70,0x9c,0x21,0xbc,0xcc,0xe9,0xaa,0xc6,
++    0xda,0x56,0xfb,0x46,0x48,0x0b,0x24,0xb7,0xe3,0xb2,0xd6,0x04,0xfb,0xb6,0x82,0x48,
++    0x98,0xaf,0xbb,0xbc,0x4f,0x09,0xc0,0x30,0x05,0xdc,0xab,0x4c,0xb8,0xbc,0x4f,0xca,
++    0x07,0x16,0x4c,0xec,0xec,0xe8,0xde,0x09,0x17,0x60,0xe4,0x2c,0x19,0xc4,0x64,0x91,
++    0x01,0x61,0xfb,0x8e,0xec,0xf4,0x11,0x4c,0xf8,0x8b,0xd0,0x9f,0xee,0xb9,0xf3,0x11,
++    0x25,0x73,0xcd,0x48,0x14,0xd3,0x0b,0x14,0xc2,0x88,0x95,0xf3,0x74,0xb2,0xaa,0xc0,
++    0x4e,0xf8,0x9a,0x0e,0xe9,0xb5,0xb8,0xe8,0x3e,0x81,0x53,0xe4,0xed,0x4f,0x9a,0x73,
++    0xf9,0xf1,0x29,0xe0,0xd4,0xbc,0xf5,0x7e,0x7d,0xe5,0xea,0x16,0x72,0x9c,0xd4,0x71,
++    0x77,0x7f,0x44,0xb7,0x2e,0x96,0x54,0xb8,0x41,0x32,0x53,0xc2,0x4a,0xd2,0x5c,0xe8,
++    0xca,0xe3,0x55,0x4b,0x97,0xe7,0x57,0x47,0x29,0x04,0x53,0x9c,0x0f,0xc7,0x1b,0x78,
++    0x61,0xbc,0x27,0x7c,0xa0,0x3e,0xe9,0x32,0x1c,0x31,0xa5,0x09,0xfd,0x46,0x7b,0x68,
++    0x91,0x6f,0x1b,0x28,0x15,0x83,0xbb,0xf2,0x91,0x55,0x37,0x9a,0x83,0x0d,0x9f,0xea,
++    0x45,0x55,0xd9,0x11,0x1a,0x90,0x17,0xb7,0x01,0x2f,0x1d,0x30,0xc0,0x1d,0xc1,0x06,
++    0x90,0xfa,0xf1,0x39,0xb4,0xc8,0x41,0xb6,0xb0,0xb3,0xed,0x4e,0xdb,0x0e,0x0e,0xce,
++    0x51,0xf0,0x6c,0xc2,0xbc,0x2c,0x88,0x8a,0x9b,0x18,0xec,0x26,0xb4,0x1d,0xcc,0xfd,
++    0x2b,0xc8,0x9d,0xff,0xfc,0x71,0xb8,0xcf,0x4c,0xc8,0x40,0xd1,0xe0,0x27,0xef,0x0d,
++    0x12,0xce,0x81,0x3d,0x83,0x13,0x8a,0xea,0x1c,0x3e,0x14,0xef,0xcb,0xf7,0x3e,0x3a,
++    0x92,0x61,0xfa,0x35,0x57,0xca,0x5e,0xec,0x49,0x54,0x72,0x32,0x42,0x5a,0xab,0x65,
++    0x10,0x66,0xe1,0x84,0xa8,0x03,0xd2,0xc6,0xf9,0xc6,0x2f,0xae,0xd4,0xa8,0xe9,0x02,
++    0xa9,0xe0,0x9c,0x71,0xa7,0x83,0x86,0x25,0x84,0x54,0x49,0xc3,0xca,0x7f,0xec,0x2c,
++    0x2a,0x57,0xfb,0x4c,0xef,0x1e,0x67,0xa0,0x55,0x4e,0xc3,0x58,0x35,0x15,0x0b,0x2f,
++    0xe6,0x68,0x54,0x96,0x0a,0xdb,0xac,0x06,0x90,0xe2,0xbd,0x55,0x51,0x34,0x1b,0xc2,
++    0xdf,0x61,0x58,0x11,0xae,0xc9,0x03,0xa0,0x8d,0x7d,0x1e,0x85,0xcd,0xed,0x3b,0x5e,
++    0x16,0xe5,0xae,0x3e,0xc5,0x16,0x8f,0x39,0x2b,0xf4,0x62,0xbd,0x6f,0x3f,0x92,0xfa,
++    0x64,0xb9,0xc4,0x81,0x4f,0xa4,0x54,0x7c,0x64,0xd9,0x76,0x1e,0xae,0xbc,0x33,0x30,
++    0x6a,0x49,0xac,0xd4,0x8b,0x05,0xe0,0x27,0xfc,0x0d,0x72,0x58,0x33,0x0f,0x7f,0xc6,
++    0x0c,0xf4,0xd4,0x0b,0xbd,0x84,0xf7,0xa6,0xed,0x6a,0xa6,0xea,0x4f,0x03,0xd4,0xb7,
++    0xa2,0xa6,0xb3,0x3c,0xc5,0xdc,0xe0,0xb8,0xf3,0xff,0x62,0x4f,0x75,0x5e,0xe4,0x13,
++    0x24,0xd6,0x22,0xa5,0xe7,0xbb,0x71,0xcb,0x6a,0xad,0xf5,0x04,0x2e,0x80,0x13,0x0c,
++    0x81,0xa7,0x20,0xf5,0x09,0x38,0x90,0x49,0x94,0xd0,0xb4,0xe4,0xbd,0x3a,0xde,0x66,
++    0xd7,0x92,0x7f,0xbd,0x44,0xee,0x76,0x4a,0xcd,0xce,0x9a,0xdc,0x31,0x68,0x73,0xb0,
++    0xe4,0xca,0xad,0xb0,0x33,0xdb,0x69,0x63,0x64,0xc8,0x38,0xd8,0x30,0xf0,0xb8,0x8b,
++    0x41,0x6b,0xdf,0x9b,0xb3,0xb8,0xf1,0x45,0x92,0xfd,0x66,0x5f,0xfd,0x9b,0x3e,0xc1,
++    0xd8,0x16,0xaa,0x39,0x08,0x42,0x8d,0x93,0x10,0xb7,0xdc,0xb1,0x97,0x54,0xdf,0x01,
++    0xf5,0x21,0x9d,0xdd,0x56,0xf2,0xfc,0x2c,0x1c,0xdb,0x45,0x48,0x2e,0x12,0x15,0x35,
++    0xea,0xa8,0xac,0x1b,0xf2,0x1a,0xfe,0x57,0xa2,0x94,0x6b,0x98,0x7b,0xb6,0x30,0x41,
++    0x3b,0xb3,0xb5
++};
++
++#define MC_KEY_N "0pSI3Q0JuapWMQOZxlWnnwduI49PgkcoEXnoU_EAOLQgK5DlFCOqGhZXDaa6AjttP6hMYsSwXijk9HKTflj9aOHmEYZ5P7-fxmbKQbU59MDiEQ7WOxiUbabVm-a4PSUzyANM947Dc_Y86SBVqERIGsRIJRBtG3G3YR2rEZ18BeHQT2smx0EVqTuKUaDWb9QKwz8PWy3X8RS2vsHoE94pqDc8Mf5oHKEpt4J2BJgMwDBlMpUN_OaL2ExmRriyR3ZzvY0S_tTVutkB9EpH-ppOjgCq-RAPkWGWqxTz8NEia49BPo66k0lsZOWwblZq2d7BXjMCuwWjgT0OdE-K-ZJLcw"
+diff --git a/dlls/msxml3/mc_fake.c b/dlls/msxml3/mc_fake.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/msxml3/mc_fake.c
+@@ -0,0 +1,298 @@
++/*
++ * A fake Microsoft account for Minecraft (Bedrock), beside the fake Xbox Live (xbl_fake.c).
++ *
++ * Minecraft only offers multiplayer, LAN included, to a player signed in to its own services: it exchanges its Xbox
++ * Live token at PlayFab, starts a session at authorization.franchise.minecraft-services.net and there has a token
++ * signed for each multiplayer game, which the game hosting one checks with the keys the same service publishes.  All of
++ * it is answered here, in the process, for the offline Xbox user, and nothing is sent to Microsoft or Mojang.  The
++ * multiplayer tokens are signed with a key that every copy of wine-pogue has (mc_fake_key.h), so games hosted and joined
++ * by wine-pogue players accept each other.  Players signed in with real accounts on other devices don't accept them.
++ *
++ * Minecraft's content delivery hosts are left alone (public files, asked for without a token); the rest of its services
++ * answer "not found" or "forbidden" here, so no Marketplace, Realms or friends.
++ */
++
++#include <ctype.h>
++#include <stdarg.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "windef.h"
++#include "winbase.h"
++#include "bcrypt.h"
++#include "wine/debug.h"
++#include "xbl_fake.h"
++#include "mc_fake_key.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(msxml);
++
++#define AUTH_URI "https://authorization.franchise.minecraft-services.net"
++#define TITLE_ID "20CA2"   /* Minecraft's PlayFab title */
++
++static BOOL ends_with( const char *str, const char *end )
++{
++    size_t len = strlen( str ), n = strlen( end );
++    return len >= n && !strcmp( str + len - n, end );
++}
++
++/* host: lower case. winhttp (net.c) has the same list. */
++BOOL mc_fake_host( const char *host )
++{
++    if (!strncmp( host, "cdn.", 4 )) return FALSE;
++    return ends_with( host, ".minecraft-services.net" ) || ends_with( host, ".minecraft.playfabapi.com" ) ||
++           !strcmp( host, "20ca2.playfabapi.com" ) || ends_with( host, ".realms.minecraft.net" );
++}
++
++static unsigned long long unix_time(void)
++{
++    FILETIME ft;
++    ULARGE_INTEGER u;
++
++    GetSystemTimeAsFileTime( &ft );
++    u.LowPart = ft.dwLowDateTime; u.HighPart = ft.dwHighDateTime;
++    return (u.QuadPart - 116444736000000000ull) / 10000000;
++}
++
++/* the player's stable PlayFab ids, 16 hexadecimal digits made from the XUID and what the id is of */
++static void player_id( const char *kind, char *out )
++{
++    unsigned long long hash = 0xcbf29ce484222325ull;
++    char xuid[32];
++    const char *p;
++
++    for (p = player_xuid( xuid, sizeof(xuid) ); *p; p++) { hash ^= (unsigned char)*p; hash *= 0x100000001b3ull; }
++    for (p = kind; *p; p++) { hash ^= (unsigned char)*p; hash *= 0x100000001b3ull; }
++    sprintf( out, "%016llX", hash );
++}
++
++static void base64url( struct sbuf *sb, const void *data, size_t len )
++{
++    static const char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
++    const unsigned char *p = data;
++    size_t i;
++
++    for (i = 0; i + 2 < len; i += 3)
++        sb_add( sb, "%c%c%c%c", table[p[i] >> 2], table[((p[i] & 3) << 4) | (p[i + 1] >> 4)],
++                table[((p[i + 1] & 15) << 2) | (p[i + 2] >> 6)], table[p[i + 2] & 63] );
++    if (len - i == 1) sb_add( sb, "%c%c", table[p[i] >> 2], table[(p[i] & 3) << 4] );
++    else if (len - i == 2)
++        sb_add( sb, "%c%c%c", table[p[i] >> 2], table[((p[i] & 3) << 4) | (p[i + 1] >> 4)], table[(p[i + 1] & 15) << 2] );
++}
++
++/* RS256 */
++static BOOL sign( const char *data, size_t len, BYTE signature[256] )
++{
++    BCRYPT_PKCS1_PADDING_INFO padding = { BCRYPT_SHA256_ALGORITHM };
++    BYTE blob[sizeof(BCRYPT_RSAKEY_BLOB) + sizeof(mc_key_blob)], hash[32];
++    BCRYPT_RSAKEY_BLOB *header = (BCRYPT_RSAKEY_BLOB *)blob;
++    BCRYPT_ALG_HANDLE rsa = NULL, sha = NULL;
++    BCRYPT_KEY_HANDLE key = NULL;
++    BOOL ret = FALSE;
++    ULONG size;
++
++    header->Magic = BCRYPT_RSAFULLPRIVATE_MAGIC;
++    header->BitLength = 2048;
++    header->cbPublicExp = 3;
++    header->cbModulus = 256;
++    header->cbPrime1 = header->cbPrime2 = 128;
++    memcpy( header + 1, mc_key_blob, sizeof(mc_key_blob) );
++    if (!BCryptOpenAlgorithmProvider( &sha, BCRYPT_SHA256_ALGORITHM, NULL, 0 ) &&
++        !BCryptHash( sha, NULL, 0, (BYTE *)data, len, hash, sizeof(hash) ) &&
++        !BCryptOpenAlgorithmProvider( &rsa, BCRYPT_RSA_ALGORITHM, NULL, 0 ) &&
++        !BCryptImportKeyPair( rsa, NULL, BCRYPT_RSAFULLPRIVATE_BLOB, &key, blob, sizeof(blob), 0 ) &&
++        !BCryptSignHash( key, &padding, hash, sizeof(hash), signature, 256, &size, BCRYPT_PAD_PKCS1 ))
++        ret = TRUE;
++    else ERR( "couldn't sign the token\n" );
++    if (key) BCryptDestroyKey( key );
++    if (rsa) BCryptCloseAlgorithmProvider( rsa, 0 );
++    if (sha) BCryptCloseAlgorithmProvider( sha, 0 );
++    return ret;
++}
++
++/* appends to sb a signed JWT of the claims (the JSON object's members, without the braces) and the usual ones */
++static void add_jwt( struct sbuf *sb, const char *audience, const char *claims )
++{
++    static const char header[] = "{\"alg\":\"RS256\",\"kid\":\"wine-pogue\",\"typ\":\"JWT\"}";
++    struct sbuf token = { 0 }, payload = { 0 };
++    unsigned long long now = unix_time();
++    BYTE signature[256];
++
++    sb_add( &payload, "{\"iss\":\"" AUTH_URI "\",\"aud\":\"%s\",\"iat\":%llu,\"nbf\":%llu,\"exp\":%llu,%s}",
++            audience, now - 60, now - 60, now + 86400, claims );
++    base64url( &token, header, strlen( header ) );
++    sb_add( &token, "." );
++    if (payload.data) base64url( &token, payload.data, payload.len );
++    if (token.data && sign( token.data, token.len, signature ))
++    {
++        sb_add( &token, "." );
++        base64url( &token, signature, sizeof(signature) );
++        sb_add( sb, "%s", token.data );
++    }
++    free( token.data );
++    free( payload.data );
++}
++
++/* the string value of "key" in a JSON body, as it is written there; FALSE if there is none */
++static BOOL json_string( const char *body, const char *key, char *out, size_t size )
++{
++    char pattern[64];
++    const char *p, *q;
++
++    if (!body) return FALSE;
++    snprintf( pattern, sizeof(pattern), "\"%s\"", key );
++    if (!(p = strstr( body, pattern ))) return FALSE;
++    for (p += strlen( pattern ); *p == ' ' || *p == ':'; p++) ;
++    if (*p != '"' || !(q = strchr( ++p, '"' )) || (size_t)(q - p) >= size) return FALSE;
++    memcpy( out, p, q - p );
++    out[q - p] = 0;
++    return TRUE;
++}
++
++/* the claims naming the player */
++static void player_claims( struct sbuf *sb )
++{
++    char name[64], xuid[32], id[17];
++
++    player_id( "master", id );
++    sb_add( sb, "\"sub\":\"%s\",\"ipt\":\"PlayFab\",\"tid\":\"" TITLE_ID "\",\"mid\":\"%s\",\"xid\":\"%s\",\"xname\":\"",
++            id, id, player_xuid( xuid, sizeof(xuid) ) );
++    json_escape( sb, player_name( name, sizeof(name) ) );
++    sb_add( sb, "\"" );
++}
++
++static const char *discovery( const char *path, struct sbuf *sb )
++{
++    static const struct { const char *name, *uri, *extra; } services[] =
++    {
++        { "auth", AUTH_URI, ",\"issuer\":\"" AUTH_URI "\",\"playfabTitleId\":\"" TITLE_ID "\",\"eduPlayFabTitleId\":\"6955F\"" },
++        { "persona", "https://persona-secondary.franchise.minecraft-services.net", ",\"playfabTitleId\":\"" TITLE_ID "\"" },
++        { "store", "https://store.mktpl.minecraft-services.net", ",\"playfabTitleId\":\"" TITLE_ID "\",\"eduPlayFabTitleId\":\"6955F\"" },
++        { "signaling", "wss://signaling.franchise.minecraft-services.net", ",\"stunUri\":\"\",\"turnUri\":\"\"" },
++        { "filetocloud", "https://client.support-files.minecraft-services.net", "" },
++        { "safety", "https://safety-secondary.franchise.minecraft-services.net", "" },
++        { "mpsas", "https://secondary.allocation.multiplayer.minecraft-services.net", "" },
++        { "gatherings", "https://gatherings-secondary.franchise.minecraft-services.net", "" },
++        { "messaging", "https://messaging.mktpl.minecraft-services.net", "" },
++        { "entitlements", "https://entitlements.mktpl.minecraft-services.net", ",\"playfabTitleId\":\"" TITLE_ID "\"" },
++        { "realmspayments", "https://payments.realms.minecraft-services.net", "" },
++        { "frontend", "https://client.allocation.multiplayer.minecraft-services.net", "" },
++        { "multiplayer", "https://secondary.multiplayer.minecraft-services.net", "" },
++        { "cdn", "https://cdn.gatherings.franchise.minecraft-services.net/public/", "" },
++        { "realmsfrontend", "https://frontend.realms.minecraft-services.net", ",\"playfabTitleId\":\"" TITLE_ID "\"" },
++        { "net", "https://net-secondary.web.minecraft-services.net", "" },
++        { "layout", "https://layout.mktpl.minecraft-services.net", ",\"playfabTitleId\":\"" TITLE_ID "\"" },
++    };
++    const char *version = strrchr( path, '/' );
++    unsigned int i;
++
++    sb_add( sb, "{\"result\":{\"serviceEnvironments\":{" );
++    for (i = 0; i < ARRAY_SIZE(services); i++)
++        sb_add( sb, "%s\"%s\":{\"prod\":{\"serviceUri\":\"%s\"%s}}", i ? "," : "", services[i].name, services[i].uri,
++                services[i].extra );
++    sb_add( sb, "},\"supportedEnvironments\":{\"" );
++    json_escape( sb, version ? version + 1 : "" );
++    sb_add( sb, "\":[\"prod\"]}}}" );
++    return "mc discovery";
++}
++
++static void add_entity( struct sbuf *sb, const char *type )
++{
++    char id[17], expires[40];
++
++    player_id( type, id );
++    time_string( expires, sizeof(expires), 1 );
++    sb_add( sb, "\"EntityToken\":\"wine-pogue-entity-%s\",\"TokenExpiration\":\"%s\","
++                "\"Entity\":{\"Id\":\"%s\",\"Type\":\"%s\",\"TypeString\":\"%s\"}", id, expires, id, type, type );
++}
++
++/* PlayFab: a sign-in for any of the Login calls, an entity token, and success with nothing in it for the rest */
++static const char *playfab( const char *path, const char *req, struct sbuf *sb )
++{
++    char id[17], name[64], type[32];
++
++    sb_add( sb, "{\"code\":200,\"status\":\"OK\",\"data\":{" );
++    if (strstr( path, "/client/loginwith" ) || strstr( path, "/server/loginwith" ))
++    {
++        player_id( "master", id );
++        sb_add( sb, "\"SessionTicket\":\"%s-wine-pogue-" TITLE_ID "\",\"PlayFabId\":\"%s\",\"NewlyCreated\":false,"
++                    "\"SettingsForUser\":{\"NeedsAttribution\":false,\"GatherDeviceInfo\":false,\"GatherFocusInfo\":false},"
++                    "\"InfoResultPayload\":{\"AccountInfo\":{\"PlayFabId\":\"%s\",\"TitleInfo\":{\"DisplayName\":\"", id, id, id );
++        json_escape( sb, player_name( name, sizeof(name) ) );
++        sb_add( sb, "\"}},\"UserData\":{},\"UserReadOnlyData\":{}},\"EntityToken\":{" );
++        add_entity( sb, "title_player_account" );
++        sb_add( sb, "},\"TreatmentAssignment\":{\"Variants\":[],\"Variables\":[]}" );
++    }
++    else if (strstr( path, "/authentication/getentitytoken" ))
++    {
++        if (!json_string( req, "Type", type, sizeof(type) ) || strcmp( type, "master_player_account" ))
++            strcpy( type, "title_player_account" );
++        add_entity( sb, type );
++    }
++    sb_add( sb, "}}" );
++    return "mc playfab";
++}
++
++/* Answers a request to one of the hosts mc_fake_host names: the route it took, for the log.  path: the URL, lower case */
++const char *mc_fake_response( const char *host, const char *method, const char *path, const char *req, DWORD *status,
++                              struct sbuf *sb )
++{
++    char until[40], issued[40], key[512];
++
++    time_string( issued, sizeof(issued), 0 );
++    time_string( until, sizeof(until), 1 );
++
++    if (ends_with( host, ".playfabapi.com" )) return playfab( path, req, sb );
++    if (!strncmp( host, "client.discovery.", 17 ) && strstr( path, "/discovery/" )) return discovery( path, sb );
++    if (!strncmp( host, "authorization.franchise.", 24 ))
++    {
++        if (strstr( path, "/.well-known/openid-configuration" ))
++        {
++            sb_add( sb, "{\"issuer\":\"" AUTH_URI "\",\"jwks_uri\":\"" AUTH_URI "/.well-known/keys\","
++                        "\"id_token_signing_alg_values_supported\":[\"RS256\"]}" );
++            return "mc openid";
++        }
++        if (strstr( path, "/.well-known/keys" ))
++        {
++            sb_add( sb, "{\"keys\":[{\"kty\":\"RSA\",\"use\":\"sig\",\"alg\":\"RS256\",\"kid\":\"wine-pogue\",\"e\":\"AQAB\","
++                        "\"n\":\"" MC_KEY_N "\"}]}" );
++            return "mc keys";
++        }
++        /* the token a multiplayer game is joined with: the player's names, and the public key the player proves to
++         * have when joining */
++        if (strstr( path, "/multiplayer/session/start" ))
++        {
++            struct sbuf claims = { 0 };
++
++            if (!json_string( req, "publicKey", key, sizeof(key) )) { *status = 400; return "mc multiplayer, no key"; }
++            player_claims( &claims );
++            sb_add( &claims, ",\"cpk\":\"%s\"", key );
++            sb_add( sb, "{\"result\":{\"signedToken\":\"" );
++            if (claims.data) add_jwt( sb, "api://auth-minecraft-services/multiplayer", claims.data );
++            sb_add( sb, "\",\"validUntil\":\"%s\",\"issuedAt\":\"%s\"}}", until, issued );
++            free( claims.data );
++            return "mc multiplayer";
++        }
++        if (strstr( path, "/session/start" ) || strstr( path, "/session/renew" ) || strstr( path, "/session/refresh" ))
++        {
++            struct sbuf claims = { 0 };
++
++            player_claims( &claims );
++            sb_add( sb, "{\"result\":{\"authorizationHeader\":\"MCToken " );
++            if (claims.data) add_jwt( sb, "api://auth-minecraft-services/api", claims.data );
++            sb_add( sb, "\",\"validUntil\":\"%s\",\"issuedAt\":\"%s\",\"treatments\":[],\"treatmentContext\":\"\","
++                        "\"configurations\":{}}}", until, issued );
++            free( claims.data );
++            return "mc session";
++        }
++        if (strstr( path, "/session/config" ))
++        {
++            sb_add( sb, "{\"result\":{\"treatments\":[],\"treatmentContext\":\"\",\"configurations\":{}}}" );
++            return "mc config";
++        }
++    }
++    /* Realms: refused, as Microsoft's refuses the offline player */
++    if (strstr( host, "realms" )) *status = 403;
++    else *status = 404;
++    sb_add( sb, "{\"code\":%lu,\"message\":\"not available offline\"}", (unsigned long)*status );
++    return !strcmp( method, "GET" ) ? "mc none" : "mc refused";
++}
+diff --git a/dlls/msxml3/xbl_fake.c b/dlls/msxml3/xbl_fake.c
+--- a/dlls/msxml3/xbl_fake.c
++++ b/dlls/msxml3/xbl_fake.c
+@@ -7,8 +7,12 @@
+  * a token for the authentication services.  Nothing is sent over the network.  The player is the one twinapi.appcore
+  * reports as the offline Xbox user (WINE_UWP_XUID and WINE_UWP_GAMERTAG, which it sets when the identity is first used).
+  *
++ * Minecraft's own services and its PlayFab sign-in, which it asks for before it offers multiplayer, are answered too
++ * (mc_fake.c), behind the same exports and switches.
++ *
+  * WINE_UWP_XBL_FAKE=0 turns it off; so do WINE_UWP_OFFLINE and WINE_UWP_BLOCK_NET, which mean the app is to have no
+- * online services at all.  WINE_UWP_XBL_LOG=1 lists every request to stderr, with what it was answered with.
++ * online services at all.  WINE_UWP_XBL_LOG=1 lists every request to stderr, with what it was answered with
++ * (2: with what was sent too).
+  */
+ 
+ #include <ctype.h>
+@@ -22,12 +26,11 @@
+ #include "winuser.h"
+ #include "wine/debug.h"
+ #include "wine/default_gamerpic.h"
++#include "xbl_fake.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(msxml);
+ 
+-struct sbuf { char *data; size_t len, size; };
+-
+-static void sb_add( struct sbuf *sb, const char *fmt, ... )
++void sb_add( struct sbuf *sb, const char *fmt, ... )
+ {
+     va_list args;
+     int n;
+@@ -123,8 +126,8 @@
+     return !env_set( "WINE_UWP_OFFLINE" ) && !env_set( "WINE_UWP_BLOCK_NET" );
+ }
+ 
+-/* the lowercased host of an https:// or http:// URL if it is xboxlive.com or one of its subdomains */
+-static BOOL is_xbox_host( const WCHAR *url, char *host, size_t host_size )
++/* the lowercased host of an https:// or http:// URL, and whether it is xboxlive.com or one of its subdomains */
++static BOOL get_host( const WCHAR *url, char *host, size_t host_size )
+ {
+     const WCHAR *p = url, *end;
+     size_t len, i;
+@@ -137,11 +140,17 @@
+     if (!len || len >= host_size) return FALSE;
+     for (i = 0; i < len; i++) host[i] = p[i] < 128 ? tolower( p[i] ) : '?';
+     host[len] = 0;
++    return TRUE;
++}
++
++static BOOL is_xbox_host( const char *host )
++{
++    size_t len = strlen( host );
+     if (!strcmp( host, "xboxlive.com" )) return TRUE;
+     return len > 12 && !strcmp( host + len - 13, ".xboxlive.com" );
+ }
+ 
+-static const char *player_name( char *buf, size_t size )
++const char *player_name( char *buf, size_t size )
+ {
+     WCHAR name[64];
+     if (GetEnvironmentVariableW( L"WINE_UWP_GAMERTAG", name, ARRAY_SIZE(name) ) && name[0] &&
+@@ -150,7 +159,7 @@
+     return buf;
+ }
+ 
+-static const char *player_xuid( char *buf, size_t size )
++const char *player_xuid( char *buf, size_t size )
+ {
+     if (GetEnvironmentVariableA( "WINE_UWP_XUID", buf, size ) && buf[0]) return buf;
+     snprintf( buf, size, "2535400000000000" );
+@@ -237,7 +246,7 @@
+     sb_add( sb, "],\"isSponsoredUser\":false}" );
+ }
+ 
+-static void time_string( char *buf, size_t size, int add_days )
++void time_string( char *buf, size_t size, int add_days )
+ {
+     SYSTEMTIME st;
+     FILETIME ft;
+@@ -379,7 +388,7 @@
+     return ret;
+ }
+ 
+-static void json_escape( struct sbuf *sb, const char *str )
++void json_escape( struct sbuf *sb, const char *str )
+ {
+     for (; *str; str++)
+     {
+@@ -840,7 +849,8 @@
+     const char *route = "default";
+     size_t len;
+ 
+-    if (!fake_enabled() || !is_xbox_host( url_w, host, sizeof(host) )) return FALSE;
++    if (!fake_enabled() || !get_host( url_w, host, sizeof(host) )) return FALSE;
++    if (!is_xbox_host( host ) && !mc_fake_host( host )) return FALSE;
+ 
+     WideCharToMultiByte( CP_UTF8, 0, url_w, -1, url, sizeof(url), NULL, NULL );
+     WideCharToMultiByte( CP_UTF8, 0, method_w, -1, method, sizeof(method), NULL, NULL );
+@@ -852,7 +862,8 @@
+     time_string( expires, sizeof(expires), 1 );
+     *status = 200;
+ 
+-    if (!strncmp( host, "images-eds", 10 ))
++    if (mc_fake_host( host )) route = mc_fake_response( host, method, path, req, status, &sb );
++    else if (!strncmp( host, "images-eds", 10 ))
+     {
+         /* gamer pictures and other artwork: a 1x1 transparent PNG */
+         static const unsigned char png[] =
+@@ -997,6 +1008,12 @@
+ 
+ done:
+     if (env_set( "WINE_UWP_XBL_LOG" ))
++    {
++        char level[4];
++        if (req && req_len && GetEnvironmentVariableA( "WINE_UWP_XBL_LOG", level, sizeof(level) ) && level[0] == '2')
++            fprintf( stderr, "xbl_fake: sent %.*s\n", (int)min( req_len, 4096 ), req );
++    }
++    if (env_set( "WINE_UWP_XBL_LOG" ))
+         fprintf( stderr, "xbl_fake: %s %s -> %lu %s (%lu bytes)\n", method, url, (unsigned long)*status, route, (unsigned long)sb.len );
+     TRACE( "%s %s -> %lu (%s), %lu bytes\n", method, debugstr_a(url), (unsigned long)*status, route, (unsigned long)sb.len );
+     if (!sb.data) sb.data = calloc( 1, 1 );
+diff --git a/dlls/winhttp/net.c b/dlls/winhttp/net.c
+--- a/dlls/winhttp/net.c
++++ b/dlls/winhttp/net.c
+@@ -309,6 +309,20 @@
+     return TRUE;
+ }
+ 
++static BOOL ends_with( const WCHAR *str, const WCHAR *end )
++{
++    size_t len = wcslen( str ), n = wcslen( end );
++    return len >= n && !wcsicmp( str + len - n, end );
++}
++
++/* Minecraft's own services and PlayFab sign-in (msxml3's mc_fake.c, which has the same list) */
++static BOOL minecraft_host( const WCHAR *host )
++{
++    if (!wcsnicmp( host, L"cdn.", 4 )) return FALSE;
++    return ends_with( host, L".minecraft-services.net" ) || ends_with( host, L".minecraft.playfabapi.com" ) ||
++           !wcsicmp( host, L"20ca2.playfabapi.com" ) || ends_with( host, L".realms.minecraft.net" );
++}
++
+ BOOL netconn_fake_host( const WCHAR *hostname )
+ {
+     static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+@@ -316,7 +330,7 @@
+     size_t len = hostname ? wcslen( hostname ) : 0;
+ 
+     if (!len) return FALSE;
+-    if (wcsicmp( hostname, L"xboxlive.com" ) && (len < 13 || wcsicmp( hostname + len - 13, L".xboxlive.com" )))
++    if (wcsicmp( hostname, L"xboxlive.com" ) && !ends_with( hostname, L".xboxlive.com" ) && !minecraft_host( hostname ))
+         return FALSE;
+     if (GetEnvironmentVariableW( L"WINE_UWP_XBL_FAKE", value, ARRAY_SIZE(value) ) && value[0] == '0') return FALSE;
+     if (env_set( L"WINE_UWP_OFFLINE" ) || env_set( L"WINE_UWP_BLOCK_NET" )) return FALSE;
+@@ -333,7 +347,7 @@
+     conn->host = host;
+     conn->socket = -1;
+     conn->fake = TRUE;
+-    TRACE( "Xbox Live %s, answered here\n", debugstr_w(host->hostname) );
++    TRACE( "%s, answered here\n", debugstr_w(host->hostname) );
+     *ret_conn = conn;
+     return ERROR_SUCCESS;
+ }
+diff --git a/dlls/ws2_32/protocol.c b/dlls/ws2_32/protocol.c
+--- a/dlls/ws2_32/protocol.c
++++ b/dlls/ws2_32/protocol.c
+@@ -46,6 +46,29 @@
+     return ret;
+ }
+ 
++/* Minecraft's own services and PlayFab sign-in are answered in the process (msxml3's mc_fake.c, through winhttp and
++ * the other HTTP APIs), which never looks them up: a game asking for them with its own network code finds nothing,
++ * so the fake account's tokens go nowhere. Not when the fake is off (WINE_UWP_XBL_FAKE=0). */
++static BOOL is_faked_minecraft_host( const char *name )
++{
++    static const char *const suffixes[] = { ".minecraft-services.net", ".minecraft.playfabapi.com",
++                                            "20ca2.playfabapi.com", ".realms.minecraft.net" };
++    char value[4];
++    size_t len, n;
++    unsigned int i;
++
++    if (!name || !_strnicmp( name, "cdn.", 4 )) return FALSE;
++    if (GetEnvironmentVariableA( "WINE_UWP_XBL_FAKE", value, sizeof(value) ) && value[0] == '0') return FALSE;
++    len = strlen( name );
++    if (len && name[len - 1] == '.') len--;
++    for (i = 0; i < ARRAY_SIZE(suffixes); i++)
++    {
++        n = strlen( suffixes[i] );
++        if (len >= n && !_strnicmp( name + len - n, suffixes[i], n )) return TRUE;
++    }
++    return FALSE;
++}
++
+ /* A UWP app (a process with package identity) is signed in to Xbox Live only offline, with a placeholder token, so
+  * Xbox Live hosts must look unreachable: requests made through the app's own network code (Unity's, for one) would
+  * otherwise reach the services, be refused with 401 and be taken for an expired sign-in rather than no connection. */
+@@ -437,7 +460,7 @@
+         return WSAHOST_NOT_FOUND;
+     }
+ 
+-    if (is_offline_host( node ) || net_blocked_name( node ))
++    if (is_offline_host( node ) || is_faked_minecraft_host( node ) || net_blocked_name( node ))
+     {
+         blocked_lookup_delay( node );
+         SetLastError( WSAHOST_NOT_FOUND );
+@@ -1222,7 +1245,7 @@
+         return NULL;
+     }
+ 
+-    if (is_ad_host( name ) || is_offline_host( name ) || net_blocked_name( name ))
++    if (is_ad_host( name ) || is_offline_host( name ) || is_faked_minecraft_host( name ) || net_blocked_name( name ))
+     {
+         if (!is_ad_host( name )) blocked_lookup_delay( name );
+         SetLastError( WSAHOST_NOT_FOUND );
