@@ -1,0 +1,71 @@
+Subject: msxml3: players signed in to real accounts can join a hosted Minecraft world
+
+The host checks a joiner's token against the signing keys the fake authorization service publishes, which held only
+wine-pogue's own, so a phone or console signed in to a real Microsoft account got "an error has occurred".  Mojang's
+public keys (as of 2026-12-19) are now published beside it, and the issuer is written as the real service writes it.
+Nothing is fetched at run time: when Mojang changes keys, the list needs updating.
+diff --git a/dlls/msxml3/mc_fake.c b/dlls/msxml3/mc_fake.c
+--- a/dlls/msxml3/mc_fake.c
++++ b/dlls/msxml3/mc_fake.c
+@@ -27,6 +27,23 @@
+ WINE_DEFAULT_DEBUG_CHANNEL(msxml);
+ 
+ #define AUTH_URI "https://authorization.franchise.minecraft-services.net"
++/* the tokens' issuer, as the service's OpenID configuration gives it: with a slash */
++#define ISSUER   AUTH_URI "/"
++
++/* Mojang's public signing keys (AUTH_URI/.well-known/keys as of 2026-12-19, all RSA with exponent AQAB).  A hosted
++ * game checks a joiner's token against the keys given here: with these, a player signed in to a real account, on a
++ * phone or a console, passes.  When Mojang changes keys, such players are refused until these are updated. */
++static const struct { const char *kid, *n; } mojang_keys[] =
++{
++    { "61455B87A8D61D2BA4CE295AD845BA385BB998B4",
++      "tqMkWeJDkSlkb--bBkd2UieTOlZZuVxS-co4JUQILYcPUiildgmmw1Hxxvu7jlL5s0VLJBtp_wyPHN4SqFJPeyWnGHutb6E17FU_2hBiAs-fDtIA0bm9qjOjf2grF3-4GFGpLSuC1PVVhd8SSPs5Q2f3fL3S_U2q8TKDbAFSSNqOoZ7wQyjUnpD1pCXpthZ4z9Fvhh-g4py7Jfyj3sn2DT4y8jB8gHr5bxSpYzjtXD_y8XHcY_m79_irNMOkUc_MJpXO0aN0AGwtqRm7a9FhUNOAVMIBlBGD2sz9QykVhdFCQIfEvTMQLn_yKgyneO7hMg3uy4z-dvL70ggMWWlquQ" },
++    { "75B46158DFC0D8693E0092BB0DB48BAE717DD44F",
++      "zfxtRpJA8J2jkROAFTsMprAIZTig4c-YFB2TTBw0BRimR0GYm91OAPRLB8H7W8PGB06VPAJYFWFyFaJQBIKuDUw9W7AfTPB3B-ovsgN4LYu-cl2rgI5kRpkpobrcOg8F74XGb8-Kx9MFV4_ino5NqOCNZQ9bOqUc_NzaGTkQD2V0aUVXVrraFDB3cJOfCAYOKtTyAyNJw4f0Mx0xRnDtw3X2yfVRuMMxFbZGjwzURp8qLgQOJk8gLfPoL6ofmyeQGsm8OeMG0aQi7epeUQuQzAxYzccKMozWRfkA-sRCsDvPUrcwf_kqKj8F9TkfW1VRhOdT3_Fwarl0-hpYkZXcqQ" },
++    { "F80D5E3D41003BC81C9EF4FE131CBA59C74C5C39",
++      "0fW5Qj4AAw9iw8ys_08wg1H-sn1hcwPZdexqpGCIN9V7xJb6Nrg6coEH0OKvWQVVlZP_DTsPHR0ejPqgDCeASonFJTBGdlLRPJlJro8PZBUhf8VX4FPNsrQjR_rVwuP681uj5Bk9RBSiSUjdC-3VL0nn2hakGYDtdjMcvBDWLJlg-OnzE1-9fJiOIbxFGkpr8tBZHbqrm58XebA-s4FtL8vKeNi8UrQohXGRiSgyjFqXzV1w3hlmzPCXFx2AAyeSGjeJUih-TtMNj2wS9LVeUEgApeq9k-aWsoBpGmkSHeAbsjERvGz_3OaAGNxZVkREug8bu5JLCs4tzCPQqulNmQ" },
++    { "2785BBD835ECA8DE76938C935B70584746BC4575",
++      "4uHnGm2Em4ddC2Eyjp7cwxPPjGdi-K6bndMc3C98vKrNyGJjzI0lc__7CHZEAd6m5VhXe6gCjOvNz35ud4OTEH2iH_52bBg_H6NQeNXmtqXpqBl7UJqHALj7McUZ4CY377G_q_nXerbU-LIqohXjFin_WZ35VLx6JqgHLLGrfGdwPzcUqnXt7VrRjFyVcljF0Y9qVy1h2qrDioX810YWK09ubd18DspdgXscHFtTQACSGz-3LBtUE53Fnj-tCbV7kiBfJqJCju3lZL5_t529PPwva46Gaj4zwWOVqwG7Ey-q6D9-bqA1eWpyYqf53y1zWCvKbDruiPyNJxQjS62BqQ" },
++};
+ #define TITLE_ID "20CA2"   /* Minecraft's PlayFab title */
+ 
+ static BOOL ends_with( const char *str, const char *end )
+@@ -117,7 +134,7 @@
+     unsigned long long now = unix_time();
+     BYTE signature[256];
+ 
+-    sb_add( &payload, "{\"iss\":\"" AUTH_URI "\",\"aud\":\"%s\",\"iat\":%llu,\"nbf\":%llu,\"exp\":%llu,%s}",
++    sb_add( &payload, "{\"iss\":\"" ISSUER "\",\"aud\":\"%s\",\"iat\":%llu,\"nbf\":%llu,\"exp\":%llu,%s}",
+             audience, now - 60, now - 60, now + 86400, claims );
+     base64url( &token, header, strlen( header ) );
+     sb_add( &token, "." );
+@@ -237,6 +254,7 @@
+                               struct sbuf *sb )
+ {
+     char until[40], issued[40], key[512];
++    unsigned int i;
+ 
+     time_string( issued, sizeof(issued), 0 );
+     time_string( until, sizeof(until), 1 );
+@@ -247,14 +265,18 @@
+     {
+         if (strstr( path, "/.well-known/openid-configuration" ))
+         {
+-            sb_add( sb, "{\"issuer\":\"" AUTH_URI "\",\"jwks_uri\":\"" AUTH_URI "/.well-known/keys\","
++            sb_add( sb, "{\"issuer\":\"" ISSUER "\",\"jwks_uri\":\"" AUTH_URI "/.well-known/keys\","
+                         "\"id_token_signing_alg_values_supported\":[\"RS256\"]}" );
+             return "mc openid";
+         }
+         if (strstr( path, "/.well-known/keys" ))
+         {
+             sb_add( sb, "{\"keys\":[{\"kty\":\"RSA\",\"use\":\"sig\",\"alg\":\"RS256\",\"kid\":\"wine-pogue\",\"e\":\"AQAB\","
+-                        "\"n\":\"" MC_KEY_N "\"}]}" );
++                        "\"n\":\"" MC_KEY_N "\"}" );
++            for (i = 0; i < ARRAY_SIZE(mojang_keys); i++)
++                sb_add( sb, ",{\"kty\":\"RSA\",\"use\":\"sig\",\"alg\":\"RS256\",\"kid\":\"%s\",\"e\":\"AQAB\",\"n\":\"%s\"}",
++                        mojang_keys[i].kid, mojang_keys[i].n );
++            sb_add( sb, "]}" );
+             return "mc keys";
+         }
+         /* the token a multiplayer game is joined with: the player's names, and the public key the player proves to
