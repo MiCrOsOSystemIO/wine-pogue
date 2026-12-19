@@ -1,0 +1,41 @@
+Subject: win32u, winevdm: no full-screen cursor clipping of DOSBox-X's window
+
+Wine clips the pointer of a focused full-screen window, with an X pointer grab of its own window. DOSBox-X, drawn in
+a child of winevdm's window, grabs the pointer (and keyboard) itself, and when it lets go of them Wine sees its
+keyboard grab end and clips again: the next clicks went to Wine, not to DOSBox-X, so a click no longer captured the
+mouse after Ctrl+F10. winevdm marks its DOSBox-X window, and clip_fullscreen_window leaves marked windows alone.
+
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -2821,6 +2821,9 @@
+  */
+ BOOL clip_fullscreen_window( HWND hwnd, BOOL reset )
+ {
++    /* wine-pogue: another program draws in this window and grabs the pointer itself (winevdm's DOSBox-X window) */
++    static const WCHAR no_clipW[] = {'_','_','w','i','n','e','_','p','o','g','u','e','_','n','o','_',
++                                     'f','u','l','l','s','c','r','e','e','n','_','c','l','i','p',0};
+     struct user_thread_info *thread_info = get_user_thread_info();
+     MONITORINFO monitor_info = {.cbSize = sizeof(MONITORINFO)};
+     RECT monitor_rect, window_rect, virtual_rect;
+@@ -2830,6 +2833,7 @@
+ 
+     if (hwnd == NtUserGetDesktopWindow()) return FALSE;
+     if (hwnd != NtUserGetForegroundWindow()) return FALSE;
++    if (NtUserGetProp( hwnd, no_clipW )) return FALSE;
+ 
+     style = NtUserGetWindowLongW( hwnd, GWL_STYLE );
+     if (!(style & WS_VISIBLE)) return FALSE;
+diff --git a/programs/winevdm/dosbox_window.c b/programs/winevdm/dosbox_window.c
+--- a/programs/winevdm/dosbox_window.c
++++ b/programs/winevdm/dosbox_window.c
+@@ -985,6 +985,9 @@
+                             work.left + (work.right - work.left - width) / 2, work.top + (work.bottom - work.top - height) / 2,
+                             width, height, 0, 0, 0, NULL );
+     if (!host) return FALSE;
++    /* DOSBox-X grabs the pointer itself, in its child of this window: Wine's clipping of a full-screen window's pointer
++     * (made again when DOSBox-X's keyboard grab ends) would take the clicks that are to reach it */
++    SetPropW( host, L"__wine_pogue_no_fullscreen_clip", (HANDLE)1 );
+     /* full screen before it is first shown: shown at its windowed size first, the window manager took it as an
+      * ordinary window and kept it inside the work area when it grew, with the desktop's panel over it */
+     if (start_fullscreen) set_fullscreen( TRUE );
