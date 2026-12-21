@@ -1,0 +1,446 @@
+Subject: dplayx, dpwsockx: the first DirectPlay interface (IDirectPlay) and the IPX, modem and serial connections
+
+DirectPlay games of 1996 and 1997 (Doom for Windows 95 among them) use the very first interface, IDirectPlay, which was
+all stubs: EnumSessions and Open did nothing, so their multi-player lists were empty and "New Game" failed. IDirectPlay
+now sits on the same code as IDirectPlay4A (sessions found by LAN broadcast, created, joined; players and groups;
+Send and Receive; session ids for the old session structure are remembered between EnumSessions and Open).
+The IPX, modem and serial connections of DirectPlay are carried over the IP network by dpwsockx, so launchers that offer
+them work on a LAN: IPX needs no address, a modem phone number is read as a host name or IP address to call, the
+serial cable finds the other computer by broadcast; the registry entries of the modem and serial providers point at
+dpwsockx.dll as dpmodemx.dll does not exist. A missing "Lobby Providers" or "Applications" registry key is no longer
+reported as an error (nothing registered there is the normal case).
+diff --git a/dlls/dplayx/dplay.c b/dlls/dplayx/dplay.c
+--- a/dlls/dplayx/dplay.c
++++ b/dlls/dplayx/dplay.c
+@@ -1020,175 +1020,304 @@
+     return ref;
+ }
+ 
++/* ---- the first DirectPlay interface (IDirectPlay), built on the IDirectPlay4A methods ---- */
++
++#define DP1_MAX_SESSIONS 64
++static struct { DWORD id; GUID instance; } dp1_sessions[DP1_MAX_SESSIONS];
++static DWORD dp1_nsessions;
++
++static DWORD dp1_session_id( const GUID *instance )
++{
++    DWORD i, id = instance->Data1 ^ ( (DWORD)instance->Data2 << 16 ) ^ instance->Data3 ^ *(const DWORD *)instance->Data4 ^
++                  *(const DWORD *)( instance->Data4 + 4 );
++    if (!id) id = 1;
++    for (i = 0; i < dp1_nsessions; i++) if (dp1_sessions[i].id == id) { dp1_sessions[i].instance = *instance; return id; }
++    if (dp1_nsessions < DP1_MAX_SESSIONS)
++    {
++        dp1_sessions[dp1_nsessions].id = id;
++        dp1_sessions[dp1_nsessions++].instance = *instance;
++    }
++    return id;
++}
++
++struct dp1_enum_sessions { LPDPENUMSESSIONSCALLBACK cb; void *context; };
++
++static BOOL CALLBACK dp1_enum_sessions_cb( const DPSESSIONDESC2 *sd, DWORD *timeout, DWORD flags, void *context )
++{
++    struct dp1_enum_sessions *e = context;
++    DPSESSIONDESC desc = { 0 };
++
++    if (flags & DPESC_TIMEDOUT) return e->cb( NULL, e->context, timeout, flags );
++    desc.dwSize = sizeof(desc);
++    desc.guidSession = sd->guidApplication;
++    desc.dwSession = dp1_session_id( &sd->guidInstance );
++    desc.dwMaxPlayers = sd->dwMaxPlayers;
++    desc.dwCurrentPlayers = sd->dwCurrentPlayers;
++    desc.dwFlags = sd->dwFlags;
++    if (sd->lpszSessionNameA) lstrcpynA( desc.szSessionName, sd->lpszSessionNameA, sizeof(desc.szSessionName) );
++    desc.dwUser1 = sd->dwUser1;
++    desc.dwUser2 = sd->dwUser2;
++    desc.dwUser3 = sd->dwUser3;
++    desc.dwUser4 = sd->dwUser4;
++    return e->cb( &desc, e->context, timeout, flags );
++}
++
++struct dp1_enum_players { LPDPENUMPLAYERSCALLBACK cb; void *context; };
++
++static BOOL CALLBACK dp1_enum_players_cb( DPID id, DWORD type, const DPNAME *name, DWORD flags, void *context )
++{
++    struct dp1_enum_players *e = context;
++    return e->cb( id, name ? name->lpszShortNameA : NULL, name ? name->lpszLongNameA : NULL, flags, e->context );
++}
++
+ static HRESULT WINAPI IDirectPlayImpl_AddPlayerToGroup( IDirectPlay *iface, DPID group,
+         DPID player )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(0x%08lx,0x%08lx): stub\n", This, group, player );
+-    return E_NOTIMPL;
++    TRACE( "(%p)->(0x%08lx,0x%08lx)\n", This, group, player );
++    return IDirectPlayX_AddPlayerToGroup( &This->IDirectPlay4A_iface, group, player );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_Close( IDirectPlay *iface )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p): stub\n", This );
+-    return E_NOTIMPL;
++    TRACE( "(%p)\n", This );
++    return IDirectPlayX_Close( &This->IDirectPlay4A_iface );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_CreatePlayer( IDirectPlay *iface, DPID *player,
+         LPSTR name, LPSTR fullname, HANDLE *event )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(%p,%s,%s,%p): stub\n", This, player, debugstr_a( name ), debugstr_a( fullname ),
+-            event );
+-    return E_NOTIMPL;
++    DPNAME dpname = { sizeof(dpname) };
++    HANDLE ev = NULL;
++    HRESULT hr;
++
++    TRACE( "(%p)->(%p,%s,%s,%p)\n", This, player, debugstr_a( name ), debugstr_a( fullname ), event );
++    dpname.lpszShortNameA = name;
++    dpname.lpszLongNameA = fullname;
++    if (event) ev = *event = CreateEventW( NULL, FALSE, FALSE, NULL );
++    hr = IDirectPlayX_CreatePlayer( &This->IDirectPlay4A_iface, player, &dpname, ev, NULL, 0, 0 );
++    if (FAILED( hr ) && event) { CloseHandle( ev ); *event = NULL; }
++    return hr;
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_CreateGroup( IDirectPlay *iface, DPID *group, LPSTR name,
+         LPSTR fullname )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(%p,%s,%s): stub\n", This, group, debugstr_a( name ), debugstr_a( fullname ) );
+-    return E_NOTIMPL;
++    DPNAME dpname = { sizeof(dpname) };
++
++    TRACE( "(%p)->(%p,%s,%s)\n", This, group, debugstr_a( name ), debugstr_a( fullname ) );
++    dpname.lpszShortNameA = name;
++    dpname.lpszLongNameA = fullname;
++    return IDirectPlayX_CreateGroup( &This->IDirectPlay4A_iface, group, &dpname, NULL, 0, 0 );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_DeletePlayerFromGroup( IDirectPlay *iface, DPID group,
+         DPID player )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(0x%08lx,0x%08lx): stub\n", This, group, player );
+-    return E_NOTIMPL;
++    TRACE( "(%p)->(0x%08lx,0x%08lx)\n", This, group, player );
++    return IDirectPlayX_DeletePlayerFromGroup( &This->IDirectPlay4A_iface, group, player );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_DestroyPlayer( IDirectPlay *iface, DPID player )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(0x%08lx): stub\n", This, player );
+-    return E_NOTIMPL;
++    TRACE( "(%p)->(0x%08lx)\n", This, player );
++    return IDirectPlayX_DestroyPlayer( &This->IDirectPlay4A_iface, player );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_DestroyGroup( IDirectPlay *iface, DPID group )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(0x%08lx): stub\n", This, group );
+-    return E_NOTIMPL;
++    TRACE( "(%p)->(0x%08lx)\n", This, group );
++    return IDirectPlayX_DestroyGroup( &This->IDirectPlay4A_iface, group );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_EnableNewPlayers( IDirectPlay *iface, BOOL enable )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(%d): stub\n", This, enable );
+-    return E_NOTIMPL;
++    DPSESSIONDESC2 sd = { sizeof(sd) };
++    BYTE buf[1024];
++    DWORD size = sizeof(buf);
++    DPSESSIONDESC2 *cur = (DPSESSIONDESC2 *)buf;
++    HRESULT hr;
++
++    TRACE( "(%p)->(%d)\n", This, enable );
++    hr = IDirectPlayX_GetSessionDesc( &This->IDirectPlay4A_iface, buf, &size );
++    if (FAILED( hr )) return hr;
++    sd = *cur;
++    if (enable) sd.dwFlags &= ~DPSESSION_NEWPLAYERSDISABLED;
++    else sd.dwFlags |= DPSESSION_NEWPLAYERSDISABLED;
++    return IDirectPlayX_SetSessionDesc( &This->IDirectPlay4A_iface, &sd, 0 );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_EnumGroupPlayers( IDirectPlay *iface, DPID group,
+         LPDPENUMPLAYERSCALLBACK enumplayercb, void *context, DWORD flags )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(0x%08lx,%p,%p,0x%08lx): stub\n", This, group, enumplayercb, context, flags );
+-    return E_NOTIMPL;
++    struct dp1_enum_players e = { enumplayercb, context };
++    TRACE( "(%p)->(0x%08lx,%p,%p,0x%08lx)\n", This, group, enumplayercb, context, flags );
++    return IDirectPlayX_EnumGroupPlayers( &This->IDirectPlay4A_iface, group, NULL, dp1_enum_players_cb, &e, flags );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_EnumGroups( IDirectPlay *iface, DWORD session,
+         LPDPENUMPLAYERSCALLBACK enumplayercb, void *context, DWORD flags )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(0x%08lx,%p,%p,0x%08lx): stub\n", This, session, enumplayercb, context, flags );
+-    return E_NOTIMPL;
++    struct dp1_enum_players e = { enumplayercb, context };
++    TRACE( "(%p)->(0x%08lx,%p,%p,0x%08lx)\n", This, session, enumplayercb, context, flags );
++    return IDirectPlayX_EnumGroups( &This->IDirectPlay4A_iface, NULL, dp1_enum_players_cb, &e, flags );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_EnumPlayers( IDirectPlay *iface, DWORD session,
+         LPDPENUMPLAYERSCALLBACK enumplayercb, void *context, DWORD flags )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(0x%08lx,%p,%p,0x%08lx): stub\n", This, session, enumplayercb, context, flags );
+-    return E_NOTIMPL;
++    struct dp1_enum_players e = { enumplayercb, context };
++    TRACE( "(%p)->(0x%08lx,%p,%p,0x%08lx)\n", This, session, enumplayercb, context, flags );
++    return IDirectPlayX_EnumPlayers( &This->IDirectPlay4A_iface, NULL, dp1_enum_players_cb, &e, flags );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_EnumSessions( IDirectPlay *iface, DPSESSIONDESC *sdesc,
+         DWORD timeout, LPDPENUMSESSIONSCALLBACK enumsessioncb, void *context, DWORD flags )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(%p,%lu,%p,%p,0x%08lx): stub\n", This, sdesc, timeout, enumsessioncb, context,
+-            flags );
+-    return E_NOTIMPL;
++    struct dp1_enum_sessions e = { enumsessioncb, context };
++    DPSESSIONDESC2 sd = { sizeof(sd) };
++
++    TRACE( "(%p)->(%p,%lu,%p,%p,0x%08lx)\n", This, sdesc, timeout, enumsessioncb, context, flags );
++    if (sdesc)
++    {
++        sd.guidApplication = sdesc->guidSession;
++        sd.lpszPasswordA = sdesc->szPassword[0] ? sdesc->szPassword : NULL;
++    }
++    return IDirectPlayX_EnumSessions( &This->IDirectPlay4A_iface, &sd, timeout, dp1_enum_sessions_cb, &e,
++                                      flags & ~DPENUMSESSIONS_RETURNSTATUS );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_GetCaps( IDirectPlay *iface, DPCAPS *caps )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(%p): stub\n", This, caps );
+-    return E_NOTIMPL;
++    TRACE( "(%p)->(%p)\n", This, caps );
++    return IDirectPlayX_GetCaps( &This->IDirectPlay4A_iface, caps, 0 );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_GetMessageCount( IDirectPlay *iface, DPID player,
+         DWORD *count )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(0x%08lx,%p): stub\n", This, player, count );
+-    return E_NOTIMPL;
++    TRACE( "(%p)->(0x%08lx,%p)\n", This, player, count );
++    return IDirectPlayX_GetMessageCount( &This->IDirectPlay4A_iface, player, count );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_GetPlayerCaps( IDirectPlay *iface, DPID player, DPCAPS *caps )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(0x%08lx,%p): stub\n", This, player, caps );
+-    return E_NOTIMPL;
++    TRACE( "(%p)->(0x%08lx,%p)\n", This, player, caps );
++    return IDirectPlayX_GetPlayerCaps( &This->IDirectPlay4A_iface, player, caps, 0 );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_GetPlayerName( IDirectPlay *iface, DPID player, LPSTR name,
+         DWORD *size_name, LPSTR fullname, DWORD *size_fullname )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(0x%08lx,%p,%p,%p,%p): stub\n", This, player, name, size_name, fullname,
+-            size_fullname );
+-    return E_NOTIMPL;
++    DWORD size = 0, need_short, need_long;
++    DPNAME *dpname;
++    HRESULT hr;
++
++    TRACE( "(%p)->(0x%08lx,%p,%p,%p,%p)\n", This, player, name, size_name, fullname, size_fullname );
++    hr = IDirectPlayX_GetPlayerName( &This->IDirectPlay4A_iface, player, NULL, &size );
++    if (hr != DPERR_BUFFERTOOSMALL) return hr;
++    dpname = malloc( size );
++    if (!dpname) return DPERR_OUTOFMEMORY;
++    hr = IDirectPlayX_GetPlayerName( &This->IDirectPlay4A_iface, player, dpname, &size );
++    if (SUCCEEDED( hr ))
++    {
++        need_short = dpname->lpszShortNameA ? strlen( dpname->lpszShortNameA ) + 1 : 1;
++        need_long = dpname->lpszLongNameA ? strlen( dpname->lpszLongNameA ) + 1 : 1;
++        if (( name && size_name && *size_name < need_short ) || ( fullname && size_fullname && *size_fullname < need_long ))
++            hr = DPERR_BUFFERTOOSMALL;
++        else
++        {
++            if (name) strcpy( name, dpname->lpszShortNameA ? dpname->lpszShortNameA : "" );
++            if (fullname) strcpy( fullname, dpname->lpszLongNameA ? dpname->lpszLongNameA : "" );
++        }
++        if (size_name) *size_name = need_short;
++        if (size_fullname) *size_fullname = need_long;
++    }
++    free( dpname );
++    return hr;
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_Initialize( IDirectPlay *iface, GUID *guid )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(%p): stub\n", This, guid );
+-    return E_NOTIMPL;
++    TRACE( "(%p)->(%p)\n", This, guid );
++    return DPERR_ALREADYINITIALIZED;
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_Open( IDirectPlay *iface, DPSESSIONDESC *sdesc )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(%p): stub\n", This, sdesc );
+-    return E_NOTIMPL;
++    DPSESSIONDESC2 sd = { sizeof(sd) };
++    DWORD i, flags;
++
++    TRACE( "(%p)->(%p)\n", This, sdesc );
++    if (!sdesc) return DPERR_INVALIDPARAMS;
++    flags = sdesc->dwFlags & ( DPOPEN_JOIN | DPOPEN_CREATE );
++    if (!flags) flags = sdesc->dwSession ? DPOPEN_JOIN : DPOPEN_CREATE;
++    sd.guidApplication = sdesc->guidSession;
++    sd.dwFlags = sdesc->dwFlags & ~( DPOPEN_JOIN | DPOPEN_CREATE );
++    sd.dwMaxPlayers = sdesc->dwMaxPlayers;
++    sd.lpszSessionNameA = sdesc->szSessionName[0] ? sdesc->szSessionName : NULL;
++    sd.lpszPasswordA = sdesc->szPassword[0] ? sdesc->szPassword : NULL;
++    sd.dwUser1 = sdesc->dwUser1;
++    sd.dwUser2 = sdesc->dwUser2;
++    sd.dwUser3 = sdesc->dwUser3;
++    sd.dwUser4 = sdesc->dwUser4;
++    if (flags & DPOPEN_JOIN)
++    {
++        for (i = 0; i < dp1_nsessions; i++) if (dp1_sessions[i].id == sdesc->dwSession) sd.guidInstance = dp1_sessions[i].instance;
++    }
++    return IDirectPlayX_Open( &This->IDirectPlay4A_iface, &sd, flags );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_Receive( IDirectPlay *iface, DPID *from, DPID *to,
+         DWORD flags, void *data, DWORD *size )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(%p,%p,0x%08lx,%p,%p): stub\n", This, from, to, flags, data, size );
+-    return E_NOTIMPL;
++    TRACE( "(%p)->(%p,%p,0x%08lx,%p,%p)\n", This, from, to, flags, data, size );
++    return IDirectPlayX_Receive( &This->IDirectPlay4A_iface, from, to, flags, data, size );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_SaveSession( IDirectPlay *iface, LPSTR reserved )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(%p): stub\n", This, reserved );
+-    return E_NOTIMPL;
++    TRACE( "(%p)->(%p)\n", This, reserved );
++    return DP_OK;
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_Send( IDirectPlay *iface, DPID from, DPID to, DWORD flags,
+         void *data, DWORD size )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(0x%08lx,0x%08lx,0x%08lx,%p,%lu): stub\n", This, from, to, flags, data, size );
+-    return E_NOTIMPL;
++    TRACE( "(%p)->(0x%08lx,0x%08lx,0x%08lx,%p,%lu)\n", This, from, to, flags, data, size );
++    return IDirectPlayX_Send( &This->IDirectPlay4A_iface, from, to, flags, data, size );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_SetPlayerName( IDirectPlay *iface, DPID player, LPSTR name,
+         LPSTR fullname )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(0x%08lx,%s,%s): stub\n", This, player, debugstr_a( name ),
+-            debugstr_a ( fullname ) );
+-    return E_NOTIMPL;
++    DPNAME dpname = { sizeof(dpname) };
++
++    TRACE( "(%p)->(0x%08lx,%s,%s)\n", This, player, debugstr_a( name ), debugstr_a( fullname ) );
++    dpname.lpszShortNameA = name;
++    dpname.lpszLongNameA = fullname;
++    return IDirectPlayX_SetPlayerName( &This->IDirectPlay4A_iface, player, &dpname, 0 );
+ }
+ 
+ static const IDirectPlayVtbl dp_vt =
+@@ -5287,8 +5416,8 @@
+   if( RegOpenKeyExA( HKEY_LOCAL_MACHINE, searchSubKey,
+                      0, KEY_READ, &hkResult ) != ERROR_SUCCESS )
+   {
+-    /* Hmmm. Does this mean that there are no service providers? */
+-    ERR(": no service providers?\n");
++    /* the key is only there when something registered under it */
++    TRACE( "no %s key\n", searchSubKey );
+     return;
+   }
+ 
+diff --git a/dlls/dplayx/dplobby.c b/dlls/dplayx/dplobby.c
+--- a/dlls/dplayx/dplobby.c
++++ b/dlls/dplayx/dplobby.c
+@@ -433,8 +433,7 @@
+     if( RegOpenKeyExA( HKEY_LOCAL_MACHINE, searchSubKey,
+                          0, KEY_READ, &hkResult ) != ERROR_SUCCESS )
+     {
+-      /* Hmmm. Does this mean that there are no service providers? */
+-      ERR(": no service providers?\n");
++      TRACE( "no %s key\n", searchSubKey );
+       return DP_OK;
+     }
+ 
+@@ -573,8 +572,7 @@
+   if( RegOpenKeyExA( HKEY_LOCAL_MACHINE, searchSubKey,
+                      0, KEY_READ, &hkResult ) != ERROR_SUCCESS )
+   {
+-    /* Hmmm. Does this mean that there are no service providers? */
+-    ERR(": no service providers?\n");
++    TRACE( "no %s key\n", searchSubKey );
+     return DP_OK;
+   }
+ 
+diff --git a/dlls/dpwsockx/dpwsockx_main.c b/dlls/dpwsockx/dpwsockx_main.c
+--- a/dlls/dpwsockx/dpwsockx_main.c
++++ b/dlls/dpwsockx/dpwsockx_main.c
+@@ -1384,8 +1384,11 @@
+     TRACE( "Initializing library for %s (%s)\n",
+            wine_dbgstr_guid(lpspData->lpGuid), debugstr_w(lpspData->lpszName) );
+ 
+-    /* We only support TCP/IP service */
+-    if ( !IsEqualGUID(lpspData->lpGuid, &DPSPGUID_TCPIP) )
++    /* TCP/IP is carried as is; the IPX, modem and serial connections are carried over the same IP network
++     * (nobody has IPX or a phone line any more): IPX needs no address, a modem number is a host name or
++     * IP address to call, and the serial cable finds the other computer on the LAN */
++    if ( !IsEqualGUID(lpspData->lpGuid, &DPSPGUID_TCPIP) && !IsEqualGUID(lpspData->lpGuid, &DPSPGUID_IPX) &&
++         !IsEqualGUID(lpspData->lpGuid, &DPSPGUID_MODEM) && !IsEqualGUID(lpspData->lpGuid, &DPSPGUID_SERIAL) )
+     {
+         return DPERR_UNAVAILABLE;
+     }
+@@ -1418,7 +1421,7 @@
+ 
+             if ( el->dwDataSize > end - p - sizeof( DPADDRESS ) )
+                 break;
+-            if ( IsEqualGUID( &el->guidDataType, &DPAID_INet ) && el->dwDataSize > 1 && el->dwDataSize < sizeof( name ) )
++            if ( ( IsEqualGUID( &el->guidDataType, &DPAID_INet ) || IsEqualGUID( &el->guidDataType, &DPAID_Phone ) ) && el->dwDataSize > 1 && el->dwDataSize < sizeof( name ) )
+             {
+                 struct addrinfo hints = { 0 }, *res = NULL;
+                 memcpy( name, text, el->dwDataSize );
+diff --git a/loader/wine.inf.in b/loader/wine.inf.in
+--- a/loader/wine.inf.in
++++ b/loader/wine.inf.in
+@@ -445,13 +445,13 @@
+ HKLM,Software\Microsoft\DirectPlay\Service Providers\Modem Connection For DirectPlay,"dwReserved1",0x10001,0x00000000
+ HKLM,Software\Microsoft\DirectPlay\Service Providers\Modem Connection For DirectPlay,"dwReserved2",0x10001,0x00000000
+ HKLM,Software\Microsoft\DirectPlay\Service Providers\Modem Connection For DirectPlay,"Guid",,"{44EAA760-CB68-11cf-9C4E-00A0C905425E}"
+-HKLM,Software\Microsoft\DirectPlay\Service Providers\Modem Connection For DirectPlay,"Path",,"dpmodemx.dll"
++HKLM,Software\Microsoft\DirectPlay\Service Providers\Modem Connection For DirectPlay,"Path",,"dpwsockx.dll"
+ HKLM,Software\Microsoft\DirectPlay\Service Providers\Serial Connection For DirectPlay,"DescriptionA",,"Serial Connection For DirectPlay"
+ HKLM,Software\Microsoft\DirectPlay\Service Providers\Serial Connection For DirectPlay,"DescriptionW",,"Serial Connection For DirectPlay"
+ HKLM,Software\Microsoft\DirectPlay\Service Providers\Serial Connection For DirectPlay,"dwReserved1",0x10001,0x00000000
+ HKLM,Software\Microsoft\DirectPlay\Service Providers\Serial Connection For DirectPlay,"dwReserved2",0x10001,0x00000000
+ HKLM,Software\Microsoft\DirectPlay\Service Providers\Serial Connection For DirectPlay,"Guid",,"{0F1D6860-88D9-11cf-9C4E-00A0C905425E}"
+-HKLM,Software\Microsoft\DirectPlay\Service Providers\Serial Connection For DirectPlay,"Path",,"dpmodemx.dll"
++HKLM,Software\Microsoft\DirectPlay\Service Providers\Serial Connection For DirectPlay,"Path",,"dpwsockx.dll"
+ 
+ [SessionMgr]
+ HKLM,%Control%\Session Manager,CriticalSectionTimeout,0x00040002,0x00278d00
