@@ -4832,7 +4832,7 @@ diff --git a/dlls/steamclient/steamclient.c b/dlls/steamclient/steamclient.c
 new file mode 100644
 --- /dev/null
 +++ b/dlls/steamclient/steamclient.c
-@@ -0,0 +1,1022 @@
+@@ -0,0 +1,1040 @@
 +/* A basic offline Steam client for games that call Valve's Steamworks API (steam_api.dll / steam_api64.dll), answered
 + * in-process: it never contacts a Steam client or Valve's servers (programs/services points steam_api at this DLL in
 + * the prefix's registry, so the real Steam isn't found). steam_api asks CreateInterface for the versioned interfaces;
@@ -5410,6 +5410,24 @@ new file mode 100644
 +    return r.ticket;
 +}
 +
++/* the ticket for a web API (SteamUser021 and later): the same offline ticket, in a GetTicketForWebApiResponse_t (callback 168) */
++#pragma pack(push, 8)
++struct web_ticket_response { UINT32 ticket; int result; int len; BYTE data[2560]; };
++#pragma pack(pop)
++static UINT32 WINAPI user_GetAuthTicketForWebApi(void *self, const char *identity)
++{
++    struct web_ticket_response r;
++    memset(&r, 0, sizeof(r));
++    r.data[0] = 0x18;
++    memcpy(r.data + 4, &steam_id, 8);
++    memcpy(r.data + 12, &steam_appid, 4);
++    r.ticket = next_ticket++;
++    r.result = 1;
++    r.len = 48;
++    push_callback(168, &r, sizeof(r));
++    return r.ticket;
++}
++
 +/* ISteamUtils */
 +static UINT32 WINAPI utils_GetSecondsSinceAppActive(void *self) { return (GetTickCount() - start_tick) / 1000; }
 +static UINT32 WINAPI utils_GetSecondsSinceComputerActive(void *self) { return GetTickCount() / 1000; }
@@ -5754,7 +5772,7 @@ new file mode 100644
 +    K(ISteamUser, GetHSteamUser, user_GetHSteamUser), K(ISteamUser, BLoggedOn, client_true), K(ISteamUser, GetSteamID, user_GetSteamID),
 +    K(ISteamUser, GetAvailableVoice, user_NoMicrophone), K(ISteamUser, GetVoice, user_NoMicrophone),
 +    K(ISteamUser, DecompressVoice, user_NoMicrophone), K(ISteamUser, GetVoiceOptimalSampleRate, user_GetVoiceOptimalSampleRate),
-+    K(ISteamUser, GetAuthSessionTicket, user_GetAuthSessionTicket), K(ISteamUser, BeginAuthSession, user_BeginAuthSession),
++    K(ISteamUser, GetAuthSessionTicket, user_GetAuthSessionTicket), K(ISteamUser, GetAuthTicketForWebApi, user_GetAuthTicketForWebApi), K(ISteamUser, BeginAuthSession, user_BeginAuthSession),
 +    K(ISteamUser, GetPlayerSteamLevel, user_GetPlayerSteamLevel),
 +
 +    K(ISteamUtils, GetSecondsSinceAppActive, utils_GetSecondsSinceAppActive),
