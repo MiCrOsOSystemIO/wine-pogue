@@ -54,5 +54,19 @@ namespace WinePogue.Phone
         public static System.Windows.Controls.DrawingSurface ContentElement;
         public static Bitmap ContentBitmap;
         public static Action Changed;
+        /* the native background is connected (or could not be) once its first frame is about to draw: what the content
+         * is told before that (its orientation) reaches objects it has not made yet */
+        public static bool BackgroundConnected;
+        static Action whenConnected;
+        public static void WhenBackgroundConnected(Action a)
+        {
+            if (Background == null || BackgroundConnected) a(); else whenConnected += a;
+        }
+        public static void RaiseBackgroundConnected()
+        {
+            BackgroundConnected = true;
+            var a = whenConnected; whenConnected = null;
+            a?.Invoke();
+        }
     }
 }

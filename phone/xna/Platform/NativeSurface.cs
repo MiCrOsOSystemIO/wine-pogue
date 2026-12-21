@@ -88,8 +88,9 @@ namespace Microsoft.Xna.Framework
             }
             hr = ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, int>)Com.Vt(provider)[3])(provider, host, device1);
             Log.Write($"native background connected: 0x{hr:x8}");
-            if (hr < 0) { failed = true; return false; }
+            if (hr < 0) { failed = true; NativeSurfaces.RaiseBackgroundConnected(); return false; }
             Manipulation.Connect(NativeSurfaces.BackgroundHandler);
+            NativeSurfaces.RaiseBackgroundConnected();
             return true;
         }
 

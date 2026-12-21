@@ -96,7 +96,7 @@ namespace System.Windows.Controls
             SetValue(SourceProperty, mapped);
             SetValue(CurrentSourceProperty, mapped);
             SetValue(CanGoBackProperty, back.Count > 0);
-            (this as PhoneApplicationFrame)?.PageShown(page as PhoneApplicationPage);
+            (this as PhoneApplicationFrame)?.PageShown(page as PhoneApplicationPage, true);
             Events.Raise(this, "Navigated", this, args);
             Events.Raise(service, "Navigated", this, args);
             page.NavigatedTo(args);
@@ -215,7 +215,7 @@ namespace Microsoft.Phone.Controls
         protected override Size ArrangeOverride(Size finalSize) => base.ArrangeOverride(finalSize);
 
         /* the page's orientation is the screen's */
-        internal void PageShown(PhoneApplicationPage page)
+        internal void PageShown(PhoneApplicationPage page, bool firstShow = false)
         {
             if (page == null) return;
             var want = page.SupportedOrientations;
@@ -223,12 +223,21 @@ namespace Microsoft.Phone.Controls
             bool landscape = want == SupportedPageOrientation.Landscape || want == SupportedPageOrientation.PortraitOrLandscape;
             var o = landscape ? PageOrientation.LandscapeLeft : PageOrientation.PortraitUp;
             Screen.SetLandscape(landscape);
-            if (Orientation != o)
+            void tell()
             {
-                SetValue(OrientationProperty, o);
-                Events.Raise(this, "OrientationChanged", this, new OrientationChangedEventArgs(o));
+                if (Orientation != o)
+                {
+                    SetValue(OrientationProperty, o);
+                    Events.Raise(this, "OrientationChanged", this, new OrientationChangedEventArgs(o));
+                }
+                page.Shown(o);
             }
-            page.Shown(o);
+            if (!firstShow) { tell(); return; }
+            /* a page's first orientation comes with its first layout, after its Loaded handlers (which make the native
+             * content's objects: Captain America's native OrientationChanged faulted when told before them) */
+            System.Windows.RoutedEventHandler h = null;
+            h = (s, e) => { page.Loaded -= h; WinePogue.Phone.NativeSurfaces.WhenBackgroundConnected(tell); };
+            page.Loaded += h;
         }
 
         /* the back key: the page may cancel it, else back a page, else the app ends */
