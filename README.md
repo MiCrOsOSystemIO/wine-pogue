@@ -279,14 +279,6 @@ Local files and settings are written where Windows would put them, inside the pr
 
 In Pogue, a game's sidebar has **Last log**, **Crash backtrace** (after a crash) and **Copy problem report** (the versions, the end of the log and the backtrace, ready to paste into a bug report). The logs are kept in `~/.local/share/wine-pogue/logs/`, and the last line says how the game exited. In Lutris or Heroic, use the launcher's own log for the game. More in the wiki: [Reporting problems](https://github.com/geoffwoollams/wine-pogue/wiki/Reporting-problems) (full logs, debug channels and what to put in an issue).
 
-## To do
-
-Ideas for later, not started yet:
-
-- Android games, perhaps through Waydroid.
-- PlayStation and PlayStation 2 games.
-- Xbox 360 games, perhaps through Xenia Edge.
-
 ## Thanks
 
 Where the major parts of wine-pogue that aren't our own come from:
