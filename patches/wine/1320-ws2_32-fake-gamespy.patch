@@ -1,0 +1,684 @@
+Subject: ws2_32: a fake GameSpy: names under gamespy.com and gamespy.net resolve to this computer, which lists the servers of other wine-pogue players
+
+GameSpy shut down in 2014 and took the server browsers, availability checks and logins of hundreds of old games with
+it. Their names now resolve to 127.0.0.1, where the first process to ask (the others try again every second, so one
+takes over when it ends) answers on UDP 27900 (availability checks, QR1 and QR2 heartbeats), TCP 28900 (the server
+list in plain text, "\ip\a.b.c.d:port" or "cmp" 6-byte entries) and TCP 29900 (a GP login as WINE_UWP_GAMERTAG).
+The servers the games on this computer announce are broadcast on UDP 47592 and listed by the copies on the other
+computers of the network, so a game hosted by one player appears in another's browser. Lists encrypted with a game's
+secret key and CD key checks are not answered. WINE_UWP_GAMESPY_FAKE=0 turns it off.
+diff --git a/dlls/ws2_32/gamespy.c b/dlls/ws2_32/gamespy.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/ws2_32/gamespy.c
+@@ -0,0 +1,619 @@
++/*
++ * A fake GameSpy for the old games whose server browsers, LAN-less lobbies and logins relied on it (GameSpy shut
++ * down in 2014).  Names under gamespy.com and gamespy.net resolve to this computer (protocol.c), where one process of
++ * the machine answers them, and the servers the games on it announce are shown to the games on the other computers
++ * running wine-pogue.  Nothing is sent to the internet.
++ *
++ *   udp 27900  availability checks, and the games' heartbeats (QR1: "\heartbeat\<port>\gamename\x", QR2: 0xFEFD)
++ *   tcp 28900  server lists, "\list\" in plain text, as "\ip\a.b.c.d:port" or, with "cmp", as 6-byte entries
++ *   tcp 29900  the profile (GP) login, answering as a signed-in player named WINE_UWP_GAMERTAG
++ *   udp 47592  a broadcast of the servers hosted on this computer, which other computers' copies list in turn
++ *
++ * Whichever process asks for a GameSpy name first answers on the ports; the processes that can't take them try again
++ * every few seconds, so another one takes over when it ends.  Games and prefixes on the same computer all meet in
++ * it.  WINE_UWP_GAMESPY_FAKE=0 turns all this off.
++ *
++ * Not done: the lists with enctype 1 and 2 and the binary list on port 28910 are encrypted with each game's secret
++ * key, which only the game knows; CD key checks are not answered at all.
++ */
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "winsock2.h"
++#include "ws2tcpip.h"
++#include "mstcpip.h"
++#include "windef.h"
++#include "winbase.h"
++#include "wine/debug.h"
++#include "ws2_32_private.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(gamespy);
++
++#define PORT_AVAIL    27900
++#define PORT_LIST     28900
++#define PORT_GP       29900
++#define PORT_BEACON   47592
++#define MAX_SERVERS   512
++#define MAX_CLIENTS   24
++#define LOCAL_EXPIRY  400000   /* ms: games heartbeat every few minutes, and say when they stop */
++#define BEACON_EXPIRY 10000
++#define BEACON_EVERY  3000
++#define BEACON_MAGIC  "wine-pogue-gamespy 1\n"
++
++struct server
++{
++    char     game[32];
++    DWORD    ip;       /* network order; 0: hosted on this computer */
++    WORD     port;     /* host order: the one the game answers queries on */
++    ULONGLONG seen;
++    char     owner[17];   /* the beacon's sender: its servers are one set, however many addresses it is heard from */
++};
++
++struct client
++{
++    SOCKET s;
++    int    kind;       /* 1: server list, 2: GP */
++    char   buf[1024];
++    int    len;
++    ULONGLONG since;
++    char   challenge[16];
++};
++
++static struct server servers[MAX_SERVERS];
++static unsigned int server_count;
++static struct client clients[MAX_CLIENTS];
++static unsigned int port_base;
++static volatile LONG ready;   /* the first attempt to take the ports is over */
++static DWORD nonce[2];
++
++static BOOL fake_enabled(void)
++{
++    char value[4];
++    return !(GetEnvironmentVariableA( "WINE_UWP_GAMESPY_FAKE", value, sizeof(value) ) && value[0] == '0');
++}
++
++static void random_text( char *out, int n, BOOL digits )
++{
++    static LONG seed;
++    int i;
++    if (!seed) seed = GetTickCount() | 1;
++    for (i = 0; i < n; i++)
++    {
++        seed = seed * 1103515245 + 12345;
++        out[i] = digits ? '0' + ((seed >> 16) & 0x7fff) % 10 : 'A' + ((seed >> 16) & 0x7fff) % 26;
++    }
++    out[n] = 0;
++}
++
++static DWORD lan_ip(void)
++{
++    INTERFACE_INFO info[32];
++    DWORD size = 0;
++    unsigned int i;
++    SOCKET s = socket( AF_INET, SOCK_DGRAM, 0 );
++    DWORD ret = htonl( INADDR_LOOPBACK );
++
++    if (s == INVALID_SOCKET) return ret;
++    if (!WSAIoctl( s, SIO_GET_INTERFACE_LIST, NULL, 0, info, sizeof(info), &size, NULL, NULL ))
++        for (i = 0; i < size / sizeof(*info); i++)
++        {
++            if (!(info[i].iiFlags & IFF_UP) || (info[i].iiFlags & IFF_LOOPBACK)) continue;
++            if (info[i].iiAddress.Address.sa_family != AF_INET) continue;
++            ret = info[i].iiAddress.AddressIn.sin_addr.s_addr;
++            break;
++        }
++    closesocket( s );
++    return ret;
++}
++
++/* ---- the servers ---- */
++
++static void server_seen( const char *game, DWORD ip, WORD port, const char *owner )
++{
++    ULONGLONG now = GetTickCount64();
++    unsigned int i, free_slot = MAX_SERVERS;
++
++    for (i = 0; i < server_count; i++)
++    {
++        if (servers[i].port == port && !_stricmp( servers[i].game, game ) &&
++            (servers[i].ip == ip || (owner[0] && !strcmp( servers[i].owner, owner ))))
++        {
++            servers[i].seen = now;
++            return;
++        }
++        if (free_slot == MAX_SERVERS && !servers[i].port) free_slot = i;
++    }
++    if (free_slot == MAX_SERVERS)
++    {
++        if (server_count == MAX_SERVERS) return;
++        free_slot = server_count++;
++    }
++    lstrcpynA( servers[free_slot].game, game, sizeof(servers[free_slot].game) );
++    servers[free_slot].ip = ip;
++    servers[free_slot].port = port;
++    servers[free_slot].seen = now;
++    lstrcpynA( servers[free_slot].owner, owner, sizeof(servers[free_slot].owner) );
++    TRACE( "new %s server %s:%u\n", debugstr_a(game), ip ? inet_ntoa( *(struct in_addr *)&ip ) : "(here)", port );
++}
++
++static void server_gone( const char *game, DWORD ip, WORD port )
++{
++    unsigned int i;
++    for (i = 0; i < server_count; i++)
++        if (servers[i].ip == ip && servers[i].port == port && !_stricmp( servers[i].game, game )) servers[i].port = 0;
++}
++
++static void servers_expire(void)
++{
++    ULONGLONG now = GetTickCount64();
++    unsigned int i;
++    for (i = 0; i < server_count; i++)
++        if (servers[i].port && now - servers[i].seen > (servers[i].ip ? BEACON_EXPIRY : LOCAL_EXPIRY)) servers[i].port = 0;
++}
++
++/* ---- the lists in text: "\key\value\key\value..." ---- */
++
++/* splits in place; the tokens between backslashes, empty ones too */
++static int tokenize( char *msg, char **tok, int max )
++{
++    int n = 0;
++    char *p = msg;
++
++    if (*p == '\\') p++;
++    while (n < max)
++    {
++        tok[n++] = p;
++        if (!(p = strchr( p, '\\' ))) break;
++        *p++ = 0;
++    }
++    return n;
++}
++
++static const char *tok_get( char **tok, int n, const char *key )
++{
++    int i;
++    for (i = 0; i + 1 < n; i += 2) if (!_stricmp( tok[i], key )) return tok[i + 1];
++    return NULL;
++}
++
++static BOOL game_matches( const struct server *s, const char *game )
++{
++    return !game || !game[0] || !s->game[0] || !_stricmp( s->game, game );
++}
++
++static void send_all( SOCKET s, const char *data, int len )
++{
++    while (len > 0)
++    {
++        int n = send( s, data, len, 0 );
++        if (n <= 0) return;
++        data += n;
++        len -= n;
++    }
++}
++
++static void send_list( SOCKET s, const char *game, BOOL cmp )
++{
++    DWORD here = lan_ip();
++    char *out = malloc( MAX_SERVERS * 32 + 16 ), *p = out;
++    unsigned int i, n = 0;
++
++    if (!out) return;
++    servers_expire();
++    for (i = 0; i < server_count; i++)
++    {
++        DWORD ip = servers[i].ip ? servers[i].ip : here;
++        if (!servers[i].port || !game_matches( &servers[i], game )) continue;
++        if (cmp)
++        {
++            memcpy( p, &ip, 4 );
++            p += 4;
++            *p++ = (char)(servers[i].port >> 8);
++            *p++ = (char)servers[i].port;
++        }
++        else p += sprintf( p, "\\ip\\%s:%u", inet_ntoa( *(struct in_addr *)&ip ), servers[i].port );
++        n++;
++    }
++    TRACE( "list for %s: %u servers\n", debugstr_a(game), n );
++    memcpy( p, "\\final\\", 7 );
++    p += 7;
++    send_all( s, out, p - out );
++    free( out );
++}
++
++/* ---- the games' heartbeats and availability checks (udp 27900) ---- */
++
++static void udp_master( SOCKET s )
++{
++    unsigned char buf[1500];
++    struct sockaddr_in from;
++    int from_len = sizeof(from), len;
++
++    if ((len = recvfrom( s, (char *)buf, sizeof(buf) - 1, 0, (struct sockaddr *)&from, &from_len )) <= 0) return;
++    buf[len] = 0;
++
++    if (len >= 3 && buf[0] == 0xfe && buf[1] == 0xfd)
++    {
++        /* QR2: type, 4 bytes naming the instance, data */
++        unsigned char reply[64] = { 0xfe, 0xfd };
++        char game[32] = "";
++        unsigned char *p, *end = buf + len;
++
++        switch (buf[2])
++        {
++        case 0x09:   /* is the service up? 0 for yes */
++            reply[2] = 0x09;
++            sendto( s, (char *)reply, 7, 0, (struct sockaddr *)&from, from_len );
++            return;
++        case 0x03:   /* heartbeat */
++        case 0x01:   /* the answer to our challenge, or a first call */
++            if (len < 7) return;
++            for (p = buf + 7; p + 9 < end; p++)
++                if (!memcmp( p, "gamename", 9 ) && (p == buf + 7 || !p[-1]))
++                {
++                    lstrcpynA( game, (char *)p + 9, sizeof(game) );
++                    break;
++                }
++            for (p = buf + 7; p + 13 < end; p++)
++                if (!memcmp( p, "statechanged", 13 ) && (p == buf + 7 || !p[-1]) && p[13] == '2')
++                {
++                    server_gone( game, 0, ntohs( from.sin_port ));
++                    return;
++                }
++            server_seen( game, 0, ntohs( from.sin_port ), "" );
++            if (buf[2] == 0x03)
++            {
++                char chal[8];
++                reply[2] = 0x01;
++                memcpy( reply + 3, buf + 3, 4 );
++                random_text( chal, 6, TRUE );
++                strcpy( (char *)reply + 7, chal );
++                sendto( s, (char *)reply, 7 + 7, 0, (struct sockaddr *)&from, from_len );
++            }
++            return;
++        }
++        return;
++    }
++
++    if (buf[0] == 0x09 && len >= 5)   /* QR availability check: the game's name follows */
++    {
++        unsigned char reply[7] = { 0xfe, 0xfd, 0x09, 0, 0, 0, 0 };
++        sendto( s, (char *)reply, 7, 0, (struct sockaddr *)&from, from_len );
++        return;
++    }
++
++    if (buf[0] == '\\')
++    {
++        char *tok[40], *copy = (char *)buf;
++        int n = tokenize( copy, tok, 40 );
++        const char *hb = tok_get( tok, n, "heartbeat" ), *game = tok_get( tok, n, "gamename" ), *state;
++
++        if (tok_get( tok, n, "available" ))
++        {
++            sendto( s, "\\available\\\\final\\", 18, 0, (struct sockaddr *)&from, from_len );
++            return;
++        }
++        if (!hb || !atoi( hb )) return;
++        state = tok_get( tok, n, "statechanged" );
++        if (state && atoi( state ) == 2) server_gone( game ? game : "", 0, atoi( hb ));
++        else
++        {
++            char reply[32];
++            server_seen( game ? game : "", 0, atoi( hb ), "" );
++            strcpy( reply, "\\secure\\" );
++            random_text( reply + 8, 6, FALSE );
++            sendto( s, reply, 14, 0, (struct sockaddr *)&from, from_len );
++        }
++    }
++}
++
++/* ---- the broadcasts between computers ---- */
++
++static void beacon_send( SOCKET s )
++{
++    char servers_text[1200], packet[1400];
++    struct sockaddr_in to = { 0 };
++    INTERFACE_INFO info[32];
++    DWORD size = 0;
++    unsigned int i, n = 0;
++    int len = 0, plen;
++
++    for (i = 0; i < server_count && len < (int)sizeof(servers_text) - 64; i++)
++        if (servers[i].port && !servers[i].ip)
++            len += sprintf( servers_text + len, "%s %u\n", servers[i].game[0] ? servers[i].game : "-", servers[i].port ), n++;
++    if (!n) return;
++
++    to.sin_family = AF_INET;
++    to.sin_port = htons( PORT_BEACON );
++    /* to every interface's broadcast address, naming that interface's address as the one to join the servers on */
++    if (!WSAIoctl( s, SIO_GET_INTERFACE_LIST, NULL, 0, info, sizeof(info), &size, NULL, NULL ))
++        for (i = 0; i < size / sizeof(*info); i++)
++        {
++            if (!(info[i].iiFlags & IFF_UP) || (info[i].iiFlags & IFF_LOOPBACK)) continue;
++            if (info[i].iiAddress.Address.sa_family != AF_INET) continue;
++            plen = sprintf( packet, BEACON_MAGIC "%08lx%08lx %s\n%s", (long)nonce[0], (long)nonce[1],
++                            inet_ntoa( info[i].iiAddress.AddressIn.sin_addr ), servers_text );
++            to.sin_addr.s_addr = info[i].iiAddress.AddressIn.sin_addr.s_addr | ~info[i].iiNetmask.AddressIn.sin_addr.s_addr;
++            sendto( s, packet, plen, 0, (struct sockaddr *)&to, sizeof(to) );
++        }
++}
++
++static void beacon_recv( SOCKET s )
++{
++    char packet[1500], own[24], owner[17], *line, *next;
++    struct sockaddr_in from;
++    int from_len = sizeof(from), len;
++    DWORD ip;
++
++    if ((len = recvfrom( s, packet, sizeof(packet) - 1, 0, (struct sockaddr *)&from, &from_len )) <= 0) return;
++    packet[len] = 0;
++    if (strncmp( packet, BEACON_MAGIC, sizeof(BEACON_MAGIC) - 1 )) return;
++    sprintf( own, "%08lx%08lx", (long)nonce[0], (long)nonce[1] );
++    line = packet + sizeof(BEACON_MAGIC) - 1;
++    if (!(next = strchr( line, '\n' )) || len < 17 || !strncmp( line, own, 16 )) return;
++    *next++ = 0;
++    memcpy( owner, line, 16 );
++    owner[16] = 0;
++    /* the sender names the address of its interface this came through; the source address is the same for a real one */
++    ip = from.sin_addr.s_addr;
++    if (line[16] == ' ' && inet_addr( line + 17 ) != INADDR_NONE) ip = inet_addr( line + 17 );
++    for (line = next; *line; line = next)
++    {
++        char game[32];
++        unsigned int port;
++
++        if ((next = strchr( line, '\n' ))) *next++ = 0; else next = line + strlen( line );
++        if (sscanf( line, "%31s %u", game, &port ) != 2 || !port || port > 65535) continue;
++        server_seen( !strcmp( game, "-" ) ? "" : game, ip, port, owner );
++    }
++}
++
++/* ---- the connections ---- */
++
++static void client_close( struct client *c )
++{
++    closesocket( c->s );
++    c->s = INVALID_SOCKET;
++}
++
++static void client_accept( SOCKET listener, int kind )
++{
++    struct client *c = NULL;
++    SOCKET s;
++    unsigned int i;
++    ULONGLONG now = GetTickCount64();
++
++    if ((s = accept( listener, NULL, NULL )) == INVALID_SOCKET) return;
++    for (i = 0; i < MAX_CLIENTS; i++)
++    {
++        if (clients[i].s != INVALID_SOCKET && now - clients[i].since > 60000) client_close( &clients[i] );
++        if (!c && clients[i].s == INVALID_SOCKET) c = &clients[i];
++    }
++    if (!c) { closesocket( s ); return; }
++    c->s = s;
++    c->kind = kind;
++    c->len = 0;
++    c->since = now;
++    if (kind == 1)
++    {
++        char msg[32];
++        strcpy( msg, "\\basic\\\\secure\\" );
++        random_text( c->challenge, 6, FALSE );
++        strcat( msg, c->challenge );
++        send_all( s, msg, strlen( msg ));
++    }
++    else
++    {
++        char msg[96];
++        random_text( c->challenge, 10, FALSE );
++        sprintf( msg, "\\lc\\1\\challenge\\%s\\id\\1\\final\\", c->challenge );
++        send_all( s, msg, strlen( msg ));
++    }
++}
++
++static unsigned int profile_id( const char *name )
++{
++    unsigned int h = 5381;
++    while (*name) h = h * 33 + (unsigned char)*name++;
++    return 100000 + h % 900000000;
++}
++
++static void player_name( char *name, int size )
++{
++    if (!GetEnvironmentVariableA( "WINE_UWP_GAMERTAG", name, size ) || !name[0]) lstrcpynA( name, "Player", size );
++}
++
++/* a whole message ("...\final\") of a client; FALSE closes it */
++static BOOL client_message( struct client *c, char *msg )
++{
++    char *tok[48], name[64], reply[512];
++    int n = tokenize( msg, tok, 48 );
++    const char *id = tok_get( tok, n, "id" );
++
++    if (c->kind == 1)
++    {
++        const char *list = tok_get( tok, n, "list" );
++        const char *enctype = tok_get( tok, n, "enctype" );
++        if (!list) return TRUE;   /* the handshake, with the game's key check: not needed */
++        if (enctype && atoi( enctype ))
++            WARN( "enctype %s: the list can't be encrypted with the game's key, sent plain\n", enctype );
++        send_list( c->s, tok_get( tok, n, "gamename" ), !_stricmp( list, "cmp" ));
++        return FALSE;
++    }
++
++    player_name( name, sizeof(name) );
++    if (tok_get( tok, n, "login" ))
++    {
++        char lt[24];
++        const char *user = tok_get( tok, n, "user" );
++        random_text( lt, 22, FALSE );
++        sprintf( reply, "\\lc\\2\\sesskey\\%u\\userid\\%u\\profileid\\%u\\uniquenick\\%s\\lt\\%s\\proof\\00000000000000000000000000000000\\id\\%s\\final\\",
++                 profile_id( name ) % 1000000, profile_id( name ), profile_id( name ), name, lt, id ? id : "1" );
++        TRACE( "login of %s as %s\n", debugstr_a(user), debugstr_a(name) );
++        send_all( c->s, reply, strlen( reply ));
++    }
++    else if (tok_get( tok, n, "newuser" ))
++    {
++        sprintf( reply, "\\nur\\\\userid\\%u\\profileid\\%u\\id\\%s\\final\\", profile_id( name ), profile_id( name ), id ? id : "1" );
++        send_all( c->s, reply, strlen( reply ));
++    }
++    else if (tok_get( tok, n, "logout" )) return FALSE;
++    return TRUE;
++}
++
++static void client_read( struct client *c )
++{
++    int n = recv( c->s, c->buf + c->len, sizeof(c->buf) - 1 - c->len, 0 ), used;
++    char *end;
++
++    if (n <= 0) { client_close( c ); return; }
++    c->len += n;
++    c->buf[c->len] = 0;
++    while ((end = strstr( c->buf, "\\final\\" )))
++    {
++        used = end + 7 - c->buf;
++        end[7 - 7] = 0;   /* cut at the "\final\" */
++        if (!client_message( c, c->buf )) { client_close( c ); return; }
++        memmove( c->buf, c->buf + used, c->len - used );
++        c->len -= used;
++        c->buf[c->len] = 0;
++    }
++    if (c->len >= (int)sizeof(c->buf) - 1) client_close( c );
++}
++
++/* ---- the process that answers ---- */
++
++static SOCKET listen_on( WORD port )
++{
++    struct sockaddr_in addr = { 0 };
++    SOCKET s = socket( AF_INET, SOCK_STREAM, 0 );
++
++    if (s == INVALID_SOCKET) return s;
++    addr.sin_family = AF_INET;
++    addr.sin_addr.s_addr = htonl( INADDR_LOOPBACK );
++    addr.sin_port = htons( port + port_base );
++    if (bind( s, (struct sockaddr *)&addr, sizeof(addr) ) || listen( s, 8 ))
++    {
++        WARN( "can't listen on tcp %u: %d\n", port + port_base, WSAGetLastError() );
++        closesocket( s );
++        return INVALID_SOCKET;
++    }
++    return s;
++}
++
++static DWORD WINAPI gamespy_thread( void *arg )
++{
++    SOCKET avail = INVALID_SOCKET, list = INVALID_SOCKET, gp = INVALID_SOCKET, beacon = INVALID_SOCKET;
++    struct sockaddr_in addr = { 0 };
++    ULONGLONG next_beacon = 0;
++    WSADATA data;
++    unsigned int i;
++    int on = 1;
++
++    SetThreadDescription( GetCurrentThread(), L"wine_pogue_gamespy" );
++    if (WSAStartup( MAKEWORD(2, 2), &data )) return 0;
++    for (i = 0; i < MAX_CLIENTS; i++) clients[i].s = INVALID_SOCKET;
++
++    /* the first to take the availability port answers; the others wait for it to end */
++    for (;;)
++    {
++        if ((avail = socket( AF_INET, SOCK_DGRAM, 0 )) == INVALID_SOCKET) return 0;
++        addr.sin_family = AF_INET;
++        addr.sin_addr.s_addr = htonl( INADDR_LOOPBACK );
++        addr.sin_port = htons( PORT_AVAIL + port_base );
++        if (!bind( avail, (struct sockaddr *)&addr, sizeof(addr) )) break;
++        closesocket( avail );
++        ready = 1;
++        Sleep( 1000 );
++    }
++    TRACE( "answering on this computer\n" );
++    list = listen_on( PORT_LIST );
++    gp = listen_on( PORT_GP );
++    ready = 1;
++    if ((beacon = socket( AF_INET, SOCK_DGRAM, 0 )) != INVALID_SOCKET)
++    {
++        setsockopt( beacon, SOL_SOCKET, SO_REUSEADDR, (char *)&on, sizeof(on) );
++        setsockopt( beacon, SOL_SOCKET, SO_BROADCAST, (char *)&on, sizeof(on) );
++        addr.sin_addr.s_addr = htonl( INADDR_ANY );
++        addr.sin_port = htons( PORT_BEACON );
++        if (bind( beacon, (struct sockaddr *)&addr, sizeof(addr) ))
++        {
++            WARN( "can't listen on udp %u: %d\n", PORT_BEACON, WSAGetLastError() );
++            closesocket( beacon );
++            beacon = INVALID_SOCKET;
++        }
++    }
++
++    for (;;)
++    {
++        struct timeval timeout = { 1, 0 };
++        ULONGLONG now = GetTickCount64();
++        fd_set set;
++
++        FD_ZERO( &set );
++        FD_SET( avail, &set );
++        if (list != INVALID_SOCKET) FD_SET( list, &set );
++        if (gp != INVALID_SOCKET) FD_SET( gp, &set );
++        if (beacon != INVALID_SOCKET) FD_SET( beacon, &set );
++        for (i = 0; i < MAX_CLIENTS; i++) if (clients[i].s != INVALID_SOCKET) FD_SET( clients[i].s, &set );
++
++        if (now >= next_beacon)
++        {
++            servers_expire();
++            if (beacon != INVALID_SOCKET) beacon_send( beacon );
++            next_beacon = now + BEACON_EVERY;
++        }
++        if (select( 0, &set, NULL, NULL, &timeout ) <= 0) continue;
++        if (FD_ISSET( avail, &set )) udp_master( avail );
++        if (list != INVALID_SOCKET && FD_ISSET( list, &set )) client_accept( list, 1 );
++        if (gp != INVALID_SOCKET && FD_ISSET( gp, &set )) client_accept( gp, 2 );
++        if (beacon != INVALID_SOCKET && FD_ISSET( beacon, &set )) beacon_recv( beacon );
++        for (i = 0; i < MAX_CLIENTS; i++)
++            if (clients[i].s != INVALID_SOCKET && FD_ISSET( clients[i].s, &set )) client_read( &clients[i] );
++    }
++}
++
++static BOOL gamespy_name( const char *name )
++{
++    static const char *const hosts[] = { "gamespy.com", "gamespy.net", "gamespyarcade.com", "gamespy.org" };
++    size_t len;
++    unsigned int i;
++
++    if (!name) return FALSE;
++    len = strlen( name );
++    if (len && name[len - 1] == '.') len--;
++    for (i = 0; i < ARRAY_SIZE(hosts); i++)
++    {
++        size_t n = strlen( hosts[i] );
++        if (len == n ? !_strnicmp( name, hosts[i], n )
++                     : len > n && name[len - n - 1] == '.' && !_strnicmp( name + len - n, hosts[i], n ))
++            return TRUE;
++    }
++    return FALSE;
++}
++
++/* whether the name is GameSpy's, which resolves to this computer; the first one starts the fake */
++BOOL gamespy_fake_host( const char *name )
++{
++    static LONG started;
++    char value[16];
++    HMODULE module;
++    HANDLE thread;
++
++    if (!gamespy_name( name ) || !fake_enabled()) return FALSE;
++    if (InterlockedExchange( &started, 1 )) return TRUE;
++    if (GetEnvironmentVariableA( "WINE_UWP_GAMESPY_PORT_BASE", value, sizeof(value) )) port_base = atoi( value );
++    nonce[0] = GetCurrentProcessId() ^ (DWORD)GetTickCount64();
++    nonce[1] = (DWORD)(GetTickCount64() >> 3) * 2654435761u;
++    if (GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
++                            (const WCHAR *)gamespy_thread, &module ) &&
++        (thread = CreateThread( NULL, 0, gamespy_thread, NULL, 0, NULL )))
++    {
++        int i;
++        CloseHandle( thread );
++        /* a game's first packet comes at once: have the ports taken before it does */
++        for (i = 0; i < 600 && !ready; i++) Sleep( 5 );
++    }
++    return TRUE;
++}
+diff --git a/dlls/ws2_32/protocol.c b/dlls/ws2_32/protocol.c
+--- a/dlls/ws2_32/protocol.c
++++ b/dlls/ws2_32/protocol.c
+@@ -57,7 +57,7 @@
+     size_t len, n;
+     unsigned int i;
+ 
+-    if (!name || !_strnicmp( name, "cdn.", 4 )) return FALSE;
++    if (!name || (!_strnicmp( name, "cdn.", 4 ) && _strnicmp( name, "cdn.gatherings.", 15 ))) return FALSE;
+     if (GetEnvironmentVariableA( "WINE_UWP_XBL_FAKE", value, sizeof(value) ) && value[0] == '0') return FALSE;
+     len = strlen( name );
+     if (len && name[len - 1] == '.') len--;
+@@ -454,6 +454,8 @@
+         return WSAHOST_NOT_FOUND;
+     }
+ 
++    if (gamespy_fake_host( node )) node = "127.0.0.1";   /* the fake GameSpy (gamespy.c) answers on this computer */
++
+     if (is_ad_host( node ))
+     {
+         SetLastError( WSAHOST_NOT_FOUND );
+@@ -1245,6 +1247,8 @@
+         return NULL;
+     }
+ 
++    if (gamespy_fake_host( name )) name = "127.0.0.1";
++
+     if (is_ad_host( name ) || is_offline_host( name ) || is_faked_minecraft_host( name ) || net_blocked_name( name ))
+     {
+         if (!is_ad_host( name )) blocked_lookup_delay( name );
+diff --git a/dlls/ws2_32/ws2_32_private.h b/dlls/ws2_32/ws2_32_private.h
+--- a/dlls/ws2_32/ws2_32_private.h
++++ b/dlls/ws2_32/ws2_32_private.h
+@@ -146,4 +146,6 @@
+     ws_unix_funcs_count,
+ };
+ 
++BOOL gamespy_fake_host( const char *name );
++
+ #endif
+diff --git a/dlls/ws2_32/Makefile.in b/dlls/ws2_32/Makefile.in
+--- a/dlls/ws2_32/Makefile.in
++++ b/dlls/ws2_32/Makefile.in
+@@ -9,6 +9,7 @@
+ 
+ SOURCES = \
+ 	async.c \
++	gamespy.c \
+ 	inaddr.c \
+ 	protocol.c \
+ 	rsrc.rc \
