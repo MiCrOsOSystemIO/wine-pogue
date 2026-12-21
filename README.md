@@ -222,6 +222,8 @@ Fetching everything ahead of time for a computer without the internet, and mirro
 | `WINEDOSBOX_WINDOWED=1` | Start DOS games in a window instead of full screen. |
 | `WINEDOSBOX_SHADER=name` | The DOS picture's shader: `none` for sharp pixels, or another of DOSBox-X's shaders, such as `crt-geom` for a curved screen (default `crt-lottes-flat`). |
 | `WINEDOSBOX_CYCLES=...` | The emulated PC's speed in DOS games (e.g. `fixed 8000`); by default it suits the game's year. Ctrl+F11 / Ctrl+F12 slow down and speed up a game while it runs. |
+| `WINEDOSBOX_CONF=dos.ems=false;cpu.core=normal` | Extra DOSBox-X settings for one game, each `<section>.<setting>=<value>`, separated by `;`; they come after wine-pogue's own. The known games list uses it for games with a quirk (Ultima VII wants no EMS). |
+| `WINEDOSBOX_PRE=mount d .. -t cdrom\|c:` | DOS commands (separated by `\|`) run in the game's folder just before it starts: a CD folder to mount, a drive to switch to. |
 | `WINEDOSBOX_IPX=server` | IPX network play in DOS games through DOSBox-X's IPX tunnel: one player's game uses `server`, the others that computer's address (UDP port 213). |
 | `WINE_NO_RUNTIME_DOWNLOADS=1` | Don't download the Windows 3.x runtimes (Visual Basic, Entertainment Packs), S3's and Creative's Windows 3.1 drivers or DOSBox-X; use only what is already downloaded. |
 | `WINEDOSBOX_VSYNC=0` | Show DOS games' frames as soon as DOSBox draws them instead of in step with the display (which can tear) |

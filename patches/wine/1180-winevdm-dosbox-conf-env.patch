@@ -1,0 +1,79 @@
+Subject: winevdm: per-game DOSBox-X settings and start commands from the environment
+
+Some DOS games need a DOSBox-X setting of their own: Ultima VII refuses to start with an EMS memory manager, others
+want another memory size or speed, or a CD folder mounted.  WINEDOSBOX_CONF="dos.ems=false;cpu.cycles=max" adds
+"<section>.<setting>=<value>" settings after wine-pogue's own (so they win), and WINEDOSBOX_PRE="mount d cd -t cdrom"
+runs DOS commands ('|' separates them) in the game's folder just before it starts.  Pogue's known games list sets them
+through a game's options.env.
+
+diff --git a/programs/winevdm/winevdm.c b/programs/winevdm/winevdm.c
+--- a/programs/winevdm/winevdm.c
++++ b/programs/winevdm/winevdm.c
+@@ -819,6 +819,42 @@
+     return -1;
+ }
+ 
++/* WINEDOSBOX_CONF="dos.ems=false;cpu.cycles=max": DOSBox-X settings for one game (Pogue gives a known game's through its
++ * environment), each "<section>.<setting>=<value>", separated by ';'.  They come after wine-pogue's own settings, so they
++ * win.  A game with a quirk (Ultima VII wants no EMS, some want a different speed or memory size) is set up this way
++ * instead of by a patch.  WINEDOSBOX_PRE="mount d cd -t cdrom|dir" are DOS commands (separated by '|') run in the game's
++ * folder just before the game starts: a CD folder to mount, a path to set. */
++static char *write_user_settings( char *p )
++{
++    char value[1024], *item, *next, *dot, *eq;
++    DWORD len = GetEnvironmentVariableA( "WINEDOSBOX_CONF", value, sizeof(value) );
++
++    if (!len || len >= sizeof(value) || strpbrk( value, "\r\n[]" )) return p;
++    for (item = value; item && *item; item = next)
++    {
++        if ((next = strchr( item, ';' ))) *next++ = 0;
++        dot = strchr( item, '.' );
++        eq = strchr( item, '=' );
++        if (!dot || !eq || dot > eq || dot == item || dot + 1 == eq) continue;
++        p += sprintf( p, "[%.*s]\n%.*s=%s\n", (int)(dot - item), item, (int)(eq - dot - 1), dot + 1, eq + 1 );
++    }
++    return p;
++}
++
++static char *write_user_commands( char *p )
++{
++    char value[1024], *item, *next;
++    DWORD len = GetEnvironmentVariableA( "WINEDOSBOX_PRE", value, sizeof(value) );
++
++    if (!len || len >= sizeof(value) || strpbrk( value, "\r\n" )) return p;
++    for (item = value; item && *item; item = next)
++    {
++        if ((next = strchr( item, '|' ))) *next++ = 0;
++        p += sprintf( p, "%s\n", item );
++    }
++    return p;
++}
++
+ /***********************************************************************
+  *           start_dosbox
+  */
+@@ -887,7 +923,7 @@
+                         sizeof("mount -z c >nul") + sizeof("config -securemode >nul\ncls") +
+                         26 * (strlen(prefix) + sizeof("mount c \"/dosdevices/c:\" >nul") + 4 * MAX_PATH) +
+                         4 * lstrlenW( path ) + 4 * lstrlenW( long_dir ) + 4 * lstrlenW( long_app ) + sizeof("[dos]\nlfn=true") +
+-                        6 + strlen( app ) + strlen( args ) + 20 + (own_drive ? strlen( own_dir ) + 32 : 0) );
++                        6 + strlen( app ) + strlen( args ) + 20 + 2 * 1024 + 2 * 32 + (own_drive ? strlen( own_dir ) + 32 : 0) );
+     p = buffer;
+     /* games start fullscreen, as they did on DOS, unless WINEDOSBOX_WINDOWED is set */
+     p += sprintf( p, "[sdl]\n" );
+@@ -909,6 +945,7 @@
+     /* the in-game menu's save states (dosbox_window.c): no remark asked for, no confirmation on loading */
+     if (embed_program) p += sprintf( p, "saveremark=false\nforceloadstate=true\n" );
+     if (lfn) p += sprintf( p, "[dos]\nlfn=true\n" );
++    p = write_user_settings( p );
+     /* the drives being mounted are not shown: the game is the first thing on screen */
+     p += sprintf( p, "[autoexec]\n@echo off\n" );
+     if ((i = last_free_drive( drives )) >= 0) p += sprintf( p, "mount -z %c >nul\n", 'a' + i );
+@@ -942,6 +979,7 @@
+     else p += WideCharToMultiByte( CP_UNIXCP, 0, path + 2, -1, p, 4 * lstrlenW(path), NULL, NULL ) - 1;
+     p += sprintf( p, "\n" );
+     p = dosbox_ipx( p );
++    p = write_user_commands( p );
+     p += sprintf( p, "config -securemode >nul\ncls\n" );
+     if (lfn)
+     {
