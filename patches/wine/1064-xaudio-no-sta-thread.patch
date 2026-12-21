@@ -1,0 +1,19 @@
+Subject: xaudio2: creating the audio engine no longer makes the calling thread a single-threaded apartment
+
+FAudio initialised COM with CoInitialize(NULL) on the thread that creates the engine. Windows' XAudio2 leaves the thread
+alone, and a game thread that became an STA this way threw "Illegal to wait on a task in a Windows Runtime STA" at its
+first task wait (Asphalt 8).
+diff --git a/libs/faudio/src/FAudio_platform_win32.c b/libs/faudio/src/FAudio_platform_win32.c
+--- a/libs/faudio/src/FAudio_platform_win32.c
++++ b/libs/faudio/src/FAudio_platform_win32.c
+@@ -483,7 +483,9 @@
+ 	EnterCriticalSection(&faudio_cs);
+ 	if (!device_enumerator)
+ 	{
+-		init_hr = CoInitialize(NULL);
++		/* like Windows' XAudio2, which does not make the calling thread a single-threaded apartment (a game's
++		 * thread that waits on tasks fails on one) */
++		init_hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+ 		hr = CoCreateInstance(
+ 			&CLSID_MMDeviceEnumerator,
+ 			NULL,
