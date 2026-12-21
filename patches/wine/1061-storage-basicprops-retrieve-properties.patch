@@ -1,0 +1,86 @@
+Subject: windows.storage.applicationdata: BasicProperties.RetrievePropertiesAsync gives System.FreeSpace and the like
+
+A file's or folder's BasicProperties (GetBasicPropertiesAsync) is a generated property bag whose
+IStorageItemExtraProperties.RetrievePropertiesAsync returned an empty map. Survivalcraft 2 reads
+["System.FreeSpace"] from it on its first frame and its dictionary lookup threw KeyNotFoundException every frame (a
+black window). The path of each BasicProperties made lately is remembered (storagefile.c), and
+RetrievePropertiesAsync answers like the item's Properties do: System.FreeSpace, System.Capacity, System.Size, a
+null for the ones it has no value for.
+diff --git a/dlls/windows.storage.applicationdata/storagefile.c b/dlls/windows.storage.applicationdata/storagefile.c
+--- a/dlls/windows.storage.applicationdata/storagefile.c
++++ b/dlls/windows.storage.applicationdata/storagefile.c
+@@ -2124,6 +2124,24 @@
+     return basic_properties_operation(impl_from_IStorageItem(iface)->path, (void **)operation);
+ }
+ 
++/* The path of each BasicProperties made lately, for its RetrievePropertiesAsync (System.FreeSpace and the like: the
++ * generated class has no place for it) */
++static struct { void *key; WCHAR path[MAX_PATH]; } basic_paths[32];
++static unsigned int basic_path_next;
++
++HRESULT basic_properties_retrieve( void *key, void *names, void *operation )
++{
++    IAsyncOperation_IMap_HSTRING_IInspectable **op = operation;
++    struct content_properties impl = { .ref = 1 };
++    unsigned int i;
++
++    for (i = 0; i < ARRAY_SIZE(basic_paths); i++) if (basic_paths[i].key == key) break;
++    if (i < ARRAY_SIZE(basic_paths)) lstrcpynW( impl.path, basic_paths[i].path, MAX_PATH );
++    impl.folder = !!(GetFileAttributesW( impl.path ) & FILE_ATTRIBUTE_DIRECTORY);
++    impl.IStorageItemExtraProperties_iface.lpVtbl = &extra_vtbl;
++    return extra_RetrievePropertiesAsync( &impl.IStorageItemExtraProperties_iface, names, op );
++}
++
+ /* BasicProperties of a file or folder (basicprops_gen.c's class): its size, when it was last written, and its date */
+ HRESULT basic_properties_operation( const WCHAR *path, void **operation )
+ {
+@@ -2142,6 +2160,9 @@
+     file_properties_set_value( props, L"DateModified", &time, sizeof(time) );
+     time = ((INT64)data.ftCreationTime.dwHighDateTime << 32) | data.ftCreationTime.dwLowDateTime;
+     file_properties_set_value( props, L"ItemDate", &time, sizeof(time) );
++    basic_paths[basic_path_next].key = file_properties_key( props );
++    lstrcpynW( basic_paths[basic_path_next].path, path, MAX_PATH );
++    basic_path_next = (basic_path_next + 1) % ARRAY_SIZE(basic_paths);
+     return storage_operation_create( &IID___FIAsyncOperation_1_Windows__CStorage__CFileProperties__CBasicProperties,
+                                      S_OK, (IUnknown *)props, operation );
+ }
+diff --git a/dlls/windows.storage.applicationdata/basicprops_gen.c b/dlls/windows.storage.applicationdata/basicprops_gen.c
+--- a/dlls/windows.storage.applicationdata/basicprops_gen.c
++++ b/dlls/windows.storage.applicationdata/basicprops_gen.c
+@@ -66,9 +66,12 @@
+     bag_Windows_Storage_FileProperties_BasicProperties_IBasicProperties_get_ItemDate,
+ };
+ 
++extern HRESULT basic_properties_retrieve( void *key, void *names, void *operation );   /* storagefile.c */
+ static HRESULT WINAPI bag_Windows_Storage_FileProperties_BasicProperties_IStorageItemExtraProperties_RetrievePropertiesAsync( void *iface, IInspectable * propertiesToRetrieve, IInspectable * *value )
+ {
+     TRACE( "iface %p.\n", iface );
++    /* hand-written: the item's System.FreeSpace and the like (storagefile.c) */
++    if (propertiesToRetrieve) return basic_properties_retrieve( bag_from( iface ), (void *)propertiesToRetrieve, (void *)value );
+     return bag_async_new( &IID_bag_p_127e39c7_07c1_58e5_b48e_3a4729839fec, BAG_RESULT_OBJECT, bag_empty_new( BAG_MAP, &IID_bag_p_1b0d3570_0877_5ec2_8a2c_3b9539506aca, &IID_bag_p_fe2f3d47_5d47_5499_8374_430c7cda0204 ), NULL, 0, (void **)value );
+ }
+ static HRESULT WINAPI bag_Windows_Storage_FileProperties_BasicProperties_IStorageItemExtraProperties_SavePropertiesAsync( void *iface, IInspectable * propertiesToSave, IInspectable * *value )
+@@ -686,6 +689,11 @@
+ }
+ 
+ /* for the DLL: a new object of a class by name, whether an object is one of these, and its properties by name */
++void *file_properties_key( IInspectable *object )
++{
++    return bag_from( object );
++}
++
+ IInspectable *file_properties_create( const WCHAR *name )
+ {
+     UINT32 i;
+diff --git a/dlls/windows.storage.applicationdata/private.h b/dlls/windows.storage.applicationdata/private.h
+--- a/dlls/windows.storage.applicationdata/private.h
++++ b/dlls/windows.storage.applicationdata/private.h
+@@ -72,6 +72,8 @@
+ extern HRESULT entry_vector_create( int kind, IUnknown **items, UINT32 count, IUnknown **view );   /* 0 folders, 1 files, 2 items */
+ extern HRESULT storage_value_operation_create( const GUID *iid, const void *value, UINT32 size, void **out );
+ extern HRESULT basic_properties_operation( const WCHAR *path, void **operation );   /* storagefile.c */
++extern HRESULT basic_properties_retrieve( void *key, void *names, void *operation );   /* storagefile.c */
++extern void *file_properties_key( IInspectable *object );   /* basicprops_gen.c */
+ extern HRESULT media_properties_operation( const WCHAR *path, int kind, void **operation );   /* mediaprops.c: 0 music, 1 video, 2 image, 3 document */
+ extern BOOL media_properties_put( const WCHAR *path, const WCHAR *name, IMap_HSTRING_IInspectable *map, void **cache );
+ extern void media_properties_done( void *cache );
