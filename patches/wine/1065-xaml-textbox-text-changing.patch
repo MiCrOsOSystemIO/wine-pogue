@@ -13,7 +13,7 @@ diff --git a/dlls/windows.ui.xaml/textbox.c b/dlls/windows.ui.xaml/textbox.c
 +    /* TextChanging, raised as the text changes and before TextChanged */
 +    if (element_event_listened( &impl->element, L"TextChanging", FALSE ))
 +    {
-+        IInspectable *changing = args_new( L"Windows.UI.Xaml.Controls.TextBoxTextChangingEventArgs", &impl->element );
++        IInspectable *changing = args_new( L"Windows.UI.Xaml.Controls.TextBoxTextChangingEventArgs", NULL );
 +        if (changing)
 +        {
 +            args_set_bool( changing, L"IsContentChanging", TRUE );
@@ -32,7 +32,7 @@ diff --git a/dlls/windows.ui.xaml/textbox.c b/dlls/windows.ui.xaml/textbox.c
 +    if (from_user && !is_password( e ) && !e->rich &&
 +        element_event_listened( &e->button->element, L"BeforeTextChanging", FALSE ))
 +    {
-+        IInspectable *before = args_new( L"Windows.UI.Xaml.Controls.TextBoxBeforeTextChangingEventArgs", &e->button->element );
++        IInspectable *before = args_new( L"Windows.UI.Xaml.Controls.TextBoxBeforeTextChangingEventArgs", NULL );
 +        if (before)
 +        {
 +            UINT32 total = e->len - (end - start) + len;
