@@ -1,0 +1,785 @@
+Subject: dpnhpast, dpnhupnp: the DirectPlay NAT helper reports that there is no router or firewall
+
+DirectPlayNATHelpCreate returned E_NOTIMPL and the class objects failed, so a game that asks for a NAT helper before hosting could not carry on. The helper is now a real IDirectPlayNATHelp object: Initialize and Close track their state, ports are registered and deregistered with handles, GetCaps reports no gateway and no local firewall, and a query for a public address answers "no mapping", which makes the game use its own addresses (right for a LAN). The class factories for CLSID_DirectPlayNATHelpPAST and CLSID_DirectPlayNATHelpUPnP work too.
+
+diff --git a/dlls/dpnhpast/main.c b/dlls/dpnhpast/main.c
+--- a/dlls/dpnhpast/main.c
++++ b/dlls/dpnhpast/main.c
+@@ -1,50 +1,361 @@
+-/* DirectPlay NAT Helper Past Main
++/*
++ * DirectPlay NAT helper
+  *
+- * Copyright (C) 2003 Rok Mandeljc
++ * Copyright 2026 wine-pogue
+  *
+- * This program is free software; you can redistribute it and/or
++ * This library is free software; you can redistribute it and/or
+  * modify it under the terms of the GNU Lesser General Public
+  * License as published by the Free Software Foundation; either
+  * version 2.1 of the License, or (at your option) any later version.
+  *
+- * This program is distributed in the hope that it will be useful,
++ * This library is distributed in the hope that it will be useful,
+  * but WITHOUT ANY WARRANTY; without even the implied warranty of
+  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+  * Lesser General Public License for more details.
+  *
+  * You should have received a copy of the GNU Lesser General Public
+- * License along with this program; if not, write to the Free Software
++ * License along with this library; if not, write to the Free Software
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
+ 
++/* The helper that asks a router to open ports for a game. A session on a LAN does not need one, so this one
++ * reports that there is no gateway and no local firewall: ports are "registered" (the game keeps its own
++ * addresses), no public address is ever available and queries find no mapping. */
++
+ #include <stdarg.h>
+ 
++#define COBJMACROS
+ #include "windef.h"
+ #include "winbase.h"
++#include "winsock2.h"
++#include "initguid.h"
+ #include "objbase.h"
++/* the header declares it without WINAPI */
++#define DirectPlayNATHelpCreate DirectPlayNATHelpCreate_header
++#include "dpnathlp.h"
++#undef DirectPlayNATHelpCreate
+ #include "wine/debug.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(dpnhpast);
+ 
+-/******************************************************************
+- *		DirectPlayNATHelpCreate (DPNHPAST.1)
+- *
+- *
+- */
+-HRESULT WINAPI DirectPlayNATHelpCreate(LPCGUID pIID, PVOID *ppvInterface)
++struct nat_helper
+ {
+-    TRACE("(%p, %p) stub\n", pIID, ppvInterface);
+-    return E_NOTIMPL;
++    IDirectPlayNATHelp IDirectPlayNATHelp_iface;
++    LONG ref;
++    BOOL initialized;
++    DWORD ports;
++    DPNHHANDLE next_handle;
++    DPNHHANDLE handles[64];
++    HANDLE alert_event;
++};
++
++static LONG object_count;
++
++static inline struct nat_helper *impl_from_IDirectPlayNATHelp(IDirectPlayNATHelp *iface)
++{
++    return CONTAINING_RECORD(iface, struct nat_helper, IDirectPlayNATHelp_iface);
+ }
+ 
++static HRESULT WINAPI nat_QueryInterface(IDirectPlayNATHelp *iface, REFIID riid, void **ret)
++{
++    TRACE("(%p, %s, %p)\n", iface, debugstr_guid(riid), ret);
+ 
+-/******************************************************************
+- *		DllGetClassObject (DPNHPAST.@)
+- *
+- *
+- */
+-HRESULT WINAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, LPVOID *ppv)
++    if (!ret) return E_POINTER;
++    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IDirectPlayNATHelp))
++    {
++        IDirectPlayNATHelp_AddRef(iface);
++        *ret = iface;
++        return S_OK;
++    }
++    *ret = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI nat_AddRef(IDirectPlayNATHelp *iface)
++{
++    struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++    return InterlockedIncrement(&This->ref);
++}
++
++static ULONG WINAPI nat_Release(IDirectPlayNATHelp *iface)
++{
++    struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++    ULONG ref = InterlockedDecrement(&This->ref);
++
++    if (!ref)
++    {
++        free(This);
++        InterlockedDecrement(&object_count);
++    }
++    return ref;
++}
++
++static HRESULT WINAPI nat_Initialize(IDirectPlayNATHelp *iface, DWORD flags)
++{
++    struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++
++    TRACE("(%p, %#lx)\n", iface, flags);
++
++    if (flags & ~(DPNHINITIALIZE_DISABLEGATEWAYSUPPORT | DPNHINITIALIZE_DISABLELOCALFIREWALLSUPPORT))
++        return DPNHERR_INVALIDFLAGS;
++    if (This->initialized) return DPNHERR_ALREADYINITIALIZED;
++    This->initialized = TRUE;
++    return DPNH_OK;
++}
++
++static HRESULT WINAPI nat_Close(IDirectPlayNATHelp *iface, DWORD flags)
++{
++    struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++
++    TRACE("(%p, %#lx)\n", iface, flags);
++
++    if (flags) return DPNHERR_INVALIDFLAGS;
++    if (!This->initialized) return DPNHERR_NOTINITIALIZED;
++    This->initialized = FALSE;
++    This->ports = 0;
++    memset(This->handles, 0, sizeof(This->handles));
++    return DPNH_OK;
++}
++
++static HRESULT WINAPI nat_GetCaps(IDirectPlayNATHelp *iface, DPNHCAPS *caps, DWORD flags)
++{
++    struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++
++    TRACE("(%p, %p, %#lx)\n", iface, caps, flags);
++
++    if (!caps) return DPNHERR_INVALIDPOINTER;
++    if (caps->dwSize != sizeof(*caps)) return DPNHERR_INVALIDPARAM;
++    if (flags & ~DPNHGETCAPS_UPDATESERVERSTATUS) return DPNHERR_INVALIDFLAGS;
++    if (!This->initialized) return DPNHERR_NOTINITIALIZED;
++
++    caps->dwFlags = 0;
++    caps->dwNumRegisteredPorts = This->ports;
++    caps->dwMinLeaseTimeRemaining = 0;
++    caps->dwRecommendedGetCapsInterval = 0;
++    return DPNH_OK;
++}
++
++static HRESULT WINAPI nat_RegisterPorts(IDirectPlayNATHelp *iface, SOCKADDR *addresses, DWORD size,
++        DWORD count, DWORD time, DPNHHANDLE *handle, DWORD flags)
++{
++    struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++    unsigned int i;
++
++    TRACE("(%p, %p, %lu, %lu, %lu, %p, %#lx)\n", iface, addresses, size, count, time, handle, flags);
++
++    if (!addresses || !handle) return DPNHERR_INVALIDPOINTER;
++    if (!size || !count) return DPNHERR_INVALIDPARAM;
++    if (flags & ~(DPNHREGISTERPORTS_TCP | DPNHREGISTERPORTS_FIXEDPORTS | DPNHREGISTERPORTS_SHAREDPORTS))
++        return DPNHERR_INVALIDFLAGS;
++    if (!This->initialized) return DPNHERR_NOTINITIALIZED;
++
++    for (i = 0; i < ARRAY_SIZE(This->handles); i++)
++        if (!This->handles[i]) break;
++    if (i == ARRAY_SIZE(This->handles)) return DPNHERR_OUTOFMEMORY;
++
++    This->handles[i] = ++This->next_handle;
++    This->ports += count;
++    *handle = This->handles[i];
++    return DPNH_OK;
++}
++
++static BOOL has_handle(struct nat_helper *This, DPNHHANDLE handle)
++{
++    unsigned int i;
++
++    for (i = 0; handle && i < ARRAY_SIZE(This->handles); i++)
++        if (This->handles[i] == handle) return TRUE;
++    return FALSE;
++}
++
++static HRESULT WINAPI nat_GetRegisteredAddresses(IDirectPlayNATHelp *iface, DPNHHANDLE *handle,
++        SOCKADDR *public_addresses, const DWORD *size, const DWORD *flags, const DWORD *remaining, DWORD get_flags)
++{
++    struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++
++    TRACE("(%p, %p, %p, %p, %p, %p, %#lx)\n", iface, handle, public_addresses, size, flags, remaining, get_flags);
++
++    if (!handle) return DPNHERR_INVALIDPOINTER;
++    if (get_flags & ~DPNHGETREGISTEREDADDRESSES_LOCALFIREWALLREMAPONLY) return DPNHERR_INVALIDFLAGS;
++    if (!This->initialized) return DPNHERR_NOTINITIALIZED;
++    if (!has_handle(This, *handle)) return DPNHERR_INVALIDOBJECT;
++
++    /* no router or firewall: there is no public address */
++    return DPNHERR_NOMAPPING;
++}
++
++static HRESULT WINAPI nat_DeregisterPorts(IDirectPlayNATHelp *iface, DPNHHANDLE handle, DWORD flags)
++{
++    struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++    unsigned int i;
++
++    TRACE("(%p, %Iu, %#lx)\n", iface, handle, flags);
++
++    if (flags) return DPNHERR_INVALIDFLAGS;
++    if (!This->initialized) return DPNHERR_NOTINITIALIZED;
++    for (i = 0; handle && i < ARRAY_SIZE(This->handles); i++)
++    {
++        if (This->handles[i] != handle) continue;
++        This->handles[i] = 0;
++        if (This->ports) This->ports--;
++        return DPNH_OK;
++    }
++    return DPNHERR_INVALIDOBJECT;
++}
++
++static HRESULT WINAPI nat_QueryAddress(IDirectPlayNATHelp *iface, SOCKADDR *source, SOCKADDR *query,
++        SOCKADDR *response, INT addresses, DWORD flags)
++{
++    struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++
++    TRACE("(%p, %p, %p, %p, %d, %#lx)\n", iface, source, query, response, addresses, flags);
++
++    if (!source || !query || !response) return DPNHERR_INVALIDPOINTER;
++    if (addresses <= 0) return DPNHERR_INVALIDPARAM;
++    if (flags & ~(DPNHQUERYADDRESS_TCP | DPNHQUERYADDRESS_CACHEFOUND | DPNHQUERYADDRESS_CACHENOTFOUND |
++            DPNHQUERYADDRESS_CHECKFORPRIVATEBUTUNMAPPED))
++        return DPNHERR_INVALIDFLAGS;
++    if (!This->initialized) return DPNHERR_NOTINITIALIZED;
++    return DPNHERR_NOMAPPING;
++}
++
++static HRESULT WINAPI nat_SetAlertEvent(IDirectPlayNATHelp *iface, HANDLE event, DWORD flags)
++{
++    struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++
++    TRACE("(%p, %p, %#lx)\n", iface, event, flags);
++
++    if (flags) return DPNHERR_INVALIDFLAGS;
++    if (!This->initialized) return DPNHERR_NOTINITIALIZED;
++    This->alert_event = event;
++    return DPNH_OK;
++}
++
++static HRESULT WINAPI nat_SetAlertIOCompletionPort(IDirectPlayNATHelp *iface, HANDLE port, DWORD completion,
++        DWORD max_threads, DWORD flags)
++{
++    struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++
++    TRACE("(%p, %p, %#lx, %lu, %#lx)\n", iface, port, completion, max_threads, flags);
++
++    if (flags) return DPNHERR_INVALIDFLAGS;
++    if (!This->initialized) return DPNHERR_NOTINITIALIZED;
++    return DPNH_OK;
++}
++
++static HRESULT WINAPI nat_ExtendRegisteredPortsLease(IDirectPlayNATHelp *iface, DPNHHANDLE handle,
++        DWORD lease, DWORD flags)
++{
++    struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++
++    TRACE("(%p, %Iu, %lu, %#lx)\n", iface, handle, lease, flags);
++
++    if (flags) return DPNHERR_INVALIDFLAGS;
++    if (!This->initialized) return DPNHERR_NOTINITIALIZED;
++    return has_handle(This, handle) ? DPNH_OK : DPNHERR_INVALIDOBJECT;
++}
++
++static const IDirectPlayNATHelpVtbl nat_vtbl =
++{
++    nat_QueryInterface,
++    nat_AddRef,
++    nat_Release,
++    nat_Initialize,
++    nat_Close,
++    nat_GetCaps,
++    nat_RegisterPorts,
++    nat_GetRegisteredAddresses,
++    nat_DeregisterPorts,
++    nat_QueryAddress,
++    nat_SetAlertEvent,
++    nat_SetAlertIOCompletionPort,
++    nat_ExtendRegisteredPortsLease,
++};
++
++static HRESULT create_nat_helper(REFIID riid, void **ret)
++{
++    struct nat_helper *This;
++    HRESULT hr;
++
++    if (!(This = calloc(1, sizeof(*This)))) return E_OUTOFMEMORY;
++    This->IDirectPlayNATHelp_iface.lpVtbl = &nat_vtbl;
++    This->ref = 1;
++    InterlockedIncrement(&object_count);
++    hr = IDirectPlayNATHelp_QueryInterface(&This->IDirectPlayNATHelp_iface, riid, ret);
++    IDirectPlayNATHelp_Release(&This->IDirectPlayNATHelp_iface);
++    return hr;
++}
++
++HRESULT WINAPI DirectPlayNATHelpCreate(const GUID *iid, void **ret)
++{
++    TRACE("(%s, %p)\n", debugstr_guid(iid), ret);
++
++    if (!iid || !ret) return E_POINTER;
++    return create_nat_helper(iid, ret);
++}
++
++struct factory
++{
++    IClassFactory IClassFactory_iface;
++};
++
++static HRESULT WINAPI factory_QueryInterface(IClassFactory *iface, REFIID riid, void **ret)
++{
++    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IClassFactory))
++    {
++        *ret = iface;
++        return S_OK;
++    }
++    *ret = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI factory_AddRef(IClassFactory *iface) { return 2; }
++static ULONG WINAPI factory_Release(IClassFactory *iface) { return 1; }
++
++static HRESULT WINAPI factory_CreateInstance(IClassFactory *iface, IUnknown *outer, REFIID riid, void **ret)
++{
++    TRACE("(%p, %p, %s, %p)\n", iface, outer, debugstr_guid(riid), ret);
++
++    if (outer) return CLASS_E_NOAGGREGATION;
++    return create_nat_helper(riid, ret);
++}
++
++static HRESULT WINAPI factory_LockServer(IClassFactory *iface, BOOL lock) { return S_OK; }
++
++static const IClassFactoryVtbl factory_vtbl =
++{
++    factory_QueryInterface,
++    factory_AddRef,
++    factory_Release,
++    factory_CreateInstance,
++    factory_LockServer,
++};
++
++static struct factory the_factory = { { &factory_vtbl } };
++
++HRESULT WINAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, void **ret)
++{
++    TRACE("(%s, %s, %p)\n", debugstr_guid(rclsid), debugstr_guid(riid), ret);
++
++    if (IsEqualCLSID(rclsid, &CLSID_DirectPlayNATHelpPAST) || IsEqualCLSID(rclsid, &CLSID_DirectPlayNATHelpUPnP))
++        return IClassFactory_QueryInterface(&the_factory.IClassFactory_iface, riid, ret);
++
++    *ret = NULL;
++    return CLASS_E_CLASSNOTAVAILABLE;
++}
++
++HRESULT WINAPI DllCanUnloadNow(void)
++{
++    return object_count ? S_FALSE : S_OK;
++}
++
++HRESULT WINAPI DllRegisterServer(void)
++{
++    return S_OK;
++}
++
++HRESULT WINAPI DllUnregisterServer(void)
+ {
+-	FIXME(":stub\n");
+-	return E_FAIL;
++    return S_OK;
+ }
+diff --git a/dlls/dpnhpast/Makefile.in b/dlls/dpnhpast/Makefile.in
+--- a/dlls/dpnhpast/Makefile.in
++++ b/dlls/dpnhpast/Makefile.in
+@@ -3,5 +3,6 @@
+ VER_FILEDESCRIPTION_STR = "Wine DirectPlay NAT Helper PAST"
+ VER_PRODUCTVERSION      = 5,3,0,901
+ 
++IMPORTS = ole32
+ SOURCES = \
+ 	main.c
+diff --git a/dlls/dpnhupnp/main.c b/dlls/dpnhupnp/main.c
+--- a/dlls/dpnhupnp/main.c
++++ b/dlls/dpnhupnp/main.c
+@@ -1,39 +1,361 @@
+ /*
++ * DirectPlay NAT helper
+  *
+- * Copyright (C) 2021 Alistair Leslie-Hughes
++ * Copyright 2026 wine-pogue
+  *
+- * This program is free software; you can redistribute it and/or
++ * This library is free software; you can redistribute it and/or
+  * modify it under the terms of the GNU Lesser General Public
+  * License as published by the Free Software Foundation; either
+  * version 2.1 of the License, or (at your option) any later version.
+  *
+- * This program is distributed in the hope that it will be useful,
++ * This library is distributed in the hope that it will be useful,
+  * but WITHOUT ANY WARRANTY; without even the implied warranty of
+  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+  * Lesser General Public License for more details.
+  *
+  * You should have received a copy of the GNU Lesser General Public
+- * License along with this program; if not, write to the Free Software
++ * License along with this library; if not, write to the Free Software
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
+ 
++/* The helper that asks a router to open ports for a game. A session on a LAN does not need one, so this one
++ * reports that there is no gateway and no local firewall: ports are "registered" (the game keeps its own
++ * addresses), no public address is ever available and queries find no mapping. */
++
+ #include <stdarg.h>
+ 
++#define COBJMACROS
+ #include "windef.h"
+ #include "winbase.h"
++#include "winsock2.h"
++#include "initguid.h"
+ #include "objbase.h"
++/* the header declares it without WINAPI */
++#define DirectPlayNATHelpCreate DirectPlayNATHelpCreate_header
++#include "dpnathlp.h"
++#undef DirectPlayNATHelpCreate
+ #include "wine/debug.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(dpnhupnp);
+ 
+-HRESULT WINAPI DirectPlayNATHelpCreate(LPCGUID pIID, void **ppv)
++struct nat_helper
++{
++    IDirectPlayNATHelp IDirectPlayNATHelp_iface;
++    LONG ref;
++    BOOL initialized;
++    DWORD ports;
++    DPNHHANDLE next_handle;
++    DPNHHANDLE handles[64];
++    HANDLE alert_event;
++};
++
++static LONG object_count;
++
++static inline struct nat_helper *impl_from_IDirectPlayNATHelp(IDirectPlayNATHelp *iface)
++{
++    return CONTAINING_RECORD(iface, struct nat_helper, IDirectPlayNATHelp_iface);
++}
++
++static HRESULT WINAPI nat_QueryInterface(IDirectPlayNATHelp *iface, REFIID riid, void **ret)
++{
++    TRACE("(%p, %s, %p)\n", iface, debugstr_guid(riid), ret);
++
++    if (!ret) return E_POINTER;
++    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IDirectPlayNATHelp))
++    {
++        IDirectPlayNATHelp_AddRef(iface);
++        *ret = iface;
++        return S_OK;
++    }
++    *ret = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI nat_AddRef(IDirectPlayNATHelp *iface)
++{
++    struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++    return InterlockedIncrement(&This->ref);
++}
++
++static ULONG WINAPI nat_Release(IDirectPlayNATHelp *iface)
++{
++    struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++    ULONG ref = InterlockedDecrement(&This->ref);
++
++    if (!ref)
++    {
++        free(This);
++        InterlockedDecrement(&object_count);
++    }
++    return ref;
++}
++
++static HRESULT WINAPI nat_Initialize(IDirectPlayNATHelp *iface, DWORD flags)
++{
++    struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++
++    TRACE("(%p, %#lx)\n", iface, flags);
++
++    if (flags & ~(DPNHINITIALIZE_DISABLEGATEWAYSUPPORT | DPNHINITIALIZE_DISABLELOCALFIREWALLSUPPORT))
++        return DPNHERR_INVALIDFLAGS;
++    if (This->initialized) return DPNHERR_ALREADYINITIALIZED;
++    This->initialized = TRUE;
++    return DPNH_OK;
++}
++
++static HRESULT WINAPI nat_Close(IDirectPlayNATHelp *iface, DWORD flags)
++{
++    struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++
++    TRACE("(%p, %#lx)\n", iface, flags);
++
++    if (flags) return DPNHERR_INVALIDFLAGS;
++    if (!This->initialized) return DPNHERR_NOTINITIALIZED;
++    This->initialized = FALSE;
++    This->ports = 0;
++    memset(This->handles, 0, sizeof(This->handles));
++    return DPNH_OK;
++}
++
++static HRESULT WINAPI nat_GetCaps(IDirectPlayNATHelp *iface, DPNHCAPS *caps, DWORD flags)
++{
++    struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++
++    TRACE("(%p, %p, %#lx)\n", iface, caps, flags);
++
++    if (!caps) return DPNHERR_INVALIDPOINTER;
++    if (caps->dwSize != sizeof(*caps)) return DPNHERR_INVALIDPARAM;
++    if (flags & ~DPNHGETCAPS_UPDATESERVERSTATUS) return DPNHERR_INVALIDFLAGS;
++    if (!This->initialized) return DPNHERR_NOTINITIALIZED;
++
++    caps->dwFlags = 0;
++    caps->dwNumRegisteredPorts = This->ports;
++    caps->dwMinLeaseTimeRemaining = 0;
++    caps->dwRecommendedGetCapsInterval = 0;
++    return DPNH_OK;
++}
++
++static HRESULT WINAPI nat_RegisterPorts(IDirectPlayNATHelp *iface, SOCKADDR *addresses, DWORD size,
++        DWORD count, DWORD time, DPNHHANDLE *handle, DWORD flags)
++{
++    struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++    unsigned int i;
++
++    TRACE("(%p, %p, %lu, %lu, %lu, %p, %#lx)\n", iface, addresses, size, count, time, handle, flags);
++
++    if (!addresses || !handle) return DPNHERR_INVALIDPOINTER;
++    if (!size || !count) return DPNHERR_INVALIDPARAM;
++    if (flags & ~(DPNHREGISTERPORTS_TCP | DPNHREGISTERPORTS_FIXEDPORTS | DPNHREGISTERPORTS_SHAREDPORTS))
++        return DPNHERR_INVALIDFLAGS;
++    if (!This->initialized) return DPNHERR_NOTINITIALIZED;
++
++    for (i = 0; i < ARRAY_SIZE(This->handles); i++)
++        if (!This->handles[i]) break;
++    if (i == ARRAY_SIZE(This->handles)) return DPNHERR_OUTOFMEMORY;
++
++    This->handles[i] = ++This->next_handle;
++    This->ports += count;
++    *handle = This->handles[i];
++    return DPNH_OK;
++}
++
++static BOOL has_handle(struct nat_helper *This, DPNHHANDLE handle)
++{
++    unsigned int i;
++
++    for (i = 0; handle && i < ARRAY_SIZE(This->handles); i++)
++        if (This->handles[i] == handle) return TRUE;
++    return FALSE;
++}
++
++static HRESULT WINAPI nat_GetRegisteredAddresses(IDirectPlayNATHelp *iface, DPNHHANDLE *handle,
++        SOCKADDR *public_addresses, const DWORD *size, const DWORD *flags, const DWORD *remaining, DWORD get_flags)
++{
++    struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++
++    TRACE("(%p, %p, %p, %p, %p, %p, %#lx)\n", iface, handle, public_addresses, size, flags, remaining, get_flags);
++
++    if (!handle) return DPNHERR_INVALIDPOINTER;
++    if (get_flags & ~DPNHGETREGISTEREDADDRESSES_LOCALFIREWALLREMAPONLY) return DPNHERR_INVALIDFLAGS;
++    if (!This->initialized) return DPNHERR_NOTINITIALIZED;
++    if (!has_handle(This, *handle)) return DPNHERR_INVALIDOBJECT;
++
++    /* no router or firewall: there is no public address */
++    return DPNHERR_NOMAPPING;
++}
++
++static HRESULT WINAPI nat_DeregisterPorts(IDirectPlayNATHelp *iface, DPNHHANDLE handle, DWORD flags)
++{
++    struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++    unsigned int i;
++
++    TRACE("(%p, %Iu, %#lx)\n", iface, handle, flags);
++
++    if (flags) return DPNHERR_INVALIDFLAGS;
++    if (!This->initialized) return DPNHERR_NOTINITIALIZED;
++    for (i = 0; handle && i < ARRAY_SIZE(This->handles); i++)
++    {
++        if (This->handles[i] != handle) continue;
++        This->handles[i] = 0;
++        if (This->ports) This->ports--;
++        return DPNH_OK;
++    }
++    return DPNHERR_INVALIDOBJECT;
++}
++
++static HRESULT WINAPI nat_QueryAddress(IDirectPlayNATHelp *iface, SOCKADDR *source, SOCKADDR *query,
++        SOCKADDR *response, INT addresses, DWORD flags)
++{
++    struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++
++    TRACE("(%p, %p, %p, %p, %d, %#lx)\n", iface, source, query, response, addresses, flags);
++
++    if (!source || !query || !response) return DPNHERR_INVALIDPOINTER;
++    if (addresses <= 0) return DPNHERR_INVALIDPARAM;
++    if (flags & ~(DPNHQUERYADDRESS_TCP | DPNHQUERYADDRESS_CACHEFOUND | DPNHQUERYADDRESS_CACHENOTFOUND |
++            DPNHQUERYADDRESS_CHECKFORPRIVATEBUTUNMAPPED))
++        return DPNHERR_INVALIDFLAGS;
++    if (!This->initialized) return DPNHERR_NOTINITIALIZED;
++    return DPNHERR_NOMAPPING;
++}
++
++static HRESULT WINAPI nat_SetAlertEvent(IDirectPlayNATHelp *iface, HANDLE event, DWORD flags)
++{
++    struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++
++    TRACE("(%p, %p, %#lx)\n", iface, event, flags);
++
++    if (flags) return DPNHERR_INVALIDFLAGS;
++    if (!This->initialized) return DPNHERR_NOTINITIALIZED;
++    This->alert_event = event;
++    return DPNH_OK;
++}
++
++static HRESULT WINAPI nat_SetAlertIOCompletionPort(IDirectPlayNATHelp *iface, HANDLE port, DWORD completion,
++        DWORD max_threads, DWORD flags)
++{
++    struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++
++    TRACE("(%p, %p, %#lx, %lu, %#lx)\n", iface, port, completion, max_threads, flags);
++
++    if (flags) return DPNHERR_INVALIDFLAGS;
++    if (!This->initialized) return DPNHERR_NOTINITIALIZED;
++    return DPNH_OK;
++}
++
++static HRESULT WINAPI nat_ExtendRegisteredPortsLease(IDirectPlayNATHelp *iface, DPNHHANDLE handle,
++        DWORD lease, DWORD flags)
++{
++    struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++
++    TRACE("(%p, %Iu, %lu, %#lx)\n", iface, handle, lease, flags);
++
++    if (flags) return DPNHERR_INVALIDFLAGS;
++    if (!This->initialized) return DPNHERR_NOTINITIALIZED;
++    return has_handle(This, handle) ? DPNH_OK : DPNHERR_INVALIDOBJECT;
++}
++
++static const IDirectPlayNATHelpVtbl nat_vtbl =
++{
++    nat_QueryInterface,
++    nat_AddRef,
++    nat_Release,
++    nat_Initialize,
++    nat_Close,
++    nat_GetCaps,
++    nat_RegisterPorts,
++    nat_GetRegisteredAddresses,
++    nat_DeregisterPorts,
++    nat_QueryAddress,
++    nat_SetAlertEvent,
++    nat_SetAlertIOCompletionPort,
++    nat_ExtendRegisteredPortsLease,
++};
++
++static HRESULT create_nat_helper(REFIID riid, void **ret)
++{
++    struct nat_helper *This;
++    HRESULT hr;
++
++    if (!(This = calloc(1, sizeof(*This)))) return E_OUTOFMEMORY;
++    This->IDirectPlayNATHelp_iface.lpVtbl = &nat_vtbl;
++    This->ref = 1;
++    InterlockedIncrement(&object_count);
++    hr = IDirectPlayNATHelp_QueryInterface(&This->IDirectPlayNATHelp_iface, riid, ret);
++    IDirectPlayNATHelp_Release(&This->IDirectPlayNATHelp_iface);
++    return hr;
++}
++
++HRESULT WINAPI DirectPlayNATHelpCreate(const GUID *iid, void **ret)
++{
++    TRACE("(%s, %p)\n", debugstr_guid(iid), ret);
++
++    if (!iid || !ret) return E_POINTER;
++    return create_nat_helper(iid, ret);
++}
++
++struct factory
++{
++    IClassFactory IClassFactory_iface;
++};
++
++static HRESULT WINAPI factory_QueryInterface(IClassFactory *iface, REFIID riid, void **ret)
++{
++    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IClassFactory))
++    {
++        *ret = iface;
++        return S_OK;
++    }
++    *ret = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI factory_AddRef(IClassFactory *iface) { return 2; }
++static ULONG WINAPI factory_Release(IClassFactory *iface) { return 1; }
++
++static HRESULT WINAPI factory_CreateInstance(IClassFactory *iface, IUnknown *outer, REFIID riid, void **ret)
++{
++    TRACE("(%p, %p, %s, %p)\n", iface, outer, debugstr_guid(riid), ret);
++
++    if (outer) return CLASS_E_NOAGGREGATION;
++    return create_nat_helper(riid, ret);
++}
++
++static HRESULT WINAPI factory_LockServer(IClassFactory *iface, BOOL lock) { return S_OK; }
++
++static const IClassFactoryVtbl factory_vtbl =
++{
++    factory_QueryInterface,
++    factory_AddRef,
++    factory_Release,
++    factory_CreateInstance,
++    factory_LockServer,
++};
++
++static struct factory the_factory = { { &factory_vtbl } };
++
++HRESULT WINAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, void **ret)
++{
++    TRACE("(%s, %s, %p)\n", debugstr_guid(rclsid), debugstr_guid(riid), ret);
++
++    if (IsEqualCLSID(rclsid, &CLSID_DirectPlayNATHelpPAST) || IsEqualCLSID(rclsid, &CLSID_DirectPlayNATHelpUPnP))
++        return IClassFactory_QueryInterface(&the_factory.IClassFactory_iface, riid, ret);
++
++    *ret = NULL;
++    return CLASS_E_CLASSNOTAVAILABLE;
++}
++
++HRESULT WINAPI DllCanUnloadNow(void)
++{
++    return object_count ? S_FALSE : S_OK;
++}
++
++HRESULT WINAPI DllRegisterServer(void)
+ {
+-    FIXME("(%p, %p) stub\n", pIID, ppv);
+-    return E_NOTIMPL;
++    return S_OK;
+ }
+ 
+-HRESULT WINAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, void **ppv)
++HRESULT WINAPI DllUnregisterServer(void)
+ {
+-    FIXME("(%s, %s, %p)\n", debugstr_guid(rclsid), debugstr_guid(riid), ppv);
+-    return E_FAIL;
++    return S_OK;
+ }
+diff --git a/dlls/dpnhupnp/Makefile.in b/dlls/dpnhupnp/Makefile.in
+--- a/dlls/dpnhupnp/Makefile.in
++++ b/dlls/dpnhupnp/Makefile.in
+@@ -4,5 +4,6 @@
+ 
+ VER_PRODUCTVERSION = 5,3,2600,5512
+ 
++IMPORTS = ole32
+ SOURCES = \
+ 	main.c
