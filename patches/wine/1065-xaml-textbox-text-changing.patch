@@ -1,0 +1,159 @@
+Subject: windows.ui.xaml: TextBox raises TextChanging and BeforeTextChanging
+
+A TextBox only raised TextChanged. TextChanging comes as the text changes and BeforeTextChanging with the text an edit
+would make, which the handler can cancel. Asphalt 8 reads its age field through TextChanging. (scripts/xaml-args-gen.py
+makes the two event args classes.)
+diff --git a/dlls/windows.ui.xaml/textbox.c b/dlls/windows.ui.xaml/textbox.c
+--- a/dlls/windows.ui.xaml/textbox.c
++++ b/dlls/windows.ui.xaml/textbox.c
+@@ -245,6 +245,17 @@
+         return;
+     }
+     text_property_changed( e );
++    /* TextChanging, raised as the text changes and before TextChanged */
++    if (element_event_listened( &impl->element, L"TextChanging", FALSE ))
++    {
++        IInspectable *changing = args_new( L"Windows.UI.Xaml.Controls.TextBoxTextChangingEventArgs", &impl->element );
++        if (changing)
++        {
++            args_set_bool( changing, L"IsContentChanging", TRUE );
++            element_event_raise( &impl->element, L"TextChanging", changing, FALSE );
++            IInspectable_Release( changing );
++        }
++    }
+     if (!(count = e->text_changed.count) || !(args = calloc( 1, sizeof(*args) ))) return;
+     args->ITextChangedEventArgs_iface.lpVtbl = &tc_args_vtbl;
+     args->IRoutedEventArgs_iface.lpVtbl = &tc_routed_vtbl;
+@@ -353,6 +364,32 @@
+     if (e->max_length > 0 && e->len - (end - start) + len > e->max_length)
+         len = e->max_length > e->len - (end - start) ? e->max_length - (e->len - (end - start)) : 0;
+     if (!len && start == end) return FALSE;
++    /* BeforeTextChanging: the app sees the text the edit would make, and can cancel it */
++    if (from_user && !is_password( e ) && !e->rich &&
++        element_event_listened( &e->button->element, L"BeforeTextChanging", FALSE ))
++    {
++        IInspectable *before = args_new( L"Windows.UI.Xaml.Controls.TextBoxBeforeTextChangingEventArgs", &e->button->element );
++        if (before)
++        {
++            UINT32 total = e->len - (end - start) + len;
++            WCHAR *preview = malloc( (total + 1) * sizeof(WCHAR) );
++            BOOL cancel;
++
++            if (preview)
++            {
++                memcpy( preview, e->text, start * sizeof(WCHAR) );
++                memcpy( preview + start, text, len * sizeof(WCHAR) );
++                memcpy( preview + start + len, e->text + end, (e->len - end) * sizeof(WCHAR) );
++                preview[total] = 0;
++                args_set_string( before, L"NewText", preview );
++                free( preview );
++            }
++            element_event_raise( &e->button->element, L"BeforeTextChanging", before, FALSE );
++            cancel = args_get_bool( before, L"Cancel" );
++            IInspectable_Release( before );
++            if (cancel) return FALSE;
++        }
++    }
+     if (from_user && !is_password( e ))
+     {
+         /* the edit can be undone; one after an undo can't be redone */
+diff --git a/dlls/windows.ui.xaml/args_gen.c b/dlls/windows.ui.xaml/args_gen.c
+--- a/dlls/windows.ui.xaml/args_gen.c
++++ b/dlls/windows.ui.xaml/args_gen.c
+@@ -11,6 +11,9 @@
+ typedef struct { UINT32 v[2]; } args_struct8_4;
+ 
+ static const GUID IID_args_Controls_IAnchorRequestedEventArgs = {0x5175f55d,0x4785,0x5a72,{0xb4,0x62,0xeb,0x11,0xe9,0xbd,0xf8,0x97}};
++static const GUID IID_args_Controls_ITextBoxBeforeTextChangingEventArgs = {0xa5541db3,0x7784,0x4258,{0xaa,0x83,0xe4,0xbe,0xdd,0x72,0x74,0x67}};
++static const GUID IID_args_Controls_ITextBoxTextChangingEventArgs = {0x4e6a4b75,0x43dd,0x4e33,{0xac,0xbe,0x2d,0x87,0x96,0xa1,0x79,0x27}};
++static const GUID IID_args_Controls_ITextBoxTextChangingEventArgs2 = {0xc0723d44,0x53a6,0x415f,{0xa9,0x81,0x50,0xdf,0xaf,0x1b,0xec,0xbe}};
+ static const GUID IID_args_Controls_Primitives_IDragCompletedEventArgs = {0xb04f29a1,0xbd16,0x48f6,{0xa5,0x11,0x9c,0x27,0x63,0x64,0x13,0x31}};
+ static const GUID IID_args_Controls_Primitives_IDragDeltaEventArgs = {0x2c2dd73c,0x2806,0x49fc,{0xaa,0xe9,0x6d,0x79,0x2b,0x57,0x2b,0x6a}};
+ static const GUID IID_args_Controls_Primitives_IDragStartedEventArgs = {0x9f915dd0,0xa124,0x4366,{0xbd,0x85,0x24,0x08,0x21,0x4a,0xee,0xd4}};
+@@ -87,6 +90,8 @@
+ const struct args_class args_class_Controls_AnchorRequestedEventArgs;
+ const struct args_class args_class_Input_ExecuteRequestedEventArgs;
+ const struct args_class args_class_Input_CanExecuteRequestedEventArgs;
++const struct args_class args_class_Controls_TextBoxTextChangingEventArgs;
++const struct args_class args_class_Controls_TextBoxBeforeTextChangingEventArgs;
+ 
+ static HRESULT WINAPI args_Input_HoldingRoutedEventArgs_IHoldingRoutedEventArgs_get_PointerDeviceType( void *iface, INT32 *value )
+ {
+@@ -1672,6 +1677,48 @@
+     args_Input_CanExecuteRequestedEventArgs_ICanExecuteRequestedEventArgs_put_CanExecute,
+ };
+ 
++/* implements Windows.UI.Xaml.Controls.ITextBoxTextChangingEventArgs */
++static const void *const args_vtbl_Controls_TextBoxTextChangingEventArgs_Controls_ITextBoxTextChangingEventArgs[] =
++{
++    ARGS_HEAD,
++};
++
++static HRESULT WINAPI args_Controls_TextBoxTextChangingEventArgs_ITextBoxTextChangingEventArgs2_get_IsContentChanging( void *iface, boolean *value )
++{
++    TRACE( "iface %p.\n", iface );
++    return args_get_value( iface, 0, value, sizeof(*value) );
++}
++/* implements Windows.UI.Xaml.Controls.ITextBoxTextChangingEventArgs2 */
++static const void *const args_vtbl_Controls_TextBoxTextChangingEventArgs_Controls_ITextBoxTextChangingEventArgs2[] =
++{
++    ARGS_HEAD,
++    args_Controls_TextBoxTextChangingEventArgs_ITextBoxTextChangingEventArgs2_get_IsContentChanging,
++};
++
++static HRESULT WINAPI args_Controls_TextBoxBeforeTextChangingEventArgs_ITextBoxBeforeTextChangingEventArgs_get_NewText( void *iface, HSTRING *value )
++{
++    TRACE( "iface %p.\n", iface );
++    return args_get_string( iface, 0, value );
++}
++static HRESULT WINAPI args_Controls_TextBoxBeforeTextChangingEventArgs_ITextBoxBeforeTextChangingEventArgs_get_Cancel( void *iface, boolean *value )
++{
++    TRACE( "iface %p.\n", iface );
++    return args_get_value( iface, 1, value, sizeof(*value) );
++}
++static HRESULT WINAPI args_Controls_TextBoxBeforeTextChangingEventArgs_ITextBoxBeforeTextChangingEventArgs_put_Cancel( void *iface, boolean value )
++{
++    TRACE( "iface %p.\n", iface );
++    return args_put_value( iface, 1, &value, sizeof(value) );
++}
++/* implements Windows.UI.Xaml.Controls.ITextBoxBeforeTextChangingEventArgs */
++static const void *const args_vtbl_Controls_TextBoxBeforeTextChangingEventArgs_Controls_ITextBoxBeforeTextChangingEventArgs[] =
++{
++    ARGS_HEAD,
++    args_Controls_TextBoxBeforeTextChangingEventArgs_ITextBoxBeforeTextChangingEventArgs_get_NewText,
++    args_Controls_TextBoxBeforeTextChangingEventArgs_ITextBoxBeforeTextChangingEventArgs_get_Cancel,
++    args_Controls_TextBoxBeforeTextChangingEventArgs_ITextBoxBeforeTextChangingEventArgs_put_Cancel,
++};
++
+ static const GUID *const args_iids_Input_HoldingRoutedEventArgs[] = { &IID_args_Input_IHoldingRoutedEventArgs, &IID_args_IRoutedEventArgs };
+ static const void *const *const args_vtbls_Input_HoldingRoutedEventArgs[] = { args_vtbl_Input_HoldingRoutedEventArgs_Input_IHoldingRoutedEventArgs, args_vtbl_Input_HoldingRoutedEventArgs_IRoutedEventArgs };
+ static const WCHAR *const args_names_Input_HoldingRoutedEventArgs[] = { L"PointerDeviceType", L"HoldingState", L"Handled", L"Position", L"OriginalSource", L"HasPosition", L"Completed" };
+@@ -1910,6 +1957,20 @@
+ static const struct args_class *const args_autos_Input_CanExecuteRequestedEventArgs[] = { NULL, NULL, NULL, NULL };
+ const struct args_class args_class_Input_CanExecuteRequestedEventArgs = { L"Windows.UI.Xaml.Input.CanExecuteRequestedEventArgs", 1, args_iids_Input_CanExecuteRequestedEventArgs, args_vtbls_Input_CanExecuteRequestedEventArgs, 4, args_names_Input_CanExecuteRequestedEventArgs, args_kinds_Input_CanExecuteRequestedEventArgs, args_autos_Input_CanExecuteRequestedEventArgs };
+ 
++static const GUID *const args_iids_Controls_TextBoxTextChangingEventArgs[] = { &IID_args_Controls_ITextBoxTextChangingEventArgs, &IID_args_Controls_ITextBoxTextChangingEventArgs2 };
++static const void *const *const args_vtbls_Controls_TextBoxTextChangingEventArgs[] = { args_vtbl_Controls_TextBoxTextChangingEventArgs_Controls_ITextBoxTextChangingEventArgs, args_vtbl_Controls_TextBoxTextChangingEventArgs_Controls_ITextBoxTextChangingEventArgs2 };
++static const WCHAR *const args_names_Controls_TextBoxTextChangingEventArgs[] = { L"IsContentChanging", L"HasPosition", L"Completed" };
++static const BYTE args_kinds_Controls_TextBoxTextChangingEventArgs[] = { ARG_VALUE, ARG_VALUE, ARG_VALUE };
++static const struct args_class *const args_autos_Controls_TextBoxTextChangingEventArgs[] = { NULL, NULL, NULL };
++const struct args_class args_class_Controls_TextBoxTextChangingEventArgs = { L"Windows.UI.Xaml.Controls.TextBoxTextChangingEventArgs", 2, args_iids_Controls_TextBoxTextChangingEventArgs, args_vtbls_Controls_TextBoxTextChangingEventArgs, 3, args_names_Controls_TextBoxTextChangingEventArgs, args_kinds_Controls_TextBoxTextChangingEventArgs, args_autos_Controls_TextBoxTextChangingEventArgs };
++
++static const GUID *const args_iids_Controls_TextBoxBeforeTextChangingEventArgs[] = { &IID_args_Controls_ITextBoxBeforeTextChangingEventArgs };
++static const void *const *const args_vtbls_Controls_TextBoxBeforeTextChangingEventArgs[] = { args_vtbl_Controls_TextBoxBeforeTextChangingEventArgs_Controls_ITextBoxBeforeTextChangingEventArgs };
++static const WCHAR *const args_names_Controls_TextBoxBeforeTextChangingEventArgs[] = { L"NewText", L"Cancel", L"HasPosition", L"Completed" };
++static const BYTE args_kinds_Controls_TextBoxBeforeTextChangingEventArgs[] = { ARG_STRING, ARG_VALUE, ARG_VALUE, ARG_VALUE };
++static const struct args_class *const args_autos_Controls_TextBoxBeforeTextChangingEventArgs[] = { NULL, NULL, NULL, NULL };
++const struct args_class args_class_Controls_TextBoxBeforeTextChangingEventArgs = { L"Windows.UI.Xaml.Controls.TextBoxBeforeTextChangingEventArgs", 1, args_iids_Controls_TextBoxBeforeTextChangingEventArgs, args_vtbls_Controls_TextBoxBeforeTextChangingEventArgs, 4, args_names_Controls_TextBoxBeforeTextChangingEventArgs, args_kinds_Controls_TextBoxBeforeTextChangingEventArgs, args_autos_Controls_TextBoxBeforeTextChangingEventArgs };
++
+ const struct args_class *const args_classes[] =
+ {
+     &args_class_Input_HoldingRoutedEventArgs,
+@@ -1946,5 +2007,7 @@
+     &args_class_Controls_AnchorRequestedEventArgs,
+     &args_class_Input_ExecuteRequestedEventArgs,
+     &args_class_Input_CanExecuteRequestedEventArgs,
++    &args_class_Controls_TextBoxTextChangingEventArgs,
++    &args_class_Controls_TextBoxBeforeTextChangingEventArgs,
+     NULL
+ };

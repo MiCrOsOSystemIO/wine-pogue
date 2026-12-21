@@ -28,6 +28,7 @@ DropCompletedEventArgs DragUI DragUIOverride RoutedEventArgs Input.KeyboardAccel
 DataContextChangedEventArgs Controls.Primitives.DragStartedEventArgs Controls.Primitives.DragDeltaEventArgs
 Controls.Primitives.DragCompletedEventArgs EffectiveViewportChangedEventArgs
 Controls.AnchorRequestedEventArgs Input.ExecuteRequestedEventArgs Input.CanExecuteRequestedEventArgs
+Controls.TextBoxTextChangingEventArgs Controls.TextBoxBeforeTextChangingEventArgs
 '''.split()
 NS = 'Windows.UI.Xaml.'
 
