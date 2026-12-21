@@ -1,0 +1,677 @@
+Subject: dpnet: DirectPlay 8 client and server sessions over TCP/IP on a LAN
+
+IDirectPlay8Server and IDirectPlay8Client were stubs as well (Host and Connect did nothing, no message went through).
+They now use the session engine of IDirectPlay8Peer: the server hosts a session (flagged client/server), is told about
+every client with CREATE_PLAYER / DESTROY_PLAYER, receives what its clients send and can send to one client, a group or
+all clients; a client finds servers with EnumHosts, connects, sends to the server and gets what the server sends, and is
+told with TERMINATE_SESSION when the server ends the session or goes away. Clients do not see each other. The server
+side also has client information, client addresses, DestroyClient, groups, the application description and ReturnBuffer.
+diff --git a/dlls/dpnet/dpnet_private.h b/dlls/dpnet/dpnet_private.h
+--- a/dlls/dpnet/dpnet_private.h
++++ b/dlls/dpnet/dpnet_private.h
+@@ -57,6 +57,7 @@
+     DWORD datasize;
+ 
+     DPN_SP_CAPS spcaps;
++    struct dpn *dpn;
+ };
+ 
+ /* ------------------- */
+@@ -167,6 +168,7 @@
+ extern HRESULT dpn_get_peer_address(struct dpn *s, DPNID id, IDirectPlay8Address **out);
+ extern HRESULT dpn_get_local_addresses(struct dpn *s, IDirectPlay8Address **out, DWORD *count);
+ extern HRESULT dpn_get_host_player(struct dpn *s, DPNID *id);
++extern HRESULT dpn_get_server_info(struct dpn *s, DPN_PLAYER_INFO *info, DWORD *size, DWORD flags);
+ 
+ extern void init_dpn_sp_caps(DPN_SP_CAPS *dpnspcaps);
+ extern void init_winsock(void);
+diff --git a/dlls/dpnet/client.c b/dlls/dpnet/client.c
+--- a/dlls/dpnet/client.c
++++ b/dlls/dpnet/client.c
+@@ -87,6 +87,7 @@
+ 
+     if (!ref)
+     {
++        dpn_destroy(This->dpn);
+         free(This->username);
+         free(This->data);
+         free(This);
+@@ -112,7 +113,7 @@
+ 
+     init_winsock();
+ 
+-    return DPN_OK;
++    return dpn_initialize(This->dpn, pvUserContext, pfn, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ClientImpl_EnumServiceProviders(IDirectPlay8Client *iface,
+@@ -141,28 +142,15 @@
+         const DWORD dwFlags)
+ {
+     IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
+-
+-    FIXME("(%p):(%p,%p,%p,%p,%lu,%lu,%lu,%lu,%p,%p,%lx)\n", This, pApplicationDesc, pAddrHost, pDeviceInfo, pUserEnumData,
+-        dwUserEnumDataSize, dwEnumCount, dwRetryInterval, dwTimeOut, pvUserContext, pAsyncHandle, dwFlags);
+-
+-    if(!This->msghandler)
+-        return DPNERR_UNINITIALIZED;
+-
+-    if((dwFlags & DPNENUMHOSTS_SYNC) && pAsyncHandle)
+-        return DPNERR_INVALIDPARAM;
+-
+-    if(dwUserEnumDataSize > This->spcaps.dwMaxEnumPayloadSize)
+-        return DPNERR_ENUMQUERYTOOLARGE;
+-
+-    return (dwFlags & DPNENUMHOSTS_SYNC) ? DPN_OK : DPNSUCCESS_PENDING;
++    return dpn_enum_hosts(This->dpn, pApplicationDesc, pAddrHost, pDeviceInfo, pUserEnumData, dwUserEnumDataSize,
++            dwEnumCount, dwRetryInterval, dwTimeOut, pvUserContext, pAsyncHandle, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ClientImpl_CancelAsyncOperation(IDirectPlay8Client *iface,
+         const DPNHANDLE hAsyncHandle, const DWORD dwFlags)
+ {
+-  IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
+-  FIXME("(%p):(%lu,%lx): Stub\n", This, hAsyncHandle, dwFlags);
+-  return DPN_OK; 
++    IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
++    return dpn_cancel_async(This->dpn, hAsyncHandle, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ClientImpl_Connect(IDirectPlay8Client *iface,
+@@ -172,34 +160,33 @@
+         const DWORD dwUserConnectDataSize, void * const pvAsyncContext,
+         DPNHANDLE * const phAsyncHandle, const DWORD dwFlags)
+ {
+-  IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
+-  FIXME("(%p):(%p,%p,%lx): Stub\n", This, pvAsyncContext, phAsyncHandle, dwFlags);
+-  return DPN_OK; 
++    IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
++    return dpn_connect(This->dpn, pdnAppDesc, pHostAddr, pvUserConnectData, dwUserConnectDataSize, NULL,
++            pvAsyncContext, phAsyncHandle, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ClientImpl_Send(IDirectPlay8Client *iface,
+         const DPN_BUFFER_DESC * const prgBufferDesc, const DWORD cBufferDesc, const DWORD dwTimeOut,
+         void * const pvAsyncContext, DPNHANDLE * const phAsyncHandle, const DWORD dwFlags)
+ {
+-  IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
+-  FIXME("(%p):(%p,%p,%lx): Stub\n", This, pvAsyncContext, phAsyncHandle, dwFlags);
+-  return DPN_OK; 
++    IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
++    return dpn_send(This->dpn, 0, prgBufferDesc, cBufferDesc, dwTimeOut, pvAsyncContext, phAsyncHandle, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ClientImpl_GetSendQueueInfo(IDirectPlay8Client *iface,
+         DWORD * const pdwNumMsgs, DWORD * const pdwNumBytes, const DWORD dwFlags)
+ {
+-  IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
+-  FIXME("(%p):(%lx): Stub\n", This, dwFlags);
+-  return DPN_OK; 
++    IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
++    if (pdwNumMsgs) *pdwNumMsgs = 0;
++    if (pdwNumBytes) *pdwNumBytes = 0;
++    return DPN_OK;
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ClientImpl_GetApplicationDesc(IDirectPlay8Client *iface,
+         DPN_APPLICATION_DESC * const pAppDescBuffer, DWORD * const pcbDataSize, const DWORD dwFlags)
+ {
+-  IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
+-  FIXME("(%p):(%lx): Stub\n", This, dwFlags);
+-  return DPN_OK; 
++    IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
++    return dpn_get_app_desc(This->dpn, pAppDescBuffer, pcbDataSize);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ClientImpl_SetClientInfo(IDirectPlay8Client *iface,
+@@ -207,99 +194,56 @@
+         DPNHANDLE * const phAsyncHandle, const DWORD dwFlags)
+ {
+     IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
+-    FIXME("(%p):(%p,%p,%lx): Semi-stub.\n", This, pvAsyncContext, phAsyncHandle, dwFlags);
+-
+-    if(!pdpnPlayerInfo)
+-       return E_POINTER;
+-
+-    if(phAsyncHandle)
+-        FIXME("Async handle currently not supported.\n");
+-
+-    if (pdpnPlayerInfo->dwInfoFlags & DPNINFO_NAME)
+-    {
+-        free(This->username);
+-        This->username = NULL;
+-
+-        if(pdpnPlayerInfo->pwszName)
+-        {
+-            This->username = wcsdup(pdpnPlayerInfo->pwszName);
+-            if (!This->username)
+-                return E_OUTOFMEMORY;
+-        }
+-    }
+-
+-    if (pdpnPlayerInfo->dwInfoFlags & DPNINFO_DATA)
+-    {
+-        free(This->data);
+-        This->data = NULL;
+-        This->datasize = 0;
+-
+-        if(!pdpnPlayerInfo->pvData && pdpnPlayerInfo->dwDataSize)
+-            return E_POINTER;
+-
+-        if(pdpnPlayerInfo->dwDataSize && pdpnPlayerInfo->pvData)
+-        {
+-            This->data = malloc(pdpnPlayerInfo->dwDataSize);
+-            if (!This->data)
+-                return E_OUTOFMEMORY;
+-
+-            This->datasize = pdpnPlayerInfo->dwDataSize;
+-
+-            memcpy(This->data, pdpnPlayerInfo->pvData, pdpnPlayerInfo->dwDataSize);
+-        }
+-    }
+-
+-    return DPN_OK;
++    return dpn_set_info(This->dpn, pdpnPlayerInfo, pvAsyncContext, phAsyncHandle, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ClientImpl_GetServerInfo(IDirectPlay8Client *iface,
+         DPN_PLAYER_INFO * const pdpnPlayerInfo, DWORD * const pdwSize, const DWORD dwFlags)
+ {
+-  IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
+-  FIXME("(%p):(%lx): Stub\n", This, dwFlags);
+-  return DPN_OK; 
++    IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
++    return dpn_get_server_info(This->dpn, pdpnPlayerInfo, pdwSize, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ClientImpl_GetServerAddress(IDirectPlay8Client *iface,
+         IDirectPlay8Address ** const pAddress, const DWORD dwFlags)
+ {
+-  IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
+-  FIXME("(%p):(%lx): Stub\n", This, dwFlags);
+-  return DPN_OK; 
++    IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
++    DPNID id;
++    HRESULT hr = dpn_get_host_player(This->dpn, &id);
++    if (FAILED(hr)) return hr;
++    return dpn_get_peer_address(This->dpn, id, pAddress);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ClientImpl_Close(IDirectPlay8Client *iface, const DWORD dwFlags)
+ {
+     IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
+-    FIXME("(%p):(%lx): Stub\n", This, dwFlags);
+-
+-    This->msghandler = NULL;
+-
+-    return DPN_OK;
++    return dpn_close(This->dpn, NULL, 0);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ClientImpl_ReturnBuffer(IDirectPlay8Client *iface,
+         const DPNHANDLE hBufferHandle, const DWORD dwFlags)
+ {
+-  IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
+-  FIXME("(%p):(%lx): Stub\n", This, dwFlags);
+-  return DPN_OK; 
++    IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
++    return dpn_return_buffer(This->dpn, hBufferHandle);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ClientImpl_GetCaps(IDirectPlay8Client *iface,
+         DPN_CAPS * const pdpCaps, const DWORD dwFlags)
+ {
+-  IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
+-  FIXME("(%p):(%lx): Stub\n", This, dwFlags);
+-  return DPN_OK; 
++    IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
++    if (!pdpCaps) return E_POINTER;
++    pdpCaps->dwFlags = 0;
++    pdpCaps->dwConnectTimeout = 60000;
++    pdpCaps->dwConnectRetries = 14;
++    pdpCaps->dwTimeoutUntilKeepAlive = 60000;
++    return DPN_OK;
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ClientImpl_SetCaps(IDirectPlay8Client *iface,
+         const DPN_CAPS * const pdpCaps, const DWORD dwFlags)
+ {
+-  IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
+-  FIXME("(%p):(%lx): Stub\n", This, dwFlags);
+-  return DPN_OK; 
++    IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
++    return DPN_OK;
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ClientImpl_SetSPCaps(IDirectPlay8Client *iface,
+@@ -341,9 +285,10 @@
+ static HRESULT WINAPI IDirectPlay8ClientImpl_GetConnectionInfo(IDirectPlay8Client *iface,
+         DPN_CONNECTION_INFO * const pdpConnectionInfo, const DWORD dwFlags)
+ {
+-  IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
+-  FIXME("(%p):(%lx): Stub\n", This, dwFlags);
+-  return DPN_OK; 
++    IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
++    if (!pdpConnectionInfo) return E_POINTER;
++    memset(((BYTE *)pdpConnectionInfo) + sizeof(DWORD), 0, pdpConnectionInfo->dwSize - sizeof(DWORD));
++    return DPN_OK;
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ClientImpl_RegisterLobby(IDirectPlay8Client *iface,
+@@ -396,6 +341,7 @@
+ 
+     client->IDirectPlay8Client_iface.lpVtbl = &DirectPlay8Client_Vtbl;
+     client->ref = 1;
++    client->dpn = dpn_create(DPN_ROLE_CLIENT);
+ 
+     init_dpn_sp_caps(&client->spcaps);
+ 
+diff --git a/dlls/dpnet/server.c b/dlls/dpnet/server.c
+--- a/dlls/dpnet/server.c
++++ b/dlls/dpnet/server.c
+@@ -45,6 +45,8 @@
+     WCHAR *servername;
+     void  *data;
+     DWORD datasize;
++
++    struct dpn *dpn;
+ } IDirectPlay8ServerImpl;
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(dpnet);
+@@ -95,6 +97,7 @@
+ 
+     if (!ref)
+     {
++        dpn_destroy(This->dpn);
+         free(This->servername);
+         free(This->data);
+         free(This);
+@@ -118,7 +121,7 @@
+ 
+     init_winsock();
+ 
+-    return DPN_OK;
++    return dpn_initialize(This->dpn, pvUserContext, pfn, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_EnumServiceProviders(IDirectPlay8Server *iface, const GUID *pguidServiceProvider,
+@@ -144,109 +147,57 @@
+ static HRESULT WINAPI IDirectPlay8ServerImpl_CancelAsyncOperation(IDirectPlay8Server *iface, DPNHANDLE hAsyncHandle, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%ld %ld)\n", This, hAsyncHandle, dwFlags);
+-    return E_NOTIMPL;
++    return dpn_cancel_async(This->dpn, hAsyncHandle, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_GetSendQueueInfo(IDirectPlay8Server *iface, DPNID dpnid, DWORD *pdwNumMsgs,
+                                             DWORD *pdwNumBytes, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%ld %p %p %ld)\n", This, dpnid, pdwNumMsgs, pdwNumBytes, dwFlags);
+-    return E_NOTIMPL;
++    if (pdwNumMsgs) *pdwNumMsgs = 0;
++    if (pdwNumBytes) *pdwNumBytes = 0;
++    return DPN_OK;
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_GetApplicationDesc(IDirectPlay8Server *iface, DPN_APPLICATION_DESC *pAppDescBuffer,
+                                             DWORD *pcbDataSize, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%p %p %ld)\n", This, pAppDescBuffer, pcbDataSize, dwFlags);
+-    return E_NOTIMPL;
++    return dpn_get_app_desc(This->dpn, pAppDescBuffer, pcbDataSize);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_SetServerInfo(IDirectPlay8Server *iface, const DPN_PLAYER_INFO *pdpnPlayerInfo,
+                                             PVOID pvAsyncContext, DPNHANDLE *phAsyncHandle, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-
+-    FIXME("(%p)->(%p %p %p %lx)  Semi-stub\n", This, pdpnPlayerInfo, pvAsyncContext, phAsyncHandle, dwFlags);
+-
+-    if(!pdpnPlayerInfo)
+-       return E_POINTER;
+-
+-    if(!This->msghandler)
+-       return DPNERR_UNINITIALIZED;
+-
+-    if(phAsyncHandle)
+-        FIXME("Async handle currently not supported.\n");
+-
+-    if (pdpnPlayerInfo->dwInfoFlags & DPNINFO_NAME)
+-    {
+-        free(This->servername);
+-        This->servername = NULL;
+-
+-        if(pdpnPlayerInfo->pwszName)
+-        {
+-            This->servername = wcsdup(pdpnPlayerInfo->pwszName);
+-            if (!This->servername)
+-                return E_OUTOFMEMORY;
+-        }
+-    }
+-
+-    if (pdpnPlayerInfo->dwInfoFlags & DPNINFO_DATA)
+-    {
+-        free(This->data);
+-        This->data = NULL;
+-        This->datasize = 0;
+-
+-        if(!pdpnPlayerInfo->pvData && pdpnPlayerInfo->dwDataSize)
+-            return E_POINTER;
+-
+-        if(pdpnPlayerInfo->dwDataSize && pdpnPlayerInfo->pvData)
+-        {
+-            This->data = malloc(pdpnPlayerInfo->dwDataSize);
+-            if (!This->data)
+-                return E_OUTOFMEMORY;
+-
+-            This->datasize = pdpnPlayerInfo->dwDataSize;
+-
+-            memcpy(This->data, pdpnPlayerInfo->pvData, pdpnPlayerInfo->dwDataSize);
+-        }
+-    }
+-
+-    /* TODO: Send DPN_MSGID_SERVER_INFO message to all players. */
+-    return S_OK;
++    return dpn_set_info(This->dpn, pdpnPlayerInfo, pvAsyncContext, phAsyncHandle, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_GetClientInfo(IDirectPlay8Server *iface, DPNID dpnid, DPN_PLAYER_INFO *pdpnPlayerInfo,
+                                             DWORD *pdwSize, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%ld %p %p %ld)\n", This, dpnid, pdpnPlayerInfo, pdwSize, dwFlags);
+-    return E_NOTIMPL;
++    return dpn_get_info(This->dpn, dpnid, pdpnPlayerInfo, pdwSize, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_GetClientAddress(IDirectPlay8Server *iface, DPNID dpnid, IDirectPlay8Address **pAddress,
+                                             DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%ld %p %ld)\n", This, dpnid, pAddress, dwFlags);
+-    return E_NOTIMPL;
++    return dpn_get_peer_address(This->dpn, dpnid, pAddress);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_GetLocalHostAddresses(IDirectPlay8Server *iface, IDirectPlay8Address **prgpAddress,
+                                             DWORD *pcAddress, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%p %p %ld)\n", This, prgpAddress, pcAddress, dwFlags);
+-    return E_NOTIMPL;
++    return dpn_get_local_addresses(This->dpn, prgpAddress, pcAddress);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_SetApplicationDesc(IDirectPlay8Server *iface, const DPN_APPLICATION_DESC *pad, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%p %ld)\n", This, pad, dwFlags);
+-    return E_NOTIMPL;
++    return dpn_set_app_desc(This->dpn, pad);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_Host(IDirectPlay8Server *iface, const DPN_APPLICATION_DESC *pdnAppDesc,
+@@ -254,130 +205,116 @@
+                                             const DPN_SECURITY_CREDENTIALS *pdnCredentials, void *pvPlayerContext, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%p %p %ld %p %p %p %ld)\n", This, pdnAppDesc, prgpDeviceInfo, cDeviceInfo, pdnSecurity, pdnCredentials,
+-                    pvPlayerContext, dwFlags);
+-    return E_NOTIMPL;
++    return dpn_host(This->dpn, pdnAppDesc, prgpDeviceInfo, cDeviceInfo, pvPlayerContext, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_SendTo(IDirectPlay8Server *iface, DPNID dpnid, const DPN_BUFFER_DESC *prgBufferDesc,
+                                              DWORD cBufferDesc, DWORD dwTimeOut, void *pvAsyncContext, DPNHANDLE *phAsyncHandle, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%ld %p %ld %ld %p %p %ld)\n", This, dpnid, prgBufferDesc, cBufferDesc, dwTimeOut, pvAsyncContext, phAsyncHandle,
+-                    dwFlags);
+-    return E_NOTIMPL;
++    return dpn_send(This->dpn, dpnid, prgBufferDesc, cBufferDesc, dwTimeOut, pvAsyncContext, phAsyncHandle, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_CreateGroup(IDirectPlay8Server *iface, const DPN_GROUP_INFO *pdpnGroupInfo,
+                                              void *pvGroupContext, void *pvAsyncContext, DPNHANDLE *phAsyncHandle, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%p %p %p %p %ld)\n", This, pdpnGroupInfo, pvGroupContext, pvAsyncContext, phAsyncHandle, dwFlags);
+-    return E_NOTIMPL;
++    return dpn_create_group(This->dpn, pdpnGroupInfo, pvGroupContext, pvAsyncContext, phAsyncHandle, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_DestroyGroup(IDirectPlay8Server *iface, DPNID idGroup, PVOID pvAsyncContext,
+                                             DPNHANDLE *phAsyncHandle, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%ld %p %p %ld)\n", This, idGroup, pvAsyncContext, phAsyncHandle, dwFlags);
+-    return E_NOTIMPL;
++    return dpn_destroy_group(This->dpn, idGroup, phAsyncHandle, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_AddPlayerToGroup(IDirectPlay8Server *iface, DPNID idGroup, DPNID idClient,
+                                             PVOID pvAsyncContext, DPNHANDLE *phAsyncHandle, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%ld %ld %p %p %ld)\n", This, idGroup, idClient, pvAsyncContext, phAsyncHandle, dwFlags);
+-    return E_NOTIMPL;
++    return dpn_group_add(This->dpn, idGroup, idClient, phAsyncHandle, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_RemovePlayerFromGroup(IDirectPlay8Server *iface, DPNID idGroup, DPNID idClient,
+                                             PVOID pvAsyncContext, DPNHANDLE *phAsyncHandle, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%ld %ld %p %p %ld)\n", This, idGroup, idClient, pvAsyncContext, phAsyncHandle, dwFlags);
+-    return E_NOTIMPL;
++    return dpn_group_remove(This->dpn, idGroup, idClient, phAsyncHandle, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_SetGroupInfo(IDirectPlay8Server *iface, DPNID dpnid, DPN_GROUP_INFO *pdpnGroupInfo,
+                                             PVOID pvAsyncContext, DPNHANDLE *phAsyncHandle, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%ld %p %p %p %ld)\n", This, dpnid, pdpnGroupInfo, pvAsyncContext, phAsyncHandle, dwFlags);
+-    return E_NOTIMPL;
++    return DPN_OK;
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_GetGroupInfo(IDirectPlay8Server *iface, DPNID dpnid, DPN_GROUP_INFO *pdpnGroupInfo,
+                                             DWORD *pdwSize, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%ld %p %p %ld)\n", This, dpnid, pdpnGroupInfo, pdwSize, dwFlags);
+-    return E_NOTIMPL;
++    return dpn_get_group_info(This->dpn, dpnid, pdpnGroupInfo, pdwSize);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_EnumPlayersAndGroups(IDirectPlay8Server *iface, DPNID *prgdpnid, DWORD *pcdpnid, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%p %p %ld)\n", This, prgdpnid, pcdpnid, dwFlags);
+-    return E_NOTIMPL;
++    return dpn_enum_players_and_groups(This->dpn, prgdpnid, pcdpnid, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_EnumGroupMembers(IDirectPlay8Server *iface, DPNID dpnid, DPNID *prgdpnid, DWORD *pcdpnid, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%ld %p %p %ld)\n", This, dpnid, prgdpnid, pcdpnid, dwFlags);
+-    return E_NOTIMPL;
++    return dpn_enum_group_members(This->dpn, dpnid, prgdpnid, pcdpnid);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_Close(IDirectPlay8Server *iface, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%ld)\n", This, dwFlags);
+-    return E_NOTIMPL;
++    return dpn_close(This->dpn, NULL, 0);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_DestroyClient(IDirectPlay8Server *iface, DPNID dpnidClient, const void *pvDestroyData,
+                                                     DWORD dwDestroyDataSize, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%ld %p %ld %ld)\n", This, dpnidClient, pvDestroyData, dwDestroyDataSize, dwFlags);
+-    return E_NOTIMPL;
++    return dpn_destroy_player(This->dpn, dpnidClient);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_ReturnBuffer(IDirectPlay8Server *iface, DPNHANDLE hBufferHandle, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%ld %ld)\n", This, hBufferHandle, dwFlags);
+-    return E_NOTIMPL;
++    return dpn_return_buffer(This->dpn, hBufferHandle);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_GetPlayerContext(IDirectPlay8Server *iface, DPNID dpnid, PVOID *ppvPlayerContext, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%ld %p %ld)\n", This, dpnid, ppvPlayerContext, dwFlags);
+-    return E_NOTIMPL;
++    return dpn_get_player_context(This->dpn, dpnid, ppvPlayerContext);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_GetGroupContext(IDirectPlay8Server *iface, DPNID dpnid, PVOID *ppvGroupContext, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%ld %p %ld)\n", This, dpnid, ppvGroupContext, dwFlags);
+-    return E_NOTIMPL;
++    return dpn_get_group_context(This->dpn, dpnid, ppvGroupContext);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_GetCaps(IDirectPlay8Server *iface, DPN_CAPS *pdpCaps, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%p %ld)\n", This, pdpCaps, dwFlags);
+-    return E_NOTIMPL;
++    if (!pdpCaps) return E_POINTER;
++    pdpCaps->dwFlags = 0;
++    pdpCaps->dwConnectTimeout = 60000;
++    pdpCaps->dwConnectRetries = 14;
++    pdpCaps->dwTimeoutUntilKeepAlive = 60000;
++    return DPN_OK;
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_SetCaps(IDirectPlay8Server *iface, const DPN_CAPS *pdpCaps, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%p %ld)\n", This, pdpCaps, dwFlags);
+-    return E_NOTIMPL;
++    return DPN_OK;
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_SetSPCaps(IDirectPlay8Server *iface, const GUID *pguidSP, const DPN_SP_CAPS *pdpspCaps, DWORD dwFlags )
+@@ -398,8 +335,9 @@
+                                             DPN_CONNECTION_INFO *pdpConnectionInfo, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%ld %p %ld)\n", This, dpnid, pdpConnectionInfo, dwFlags);
+-    return E_NOTIMPL;
++    if (!pdpConnectionInfo) return E_POINTER;
++    memset(((BYTE *)pdpConnectionInfo) + sizeof(DWORD), 0, pdpConnectionInfo->dwSize - sizeof(DWORD));
++    return DPN_OK;
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_RegisterLobby(IDirectPlay8Server *iface, DPNHANDLE dpnHandle,
+@@ -466,6 +404,7 @@
+     server->usercontext = NULL;
+     server->msghandler = NULL;
+     server->flags = 0;
++    server->dpn = dpn_create(DPN_ROLE_SERVER);
+ 
+     hr = IDirectPlay8Server_QueryInterface(&server->IDirectPlay8Server_iface, riid, ppv);
+     IDirectPlay8Server_Release(&server->IDirectPlay8Server_iface);
+diff --git a/dlls/dpnet/session.c b/dlls/dpnet/session.c
+--- a/dlls/dpnet/session.c
++++ b/dlls/dpnet/session.c
+@@ -631,7 +631,7 @@
+     w_dw( &w, p->id );
+     w_dw( &w, reason );
+     w_dw( &w, s->desc.dwCurrentPlayers );
+-    host_broadcast( s, M_PLAYER_DEL, &w, p->conn );
++    if (s->role == DPN_ROLE_PEER) host_broadcast( s, M_PLAYER_DEL, &w, p->conn );
+     free( w.p );
+     if (s->role != DPN_ROLE_CLIENT) notify_destroy_player( s, p, reason );
+     free_player( p );
+@@ -896,9 +896,10 @@
+         DWORD n = 0;
+         struct dpn_player *q;
+         struct dpn_group *g;
+-        LIST_FOR_EACH_ENTRY( q, &s->players, struct dpn_player, entry ) if (q != p) n++;
++        BOOL share = s->role == DPN_ROLE_PEER;   /* clients of a server do not know each other */
++        LIST_FOR_EACH_ENTRY( q, &s->players, struct dpn_player, entry ) if (q != p && share) n++;
+         w_dw( &w, n );
+-        LIST_FOR_EACH_ENTRY( q, &s->players, struct dpn_player, entry ) if (q != p) write_player( &w, q );
++        LIST_FOR_EACH_ENTRY( q, &s->players, struct dpn_player, entry ) if (q != p && share) write_player( &w, q );
+         n = 0;
+         LIST_FOR_EACH_ENTRY( g, &s->groups, struct dpn_group, entry ) n++;
+         w_dw( &w, n );
+@@ -910,7 +911,7 @@
+     w.p = NULL; w.len = w.cap = 0;
+     write_player( &w, p );
+     w_dw( &w, s->desc.dwCurrentPlayers );
+-    host_broadcast( s, M_PLAYER_ADD, &w, c );
++    if (s->role == DPN_ROLE_PEER) host_broadcast( s, M_PLAYER_ADD, &w, c );
+     free( w.p );
+ 
+     if (s->role != DPN_ROLE_CLIENT) notify_create_player( s, p );
+@@ -943,7 +944,13 @@
+         DPNID from = r_dw( r ), to = r_dw( r );
+         DWORD flags = r_dw( r ), len;
+         const BYTE *data = r_blob( r, &len );
+-        if (!r->err) host_route( s, c->player, to, flags, data, len, c );
++        if (r->err) break;
++        if (s->role == DPN_ROLE_SERVER)
++        {
++            /* a client talks to the server only */
++            if (!to || to == s->host_id) deliver_local( s, c->player, data, len );
++        }
++        else host_route( s, c->player, to, flags, data, len, c );
+         (void)from;
+         break;
+     }
+@@ -1491,11 +1498,7 @@
+ 
+     if (!s->handler) return DPNERR_UNINITIALIZED;
+     if (!desc || desc->dwSize != sizeof(*desc)) return DPNERR_INVALIDPARAM;
+-    if (!( desc->dwFlags & DPNSESSION_CLIENT_SERVER ) != ( s->role == DPN_ROLE_PEER ))
+-    {
+-        if (s->role == DPN_ROLE_SERVER && !( desc->dwFlags & DPNSESSION_CLIENT_SERVER )) return DPNERR_INVALIDFLAGS;
+-        if (s->role == DPN_ROLE_PEER && ( desc->dwFlags & DPNSESSION_CLIENT_SERVER )) return DPNERR_INVALIDFLAGS;
+-    }
++    if (s->role == DPN_ROLE_PEER && ( desc->dwFlags & DPNSESSION_CLIENT_SERVER )) return DPNERR_INVALIDFLAGS;
+     if (( desc->dwFlags & DPNSESSION_REQUIREPASSWORD ) && !desc->pwszPassword) return DPNERR_INVALIDPARAM;
+ 
+     EnterCriticalSection( &s->cs );
+@@ -1518,6 +1521,7 @@
+ 
+     free_desc( &s->desc );
+     copy_desc( &s->desc, desc );
++    if (s->role == DPN_ROLE_SERVER) s->desc.dwFlags |= DPNSESSION_CLIENT_SERVER;
+     if (IsEqualGUID( &s->desc.guidInstance, &GUID_NULL )) CoCreateGuid( &s->desc.guidInstance );
+     s->desc.dwCurrentPlayers = 0;
+     s->hosting = TRUE;
+@@ -2510,3 +2514,16 @@
+ 
+ BOOL dpn_is_active( struct dpn *s ) { return s->hosting || s->connected; }
+ BOOL dpn_is_initialized( struct dpn *s ) { return s->handler != NULL; }
++
++/* what a client knows of its server: the server is no player of its own */
++HRESULT dpn_get_server_info( struct dpn *s, DPN_PLAYER_INFO *info, DWORD *size, DWORD flags )
++{
++    DPNID id;
++    if (!size) return E_POINTER;
++    if (SUCCEEDED( dpn_get_host_player( s, &id ) ) && SUCCEEDED( dpn_get_info( s, id, info, size, flags ) )) return DPN_OK;
++    if (!info || *size < sizeof(*info)) { *size = sizeof(*info); return DPNERR_BUFFERTOOSMALL; }
++    memset( info, 0, sizeof(*info) );
++    info->dwSize = sizeof(*info);
++    *size = sizeof(*info);
++    return DPN_OK;
++}
