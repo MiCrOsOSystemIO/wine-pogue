@@ -6,8 +6,10 @@ server is ever contacted): the user is signed in and online under the offline Xb
 owns the game and all its DLC, ISteamRemoteStorage keeps "cloud" files on this computer
 (~/.local/share/wine-pogue/steam/<appid>/cloud), and the API calls that wait for an answer get one through SteamAPI_RunCallbacks and the manual
 dispatch API. Interface layouts follow Valve's public SDK headers (ifaces.h, made by scripts/gen-steam-ifaces.py lists every
-version's methods in vtable order); methods nothing answers are logged (+steam) and return 0. 32-bit games work too (thiscall thunks
-made at run time). No achievements, stats, friends or multiplayer yet. services.exe fills in
+version's methods in vtable order, overloads in the order Visual C++ lays them out); methods nothing answers are logged (+steam) and return 0. 32-bit games work too (thiscall thunks
+made at run time). Other wine-pogue players on the local network are friends, with lobbies, invitations, P2P packets,
+messages and sockets between them (lan.c, lobby.c, p2p.c, sockets.c, also the old ISteamNetworking sockets); stats,
+achievements and leaderboards are kept on this computer (stats.c). services.exe fills in
 HKCU\Software\Valve\Steam\ActiveProcess (volatile, its own pid, the DLL's path) so steam_api finds it; WINE_UWP_STEAM_FAKE=0
 leaves it out and the games find no Steam, as before.
 diff --git a/configure b/configure
@@ -21,7 +23,15 @@ diff --git a/configure b/configure
  enable_uwpads
  enable_uwpweb
  enable_uwpwebview2
-@@ -22914,6 +22915,7 @@
+@@ -1751,6 +1752,7 @@
+ enable_xaudio2_8
+ enable_xaudio2_9
+ enable_xgameruntime
++enable_xlive
+ enable_xinput1_1
+ enable_xinput1_2
+ enable_xinput1_3
+@@ -22914,6 +22916,7 @@
  wine_fn_config_makefile dlls/usp10 enable_usp10
  wine_fn_config_makefile dlls/usp10/tests enable_tests
  wine_fn_config_makefile dlls/utildll enable_utildll
@@ -29,6 +39,14 @@ diff --git a/configure b/configure
  wine_fn_config_makefile dlls/uwpads enable_uwpads
  wine_fn_config_makefile dlls/uwpweb enable_uwpweb
  wine_fn_config_makefile dlls/uwpwebview2 enable_uwpwebview2
+@@ -23179,6 +23182,7 @@
+ wine_fn_config_makefile dlls/xaudio2_8/tests enable_tests
+ wine_fn_config_makefile dlls/xaudio2_9 enable_xaudio2_9
+ wine_fn_config_makefile dlls/xgameruntime enable_xgameruntime
++wine_fn_config_makefile dlls/xlive enable_xlive
+ wine_fn_config_makefile dlls/xinput1_1 enable_xinput1_1
+ wine_fn_config_makefile dlls/xinput1_2 enable_xinput1_2
+ wine_fn_config_makefile dlls/xinput1_3 enable_xinput1_3
 diff --git a/configure.ac b/configure.ac
 --- a/configure.ac
 +++ b/configure.ac
@@ -40,6 +58,14 @@ diff --git a/configure.ac b/configure.ac
  WINE_CONFIG_MAKEFILE(dlls/uwpads)
  WINE_CONFIG_MAKEFILE(dlls/uwpweb)
  WINE_CONFIG_MAKEFILE(dlls/uwpwebview2)
+@@ -3479,6 +3480,7 @@
+ WINE_CONFIG_MAKEFILE(dlls/xaudio2_8/tests)
+ WINE_CONFIG_MAKEFILE(dlls/xaudio2_9)
+ WINE_CONFIG_MAKEFILE(dlls/xgameruntime)
++WINE_CONFIG_MAKEFILE(dlls/xlive)
+ WINE_CONFIG_MAKEFILE(dlls/xinput1_1)
+ WINE_CONFIG_MAKEFILE(dlls/xinput1_2)
+ WINE_CONFIG_MAKEFILE(dlls/xinput1_3)
 diff --git a/dlls/steamclient/ifaces.h b/dlls/steamclient/ifaces.h
 new file mode 100644
 --- /dev/null
@@ -118,8 +144,8 @@ new file mode 100644
 +static const unsigned char a34[] = { 0, 0, 0, 4, 4, 16, 8, 16, 16, 8, 12, 4, 16, 28, 4, 16, 28, 4, 4, 16, 8, 16, 28, 16, 24, 8, 8, 4, 8, 4, 4, 12, 8 };
 +static const char *const m35[] = { "Init", "Shutdown", "RunFrame", "GetConnectedControllers", "GetActionSetHandle", "ActivateActionSet", "GetCurrentActionSet", "ActivateActionSetLayer", "DeactivateActionSetLayer", "DeactivateAllActionSetLayers", "GetActiveActionSetLayers", "GetDigitalActionHandle", "GetDigitalActionData", "GetDigitalActionOrigins", "GetAnalogActionHandle", "GetAnalogActionData", "GetAnalogActionOrigins", "GetGlyphForActionOrigin", "GetStringForActionOrigin", "StopAnalogActionMomentum", "GetMotionData", "TriggerHapticPulse", "TriggerRepeatedHapticPulse", "TriggerVibration", "SetLEDColor", "ShowBindingPanel", "GetInputTypeForHandle", "GetControllerForGamepadIndex", "GetGamepadIndexForController", "GetStringForXboxOrigin", "GetGlyphForXboxOrigin", "GetActionOriginFromXboxOrigin", "TranslateActionOrigin", "GetControllerBindingRevision" };
 +static const unsigned char a35[] = { 0, 0, 0, 4, 4, 16, 8, 16, 16, 8, 12, 4, 16, 28, 4, 16, 28, 4, 4, 16, 8, 16, 28, 16, 24, 8, 8, 4, 8, 4, 4, 12, 8, 16 };
-+static const char *const m36[] = { "GetPersonaName", "SetPersonaName", "GetPersonaState", "SetPersonaState", "AddFriend", "RemoveFriend", "HasFriend", "GetFriendRelationship", "GetFriendPersonaState", "Deprecated_GetFriendGamePlayed", "GetFriendPersonaName", "AddFriendByName", "GetFriendCount", "GetFriendByIndex", "SendMsgToFriend", "SetFriendRegValue", "GetFriendRegValue", "GetFriendPersonaNameHistory", "GetChatMessage", "SendMsgToFriend_2", "GetChatIDOfChatHistoryStart", "SetChatHistoryStart", "ClearChatHistory", "InviteFriendByEmail", "GetBlockedFriendCount", "GetFriendGamePlayed", "GetFriendGamePlayed2" };
-+static const unsigned char a36[] = { 0, 4, 0, 4, 8, 8, 8, 8, 8, 20, 8, 4, 0, 8, 16, 16, 12, 12, 24, 20, 8, 12, 8, 4, 0, 20, 24 };
++static const char *const m36[] = { "GetPersonaName", "SetPersonaName", "GetPersonaState", "SetPersonaState", "AddFriend", "RemoveFriend", "HasFriend", "GetFriendRelationship", "GetFriendPersonaState", "Deprecated_GetFriendGamePlayed", "GetFriendPersonaName", "AddFriendByName", "GetFriendCount", "GetFriendByIndex", "SendMsgToFriend_2", "SendMsgToFriend", "SetFriendRegValue", "GetFriendRegValue", "GetFriendPersonaNameHistory", "GetChatMessage", "GetChatIDOfChatHistoryStart", "SetChatHistoryStart", "ClearChatHistory", "InviteFriendByEmail", "GetBlockedFriendCount", "GetFriendGamePlayed", "GetFriendGamePlayed2" };
++static const unsigned char a36[] = { 0, 4, 0, 4, 8, 8, 8, 8, 8, 20, 8, 4, 0, 8, 20, 16, 16, 12, 12, 24, 8, 12, 8, 4, 0, 20, 24 };
 +static const char *const m37[] = { "GetPersonaName", "SetPersonaName", "GetPersonaState", "SetPersonaState", "GetFriendCount", "GetFriendByIndex", "GetFriendRelationship", "GetFriendPersonaState", "GetFriendPersonaName", "SetFriendRegValue", "GetFriendRegValue", "GetFriendGamePlayed", "GetFriendPersonaNameHistory", "AddFriend", "RemoveFriend", "HasFriend", "AddFriendByName", "InviteFriendByEmail", "GetChatMessage", "SendMsgToFriend", "GetChatIDOfChatHistoryStart", "SetChatHistoryStart", "ClearChatHistory", "GetClanCount", "GetClanByIndex", "GetClanName", "InviteFriendToClan", "AcknowledgeInviteToClan", "GetFriendCountFromSource", "GetFriendFromSourceByIndex" };
 +static const unsigned char a37[] = { 0, 4, 0, 4, 4, 12, 8, 8, 8, 16, 12, 24, 12, 8, 8, 12, 4, 4, 24, 20, 8, 12, 8, 0, 8, 8, 16, 12, 8, 16 };
 +static const char *const m38[] = { "GetPersonaName", "SetPersonaName", "GetPersonaState", "GetFriendCount", "GetFriendByIndex", "GetFriendRelationship", "GetFriendPersonaState", "GetFriendPersonaName", "GetFriendAvatar", "GetFriendGamePlayed", "GetFriendPersonaNameHistory", "HasFriend", "GetClanCount", "GetClanByIndex", "GetClanName", "GetFriendCountFromSource", "GetFriendFromSourceByIndex", "IsUserInSource", "SetInGameVoiceSpeaking", "ActivateGameOverlay" };
@@ -180,7 +206,7 @@ new file mode 100644
 +static const unsigned char a65[] = { 24, 4, 4, 4, 4, 4, 0, 0, 0, 0, 4, 0, 4, 4, 4, 4, 4, 4, 4, 0, 8, 4, 4, 4, 4, 12, 16, 8, 4, 12, 16, 0, 0, 4, 16, 16, 8, 8, 16, 4, 8, 16, 4, 0 };
 +static const char *const m66[] = { "InitGameServer", "SetProduct", "SetGameDescription", "SetModDir", "SetDedicatedServer", "LogOn", "LogOnAnonymous", "LogOff", "BLoggedOn", "BSecure", "GetSteamID", "WasRestartRequested", "SetMaxPlayerCount", "SetBotPlayerCount", "SetServerName", "SetMapName", "SetPasswordProtected", "SetSpectatorPort", "SetSpectatorServerName", "ClearAllKeyValues", "SetKeyValue", "SetGameTags", "SetGameData", "SetRegion", "SetAdvertiseServerActive", "GetAuthSessionTicket", "BeginAuthSession", "EndAuthSession", "CancelAuthTicket", "UserHasLicenseForApp", "RequestUserGroupStatus", "GetGameplayStats", "GetServerReputation", "GetPublicIP", "HandleIncomingPacket", "GetNextOutgoingPacket", "AssociateWithClan", "ComputeNewPlayerCompatibility", "SendUserConnectAndAuthenticate_DEPRECATED", "CreateUnauthenticatedUserConnection", "SendUserDisconnect_DEPRECATED", "BUpdateUserData", "SetMasterServerHeartbeatInterval_DEPRECATED", "ForceMasterServerHeartbeat_DEPRECATED" };
 +static const unsigned char a66[] = { 24, 4, 4, 4, 4, 4, 0, 0, 0, 0, 4, 0, 4, 4, 4, 4, 4, 4, 4, 0, 8, 4, 4, 4, 4, 16, 16, 8, 4, 12, 16, 0, 0, 4, 16, 16, 8, 8, 16, 4, 8, 16, 4, 0 };
-+static const char *const m67[] = { "RequestUserStats", "GetUserStat", "GetUserStat_2", "GetUserAchievement", "SetUserStat", "SetUserStat_2", "UpdateUserAvgRateStat", "SetUserAchievement", "ClearUserAchievement", "StoreUserStats" };
++static const char *const m67[] = { "RequestUserStats", "GetUserStat_2", "GetUserStat", "GetUserAchievement", "SetUserStat_2", "SetUserStat", "UpdateUserAvgRateStat", "SetUserAchievement", "ClearUserAchievement", "StoreUserStats" };
 +static const unsigned char a67[] = { 8, 16, 16, 16, 16, 16, 24, 12, 12, 8 };
 +static const char *const m68[] = { "GetNewSession", "EndSession", "AddSessionAttributeInt", "AddSessionAttributeString", "AddSessionAttributeFloat", "AddNewRow", "CommitRow", "CommitOutstandingRows", "AddRowAttributeInt", "AddRowAtributeString", "AddRowAttributeFloat", "AddSessionAttributeInt64", "AddRowAttributeInt64" };
 +static const unsigned char a68[] = { 20, 16, 16, 16, 16, 16, 8, 8, 16, 16, 16, 20, 20 };
@@ -214,8 +240,8 @@ new file mode 100644
 +static const unsigned char a82[] = { 4, 12, 4, 12, 4, 4, 12, 12, 16, 16, 4, 8, 12, 16, 28, 24, 0, 8, 36, 0, 8, 16 };
 +static const char *const m83[] = { "GetResultStatus", "GetResultItems", "GetResultItemProperty", "GetResultTimestamp", "CheckResultSteamID", "DestroyResult", "GetAllItems", "GetItemsByID", "SerializeResult", "DeserializeResult", "GenerateItems", "GrantPromoItems", "AddPromoItem", "AddPromoItems", "ConsumeItem", "ExchangeItems", "TransferItemQuantity", "SendItemDropHeartbeat", "TriggerItemDrop", "TradeItems", "LoadItemDefinitions", "GetItemDefinitionIDs", "GetItemDefinitionProperty", "RequestEligiblePromoItemDefinitionsIDs", "GetEligiblePromoItemDefinitionIDs" };
 +static const unsigned char a83[] = { 4, 12, 20, 4, 12, 4, 4, 12, 12, 16, 16, 4, 8, 12, 16, 28, 24, 0, 8, 36, 0, 8, 16, 8, 16 };
-+static const char *const m84[] = { "GetResultStatus", "GetResultItems", "GetResultItemProperty", "GetResultTimestamp", "CheckResultSteamID", "DestroyResult", "GetAllItems", "GetItemsByID", "SerializeResult", "DeserializeResult", "GenerateItems", "GrantPromoItems", "AddPromoItem", "AddPromoItems", "ConsumeItem", "ExchangeItems", "TransferItemQuantity", "SendItemDropHeartbeat", "TriggerItemDrop", "TradeItems", "LoadItemDefinitions", "GetItemDefinitionIDs", "GetItemDefinitionProperty", "RequestEligiblePromoItemDefinitionsIDs", "GetEligiblePromoItemDefinitionIDs", "StartPurchase", "RequestPrices", "GetNumItemsWithPrices", "GetItemsWithPrices", "GetItemPrice", "StartUpdateProperties", "RemoveProperty", "SetProperty", "SetProperty_2", "SetProperty_3", "SetProperty_4", "SubmitUpdateProperties" };
-+static const unsigned char a84[] = { 4, 12, 20, 4, 12, 4, 4, 12, 12, 16, 16, 4, 8, 12, 16, 28, 24, 0, 8, 36, 0, 8, 16, 8, 16, 12, 0, 0, 16, 12, 0, 20, 24, 24, 28, 24, 12 };
++static const char *const m84[] = { "GetResultStatus", "GetResultItems", "GetResultItemProperty", "GetResultTimestamp", "CheckResultSteamID", "DestroyResult", "GetAllItems", "GetItemsByID", "SerializeResult", "DeserializeResult", "GenerateItems", "GrantPromoItems", "AddPromoItem", "AddPromoItems", "ConsumeItem", "ExchangeItems", "TransferItemQuantity", "SendItemDropHeartbeat", "TriggerItemDrop", "TradeItems", "LoadItemDefinitions", "GetItemDefinitionIDs", "GetItemDefinitionProperty", "RequestEligiblePromoItemDefinitionsIDs", "GetEligiblePromoItemDefinitionIDs", "StartPurchase", "RequestPrices", "GetNumItemsWithPrices", "GetItemsWithPrices", "GetItemPrice", "StartUpdateProperties", "RemoveProperty", "SetProperty_4", "SetProperty_3", "SetProperty_2", "SetProperty", "SubmitUpdateProperties" };
++static const unsigned char a84[] = { 4, 12, 20, 4, 12, 4, 4, 12, 12, 16, 16, 4, 8, 12, 16, 28, 24, 0, 8, 36, 0, 8, 16, 8, 16, 12, 0, 0, 16, 12, 0, 20, 24, 28, 24, 24, 12 };
 +static const char *const m85[] = { "SetActive", "SetHeartbeatInterval", "HandleIncomingPacket", "GetNextOutgoingPacket", "SetBasicServerData", "ClearAllKeyValues", "SetKeyValue", "NotifyShutdown", "WasRestartRequested", "ForceHeartbeat", "AddMasterServer", "RemoveMasterServer", "GetNumMasterServers", "GetMasterServerAddress" };
 +static const unsigned char a85[] = { 4, 4, 16, 16, 28, 0, 8, 0, 0, 0, 4, 4, 0, 12 };
 +static const char *const m86[] = { "GetFavoriteGameCount", "GetFavoriteGame", "AddFavoriteGame", "RemoveFavoriteGame", "GetFavoriteGame2", "AddFavoriteGame2", "RemoveFavoriteGame2", "RequestLobbyList", "GetLobbyByIndex", "CreateLobby", "JoinLobby", "LeaveLobby", "InviteUserToLobby", "GetNumLobbyMembers", "GetLobbyMemberByIndex", "GetLobbyData", "SetLobbyData", "GetLobbyMemberData", "SetLobbyMemberData", "SendLobbyChatMsg", "GetLobbyChatEntry", "RequestLobbyData" };
@@ -257,7 +283,7 @@ new file mode 100644
 +static const char *const m104[] = { "SendP2PPacket", "IsP2PPacketAvailable", "ReadP2PPacket", "AcceptP2PSessionWithUser", "CloseP2PSessionWithUser", "CloseP2PChannelWithUser", "GetP2PSessionState", "AllowP2PPacketRelay", "CreateListenSocket", "CreateP2PConnectionSocket", "CreateConnectionSocket", "DestroySocket", "DestroyListenSocket", "SendDataOnSocket", "IsDataAvailableOnSocket", "RetrieveDataFromSocket", "IsDataAvailable", "RetrieveData", "GetSocketInfo", "GetListenSocketInfo", "GetSocketConnectionType", "GetMaxPacketSize" };
 +static const unsigned char a104[] = { 24, 8, 20, 8, 8, 12, 12, 4, 16, 20, 12, 8, 8, 16, 8, 16, 12, 20, 20, 12, 4, 4 };
 +static const char *const m105[] = { "SendP2PPacket", "IsP2PPacketAvailable", "ReadP2PPacket", "AcceptP2PSessionWithUser", "CloseP2PSessionWithUser", "CloseP2PChannelWithUser", "GetP2PSessionState", "AllowP2PPacketRelay", "CreateListenSocket", "CreateP2PConnectionSocket", "CreateConnectionSocket", "DestroySocket", "DestroyListenSocket", "SendDataOnSocket", "IsDataAvailableOnSocket", "RetrieveDataFromSocket", "IsDataAvailable", "RetrieveData", "GetSocketInfo", "GetListenSocketInfo", "GetSocketConnectionType", "GetMaxPacketSize" };
-+static const unsigned char a105[] = { 24, 8, 20, 8, 8, 12, 12, 4, 16, 20, 12, 8, 8, 16, 8, 16, 12, 20, 20, 12, 4, 4 };
++static const unsigned char a105[] = { 24, 8, 20, 8, 8, 12, 12, 4, 36, 20, 32, 8, 8, 16, 8, 16, 12, 20, 20, 12, 4, 4 };
 +static const char *const m106[] = { "DestroyFakeUDPPort", "SendMessageToFakeIP", "ReceiveMessages", "ScheduleCleanup" };
 +static const unsigned char a106[] = { 0, 16, 8, 4 };
 +static const char *const m107[] = { "SendMessageToUser", "ReceiveMessagesOnChannel", "AcceptSessionWithUser", "CloseSessionWithUser", "CloseChannelWithUser", "GetSessionConnectionInfo" };
@@ -360,24 +386,24 @@ new file mode 100644
 +static const unsigned char a155[] = { 28, 20, 8, 8, 16, 20, 20, 20, 20, 12, 36, 12, 32, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 12, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 16, 12, 16, 16, 12, 12, 16, 12, 8, 12, 12, 8, 8, 0, 8, 8, 24, 16, 12, 8, 4, 8, 8, 0 };
 +static const char *const m156[] = { "CreateQueryUserUGCRequest", "CreateQueryAllUGCRequest", "CreateQueryUGCDetailsRequest", "SendQueryUGCRequest", "GetQueryUGCResult", "GetQueryUGCPreviewURL", "GetQueryUGCMetadata", "GetQueryUGCChildren", "GetQueryUGCStatistic", "GetQueryUGCNumAdditionalPreviews", "GetQueryUGCAdditionalPreview", "GetQueryUGCNumKeyValueTags", "GetQueryUGCKeyValueTag", "ReleaseQueryUGCRequest", "AddRequiredTag", "AddExcludedTag", "SetReturnOnlyIDs", "SetReturnKeyValueTags", "SetReturnLongDescription", "SetReturnMetadata", "SetReturnChildren", "SetReturnAdditionalPreviews", "SetReturnTotalOnly", "SetReturnPlaytimeStats", "SetLanguage", "SetAllowCachedResponse", "SetCloudFileNameFilter", "SetMatchAnyTag", "SetSearchText", "SetRankedByTrendDays", "AddRequiredKeyValueTag", "RequestUGCDetails", "CreateItem", "StartItemUpdate", "SetItemTitle", "SetItemDescription", "SetItemUpdateLanguage", "SetItemMetadata", "SetItemVisibility", "SetItemTags", "SetItemContent", "SetItemPreview", "RemoveItemKeyValueTags", "AddItemKeyValueTag", "AddItemPreviewFile", "AddItemPreviewVideo", "UpdateItemPreviewFile", "UpdateItemPreviewVideo", "RemoveItemPreview", "SubmitItemUpdate", "GetItemUpdateProgress", "SetUserItemVote", "GetUserItemVote", "AddItemToFavorites", "RemoveItemFromFavorites", "SubscribeItem", "UnsubscribeItem", "GetNumSubscribedItems", "GetSubscribedItems", "GetItemState", "GetItemInstallInfo", "GetItemDownloadInfo", "DownloadItem", "BInitWorkshopForGameServer", "SuspendDownloads", "StartPlaytimeTracking", "StopPlaytimeTracking", "StopPlaytimeTrackingForAllItems", "AddDependency", "RemoveDependency" };
 +static const unsigned char a156[] = { 28, 20, 8, 8, 16, 20, 20, 20, 20, 12, 36, 12, 32, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 12, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 16, 12, 16, 16, 12, 12, 16, 12, 8, 12, 12, 8, 8, 0, 8, 8, 24, 16, 12, 8, 4, 8, 8, 0, 16, 16 };
-+static const char *const m157[] = { "CreateQueryUserUGCRequest", "CreateQueryAllUGCRequest", "CreateQueryAllUGCRequest_2", "CreateQueryUGCDetailsRequest", "SendQueryUGCRequest", "GetQueryUGCResult", "GetQueryUGCPreviewURL", "GetQueryUGCMetadata", "GetQueryUGCChildren", "GetQueryUGCStatistic", "GetQueryUGCNumAdditionalPreviews", "GetQueryUGCAdditionalPreview", "GetQueryUGCNumKeyValueTags", "GetQueryUGCKeyValueTag", "ReleaseQueryUGCRequest", "AddRequiredTag", "AddExcludedTag", "SetReturnOnlyIDs", "SetReturnKeyValueTags", "SetReturnLongDescription", "SetReturnMetadata", "SetReturnChildren", "SetReturnAdditionalPreviews", "SetReturnTotalOnly", "SetReturnPlaytimeStats", "SetLanguage", "SetAllowCachedResponse", "SetCloudFileNameFilter", "SetMatchAnyTag", "SetSearchText", "SetRankedByTrendDays", "AddRequiredKeyValueTag", "RequestUGCDetails", "CreateItem", "StartItemUpdate", "SetItemTitle", "SetItemDescription", "SetItemUpdateLanguage", "SetItemMetadata", "SetItemVisibility", "SetItemTags", "SetItemContent", "SetItemPreview", "SetAllowLegacyUpload", "RemoveItemKeyValueTags", "AddItemKeyValueTag", "AddItemPreviewFile", "AddItemPreviewVideo", "UpdateItemPreviewFile", "UpdateItemPreviewVideo", "RemoveItemPreview", "SubmitItemUpdate", "GetItemUpdateProgress", "SetUserItemVote", "GetUserItemVote", "AddItemToFavorites", "RemoveItemFromFavorites", "SubscribeItem", "UnsubscribeItem", "GetNumSubscribedItems", "GetSubscribedItems", "GetItemState", "GetItemInstallInfo", "GetItemDownloadInfo", "DownloadItem", "BInitWorkshopForGameServer", "SuspendDownloads", "StartPlaytimeTracking", "StopPlaytimeTracking", "StopPlaytimeTrackingForAllItems", "AddDependency", "RemoveDependency", "AddAppDependency", "RemoveAppDependency", "GetAppDependencies", "DeleteItem" };
++static const char *const m157[] = { "CreateQueryUserUGCRequest", "CreateQueryAllUGCRequest_2", "CreateQueryAllUGCRequest", "CreateQueryUGCDetailsRequest", "SendQueryUGCRequest", "GetQueryUGCResult", "GetQueryUGCPreviewURL", "GetQueryUGCMetadata", "GetQueryUGCChildren", "GetQueryUGCStatistic", "GetQueryUGCNumAdditionalPreviews", "GetQueryUGCAdditionalPreview", "GetQueryUGCNumKeyValueTags", "GetQueryUGCKeyValueTag", "ReleaseQueryUGCRequest", "AddRequiredTag", "AddExcludedTag", "SetReturnOnlyIDs", "SetReturnKeyValueTags", "SetReturnLongDescription", "SetReturnMetadata", "SetReturnChildren", "SetReturnAdditionalPreviews", "SetReturnTotalOnly", "SetReturnPlaytimeStats", "SetLanguage", "SetAllowCachedResponse", "SetCloudFileNameFilter", "SetMatchAnyTag", "SetSearchText", "SetRankedByTrendDays", "AddRequiredKeyValueTag", "RequestUGCDetails", "CreateItem", "StartItemUpdate", "SetItemTitle", "SetItemDescription", "SetItemUpdateLanguage", "SetItemMetadata", "SetItemVisibility", "SetItemTags", "SetItemContent", "SetItemPreview", "SetAllowLegacyUpload", "RemoveItemKeyValueTags", "AddItemKeyValueTag", "AddItemPreviewFile", "AddItemPreviewVideo", "UpdateItemPreviewFile", "UpdateItemPreviewVideo", "RemoveItemPreview", "SubmitItemUpdate", "GetItemUpdateProgress", "SetUserItemVote", "GetUserItemVote", "AddItemToFavorites", "RemoveItemFromFavorites", "SubscribeItem", "UnsubscribeItem", "GetNumSubscribedItems", "GetSubscribedItems", "GetItemState", "GetItemInstallInfo", "GetItemDownloadInfo", "DownloadItem", "BInitWorkshopForGameServer", "SuspendDownloads", "StartPlaytimeTracking", "StopPlaytimeTracking", "StopPlaytimeTrackingForAllItems", "AddDependency", "RemoveDependency", "AddAppDependency", "RemoveAppDependency", "GetAppDependencies", "DeleteItem" };
 +static const unsigned char a157[] = { 28, 20, 20, 8, 8, 16, 20, 20, 20, 20, 12, 36, 12, 32, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 12, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 16, 12, 16, 16, 12, 12, 16, 12, 8, 12, 12, 8, 8, 0, 8, 8, 24, 16, 12, 8, 4, 8, 8, 0, 16, 16, 12, 12, 8, 8 };
-+static const char *const m158[] = { "CreateQueryUserUGCRequest", "CreateQueryAllUGCRequest", "CreateQueryAllUGCRequest_2", "CreateQueryUGCDetailsRequest", "SendQueryUGCRequest", "GetQueryUGCResult", "GetQueryUGCPreviewURL", "GetQueryUGCMetadata", "GetQueryUGCChildren", "GetQueryUGCStatistic", "GetQueryUGCNumAdditionalPreviews", "GetQueryUGCAdditionalPreview", "GetQueryUGCNumKeyValueTags", "GetQueryUGCKeyValueTag", "GetQueryUGCKeyValueTag_2", "ReleaseQueryUGCRequest", "AddRequiredTag", "AddExcludedTag", "SetReturnOnlyIDs", "SetReturnKeyValueTags", "SetReturnLongDescription", "SetReturnMetadata", "SetReturnChildren", "SetReturnAdditionalPreviews", "SetReturnTotalOnly", "SetReturnPlaytimeStats", "SetLanguage", "SetAllowCachedResponse", "SetCloudFileNameFilter", "SetMatchAnyTag", "SetSearchText", "SetRankedByTrendDays", "AddRequiredKeyValueTag", "RequestUGCDetails", "CreateItem", "StartItemUpdate", "SetItemTitle", "SetItemDescription", "SetItemUpdateLanguage", "SetItemMetadata", "SetItemVisibility", "SetItemTags", "SetItemContent", "SetItemPreview", "SetAllowLegacyUpload", "RemoveAllItemKeyValueTags", "RemoveItemKeyValueTags", "AddItemKeyValueTag", "AddItemPreviewFile", "AddItemPreviewVideo", "UpdateItemPreviewFile", "UpdateItemPreviewVideo", "RemoveItemPreview", "SubmitItemUpdate", "GetItemUpdateProgress", "SetUserItemVote", "GetUserItemVote", "AddItemToFavorites", "RemoveItemFromFavorites", "SubscribeItem", "UnsubscribeItem", "GetNumSubscribedItems", "GetSubscribedItems", "GetItemState", "GetItemInstallInfo", "GetItemDownloadInfo", "DownloadItem", "BInitWorkshopForGameServer", "SuspendDownloads", "StartPlaytimeTracking", "StopPlaytimeTracking", "StopPlaytimeTrackingForAllItems", "AddDependency", "RemoveDependency", "AddAppDependency", "RemoveAppDependency", "GetAppDependencies", "DeleteItem" };
-+static const unsigned char a158[] = { 28, 20, 20, 8, 8, 16, 20, 20, 20, 20, 12, 36, 12, 32, 24, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 12, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 8, 12, 16, 16, 12, 16, 16, 12, 12, 16, 12, 8, 12, 12, 8, 8, 0, 8, 8, 24, 16, 12, 8, 4, 8, 8, 0, 16, 16, 12, 12, 8, 8 };
-+static const char *const m159[] = { "CreateQueryUserUGCRequest", "CreateQueryAllUGCRequest", "CreateQueryAllUGCRequest_2", "CreateQueryUGCDetailsRequest", "SendQueryUGCRequest", "GetQueryUGCResult", "GetQueryUGCPreviewURL", "GetQueryUGCMetadata", "GetQueryUGCChildren", "GetQueryUGCStatistic", "GetQueryUGCNumAdditionalPreviews", "GetQueryUGCAdditionalPreview", "GetQueryUGCNumKeyValueTags", "GetQueryUGCKeyValueTag", "GetQueryUGCKeyValueTag_2", "ReleaseQueryUGCRequest", "AddRequiredTag", "AddRequiredTagGroup", "AddExcludedTag", "SetReturnOnlyIDs", "SetReturnKeyValueTags", "SetReturnLongDescription", "SetReturnMetadata", "SetReturnChildren", "SetReturnAdditionalPreviews", "SetReturnTotalOnly", "SetReturnPlaytimeStats", "SetLanguage", "SetAllowCachedResponse", "SetCloudFileNameFilter", "SetMatchAnyTag", "SetSearchText", "SetRankedByTrendDays", "AddRequiredKeyValueTag", "RequestUGCDetails", "CreateItem", "StartItemUpdate", "SetItemTitle", "SetItemDescription", "SetItemUpdateLanguage", "SetItemMetadata", "SetItemVisibility", "SetItemTags", "SetItemContent", "SetItemPreview", "SetAllowLegacyUpload", "RemoveAllItemKeyValueTags", "RemoveItemKeyValueTags", "AddItemKeyValueTag", "AddItemPreviewFile", "AddItemPreviewVideo", "UpdateItemPreviewFile", "UpdateItemPreviewVideo", "RemoveItemPreview", "SubmitItemUpdate", "GetItemUpdateProgress", "SetUserItemVote", "GetUserItemVote", "AddItemToFavorites", "RemoveItemFromFavorites", "SubscribeItem", "UnsubscribeItem", "GetNumSubscribedItems", "GetSubscribedItems", "GetItemState", "GetItemInstallInfo", "GetItemDownloadInfo", "DownloadItem", "BInitWorkshopForGameServer", "SuspendDownloads", "StartPlaytimeTracking", "StopPlaytimeTracking", "StopPlaytimeTrackingForAllItems", "AddDependency", "RemoveDependency", "AddAppDependency", "RemoveAppDependency", "GetAppDependencies", "DeleteItem" };
-+static const unsigned char a159[] = { 28, 20, 20, 8, 8, 16, 20, 20, 20, 20, 12, 36, 12, 32, 24, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 12, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 8, 12, 16, 16, 12, 16, 16, 12, 12, 16, 12, 8, 12, 12, 8, 8, 0, 8, 8, 24, 16, 12, 8, 4, 8, 8, 0, 16, 16, 12, 12, 8, 8 };
-+static const char *const m160[] = { "CreateQueryUserUGCRequest", "CreateQueryAllUGCRequest", "CreateQueryAllUGCRequest_2", "CreateQueryUGCDetailsRequest", "SendQueryUGCRequest", "GetQueryUGCResult", "GetQueryUGCNumTags", "GetQueryUGCTag", "GetQueryUGCTagDisplayName", "GetQueryUGCPreviewURL", "GetQueryUGCMetadata", "GetQueryUGCChildren", "GetQueryUGCStatistic", "GetQueryUGCNumAdditionalPreviews", "GetQueryUGCAdditionalPreview", "GetQueryUGCNumKeyValueTags", "GetQueryUGCKeyValueTag", "GetQueryUGCKeyValueTag_2", "ReleaseQueryUGCRequest", "AddRequiredTag", "AddRequiredTagGroup", "AddExcludedTag", "SetReturnOnlyIDs", "SetReturnKeyValueTags", "SetReturnLongDescription", "SetReturnMetadata", "SetReturnChildren", "SetReturnAdditionalPreviews", "SetReturnTotalOnly", "SetReturnPlaytimeStats", "SetLanguage", "SetAllowCachedResponse", "SetCloudFileNameFilter", "SetMatchAnyTag", "SetSearchText", "SetRankedByTrendDays", "AddRequiredKeyValueTag", "RequestUGCDetails", "CreateItem", "StartItemUpdate", "SetItemTitle", "SetItemDescription", "SetItemUpdateLanguage", "SetItemMetadata", "SetItemVisibility", "SetItemTags", "SetItemContent", "SetItemPreview", "SetAllowLegacyUpload", "RemoveAllItemKeyValueTags", "RemoveItemKeyValueTags", "AddItemKeyValueTag", "AddItemPreviewFile", "AddItemPreviewVideo", "UpdateItemPreviewFile", "UpdateItemPreviewVideo", "RemoveItemPreview", "SubmitItemUpdate", "GetItemUpdateProgress", "SetUserItemVote", "GetUserItemVote", "AddItemToFavorites", "RemoveItemFromFavorites", "SubscribeItem", "UnsubscribeItem", "GetNumSubscribedItems", "GetSubscribedItems", "GetItemState", "GetItemInstallInfo", "GetItemDownloadInfo", "DownloadItem", "BInitWorkshopForGameServer", "SuspendDownloads", "StartPlaytimeTracking", "StopPlaytimeTracking", "StopPlaytimeTrackingForAllItems", "AddDependency", "RemoveDependency", "AddAppDependency", "RemoveAppDependency", "GetAppDependencies", "DeleteItem" };
-+static const unsigned char a160[] = { 28, 20, 20, 8, 8, 16, 12, 24, 24, 20, 20, 20, 20, 12, 36, 12, 32, 24, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 12, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 8, 12, 16, 16, 12, 16, 16, 12, 12, 16, 12, 8, 12, 12, 8, 8, 0, 8, 8, 24, 16, 12, 8, 4, 8, 8, 0, 16, 16, 12, 12, 8, 8 };
-+static const char *const m161[] = { "CreateQueryUserUGCRequest", "CreateQueryAllUGCRequest", "CreateQueryAllUGCRequest_2", "CreateQueryUGCDetailsRequest", "SendQueryUGCRequest", "GetQueryUGCResult", "GetQueryUGCNumTags", "GetQueryUGCTag", "GetQueryUGCTagDisplayName", "GetQueryUGCPreviewURL", "GetQueryUGCMetadata", "GetQueryUGCChildren", "GetQueryUGCStatistic", "GetQueryUGCNumAdditionalPreviews", "GetQueryUGCAdditionalPreview", "GetQueryUGCNumKeyValueTags", "GetQueryUGCKeyValueTag", "GetQueryUGCKeyValueTag_2", "ReleaseQueryUGCRequest", "AddRequiredTag", "AddRequiredTagGroup", "AddExcludedTag", "SetReturnOnlyIDs", "SetReturnKeyValueTags", "SetReturnLongDescription", "SetReturnMetadata", "SetReturnChildren", "SetReturnAdditionalPreviews", "SetReturnTotalOnly", "SetReturnPlaytimeStats", "SetLanguage", "SetAllowCachedResponse", "SetCloudFileNameFilter", "SetMatchAnyTag", "SetSearchText", "SetRankedByTrendDays", "SetTimeCreatedDateRange", "SetTimeUpdatedDateRange", "AddRequiredKeyValueTag", "RequestUGCDetails", "CreateItem", "StartItemUpdate", "SetItemTitle", "SetItemDescription", "SetItemUpdateLanguage", "SetItemMetadata", "SetItemVisibility", "SetItemTags", "SetItemContent", "SetItemPreview", "SetAllowLegacyUpload", "RemoveAllItemKeyValueTags", "RemoveItemKeyValueTags", "AddItemKeyValueTag", "AddItemPreviewFile", "AddItemPreviewVideo", "UpdateItemPreviewFile", "UpdateItemPreviewVideo", "RemoveItemPreview", "SubmitItemUpdate", "GetItemUpdateProgress", "SetUserItemVote", "GetUserItemVote", "AddItemToFavorites", "RemoveItemFromFavorites", "SubscribeItem", "UnsubscribeItem", "GetNumSubscribedItems", "GetSubscribedItems", "GetItemState", "GetItemInstallInfo", "GetItemDownloadInfo", "DownloadItem", "BInitWorkshopForGameServer", "SuspendDownloads", "StartPlaytimeTracking", "StopPlaytimeTracking", "StopPlaytimeTrackingForAllItems", "AddDependency", "RemoveDependency", "AddAppDependency", "RemoveAppDependency", "GetAppDependencies", "DeleteItem", "ShowWorkshopEULA", "GetWorkshopEULAStatus" };
-+static const unsigned char a161[] = { 28, 20, 20, 8, 8, 16, 12, 24, 24, 20, 20, 20, 20, 12, 36, 12, 32, 24, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 16, 16, 12, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 8, 12, 16, 16, 12, 16, 16, 12, 12, 16, 12, 8, 12, 12, 8, 8, 0, 8, 8, 24, 16, 12, 8, 4, 8, 8, 0, 16, 16, 12, 12, 8, 8, 0, 0 };
-+static const char *const m162[] = { "CreateQueryUserUGCRequest", "CreateQueryAllUGCRequest", "CreateQueryAllUGCRequest_2", "CreateQueryUGCDetailsRequest", "SendQueryUGCRequest", "GetQueryUGCResult", "GetQueryUGCNumTags", "GetQueryUGCTag", "GetQueryUGCTagDisplayName", "GetQueryUGCPreviewURL", "GetQueryUGCMetadata", "GetQueryUGCChildren", "GetQueryUGCStatistic", "GetQueryUGCNumAdditionalPreviews", "GetQueryUGCAdditionalPreview", "GetQueryUGCNumKeyValueTags", "GetQueryUGCKeyValueTag", "GetQueryUGCKeyValueTag_2", "GetQueryUGCContentDescriptors", "ReleaseQueryUGCRequest", "AddRequiredTag", "AddRequiredTagGroup", "AddExcludedTag", "SetReturnOnlyIDs", "SetReturnKeyValueTags", "SetReturnLongDescription", "SetReturnMetadata", "SetReturnChildren", "SetReturnAdditionalPreviews", "SetReturnTotalOnly", "SetReturnPlaytimeStats", "SetLanguage", "SetAllowCachedResponse", "SetCloudFileNameFilter", "SetMatchAnyTag", "SetSearchText", "SetRankedByTrendDays", "SetTimeCreatedDateRange", "SetTimeUpdatedDateRange", "AddRequiredKeyValueTag", "RequestUGCDetails", "CreateItem", "StartItemUpdate", "SetItemTitle", "SetItemDescription", "SetItemUpdateLanguage", "SetItemMetadata", "SetItemVisibility", "SetItemTags", "SetItemContent", "SetItemPreview", "SetAllowLegacyUpload", "RemoveAllItemKeyValueTags", "RemoveItemKeyValueTags", "AddItemKeyValueTag", "AddItemPreviewFile", "AddItemPreviewVideo", "UpdateItemPreviewFile", "UpdateItemPreviewVideo", "RemoveItemPreview", "AddContentDescriptor", "RemoveContentDescriptor", "SubmitItemUpdate", "GetItemUpdateProgress", "SetUserItemVote", "GetUserItemVote", "AddItemToFavorites", "RemoveItemFromFavorites", "SubscribeItem", "UnsubscribeItem", "GetNumSubscribedItems", "GetSubscribedItems", "GetItemState", "GetItemInstallInfo", "GetItemDownloadInfo", "DownloadItem", "BInitWorkshopForGameServer", "SuspendDownloads", "StartPlaytimeTracking", "StopPlaytimeTracking", "StopPlaytimeTrackingForAllItems", "AddDependency", "RemoveDependency", "AddAppDependency", "RemoveAppDependency", "GetAppDependencies", "DeleteItem", "ShowWorkshopEULA", "GetWorkshopEULAStatus" };
-+static const unsigned char a162[] = { 28, 20, 20, 8, 8, 16, 12, 24, 24, 20, 20, 20, 20, 12, 36, 12, 32, 24, 20, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 16, 16, 12, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 8, 12, 16, 16, 12, 16, 16, 12, 12, 12, 12, 16, 12, 8, 12, 12, 8, 8, 0, 8, 8, 24, 16, 12, 8, 4, 8, 8, 0, 16, 16, 12, 12, 8, 8, 0, 0 };
-+static const char *const m163[] = { "CreateQueryUserUGCRequest", "CreateQueryAllUGCRequest", "CreateQueryAllUGCRequest_2", "CreateQueryUGCDetailsRequest", "SendQueryUGCRequest", "GetQueryUGCResult", "GetQueryUGCNumTags", "GetQueryUGCTag", "GetQueryUGCTagDisplayName", "GetQueryUGCPreviewURL", "GetQueryUGCMetadata", "GetQueryUGCChildren", "GetQueryUGCStatistic", "GetQueryUGCNumAdditionalPreviews", "GetQueryUGCAdditionalPreview", "GetQueryUGCNumKeyValueTags", "GetQueryUGCKeyValueTag", "GetQueryUGCKeyValueTag_2", "GetQueryUGCContentDescriptors", "ReleaseQueryUGCRequest", "AddRequiredTag", "AddRequiredTagGroup", "AddExcludedTag", "SetReturnOnlyIDs", "SetReturnKeyValueTags", "SetReturnLongDescription", "SetReturnMetadata", "SetReturnChildren", "SetReturnAdditionalPreviews", "SetReturnTotalOnly", "SetReturnPlaytimeStats", "SetLanguage", "SetAllowCachedResponse", "SetCloudFileNameFilter", "SetMatchAnyTag", "SetSearchText", "SetRankedByTrendDays", "SetTimeCreatedDateRange", "SetTimeUpdatedDateRange", "AddRequiredKeyValueTag", "RequestUGCDetails", "CreateItem", "StartItemUpdate", "SetItemTitle", "SetItemDescription", "SetItemUpdateLanguage", "SetItemMetadata", "SetItemVisibility", "SetItemTags", "SetItemContent", "SetItemPreview", "SetAllowLegacyUpload", "RemoveAllItemKeyValueTags", "RemoveItemKeyValueTags", "AddItemKeyValueTag", "AddItemPreviewFile", "AddItemPreviewVideo", "UpdateItemPreviewFile", "UpdateItemPreviewVideo", "RemoveItemPreview", "AddContentDescriptor", "RemoveContentDescriptor", "SubmitItemUpdate", "GetItemUpdateProgress", "SetUserItemVote", "GetUserItemVote", "AddItemToFavorites", "RemoveItemFromFavorites", "SubscribeItem", "UnsubscribeItem", "GetNumSubscribedItems", "GetSubscribedItems", "GetItemState", "GetItemInstallInfo", "GetItemDownloadInfo", "DownloadItem", "BInitWorkshopForGameServer", "SuspendDownloads", "StartPlaytimeTracking", "StopPlaytimeTracking", "StopPlaytimeTrackingForAllItems", "AddDependency", "RemoveDependency", "AddAppDependency", "RemoveAppDependency", "GetAppDependencies", "DeleteItem", "ShowWorkshopEULA", "GetWorkshopEULAStatus", "GetUserContentDescriptorPreferences" };
-+static const unsigned char a163[] = { 28, 20, 20, 8, 8, 16, 12, 24, 24, 20, 20, 20, 20, 12, 36, 12, 32, 24, 20, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 16, 16, 12, 8, 12, 12, 12, 12, 12, 12, 16, 12, 12, 12, 8, 12, 16, 16, 12, 16, 16, 12, 12, 12, 12, 16, 12, 8, 12, 12, 8, 8, 0, 8, 8, 24, 16, 12, 8, 4, 8, 8, 0, 16, 16, 12, 12, 8, 8, 0, 0, 8 };
-+static const char *const m164[] = { "CreateQueryUserUGCRequest", "CreateQueryAllUGCRequest", "CreateQueryAllUGCRequest_2", "CreateQueryUGCDetailsRequest", "SendQueryUGCRequest", "GetQueryUGCResult", "GetQueryUGCNumTags", "GetQueryUGCTag", "GetQueryUGCTagDisplayName", "GetQueryUGCPreviewURL", "GetQueryUGCMetadata", "GetQueryUGCChildren", "GetQueryUGCStatistic", "GetQueryUGCNumAdditionalPreviews", "GetQueryUGCAdditionalPreview", "GetQueryUGCNumKeyValueTags", "GetQueryUGCKeyValueTag", "GetQueryUGCKeyValueTag_2", "GetNumSupportedGameVersions", "GetSupportedGameVersionData", "GetQueryUGCContentDescriptors", "ReleaseQueryUGCRequest", "AddRequiredTag", "AddRequiredTagGroup", "AddExcludedTag", "SetReturnOnlyIDs", "SetReturnKeyValueTags", "SetReturnLongDescription", "SetReturnMetadata", "SetReturnChildren", "SetReturnAdditionalPreviews", "SetReturnTotalOnly", "SetReturnPlaytimeStats", "SetLanguage", "SetAllowCachedResponse", "SetAdminQuery", "SetCloudFileNameFilter", "SetMatchAnyTag", "SetSearchText", "SetRankedByTrendDays", "SetTimeCreatedDateRange", "SetTimeUpdatedDateRange", "AddRequiredKeyValueTag", "RequestUGCDetails", "CreateItem", "StartItemUpdate", "SetItemTitle", "SetItemDescription", "SetItemUpdateLanguage", "SetItemMetadata", "SetItemVisibility", "SetItemTags", "SetItemContent", "SetItemPreview", "SetAllowLegacyUpload", "RemoveAllItemKeyValueTags", "RemoveItemKeyValueTags", "AddItemKeyValueTag", "AddItemPreviewFile", "AddItemPreviewVideo", "UpdateItemPreviewFile", "UpdateItemPreviewVideo", "RemoveItemPreview", "AddContentDescriptor", "RemoveContentDescriptor", "SetRequiredGameVersions", "SubmitItemUpdate", "GetItemUpdateProgress", "SetUserItemVote", "GetUserItemVote", "AddItemToFavorites", "RemoveItemFromFavorites", "SubscribeItem", "UnsubscribeItem", "GetNumSubscribedItems", "GetSubscribedItems", "GetItemState", "GetItemInstallInfo", "GetItemDownloadInfo", "DownloadItem", "BInitWorkshopForGameServer", "SuspendDownloads", "StartPlaytimeTracking", "StopPlaytimeTracking", "StopPlaytimeTrackingForAllItems", "AddDependency", "RemoveDependency", "AddAppDependency", "RemoveAppDependency", "GetAppDependencies", "DeleteItem", "ShowWorkshopEULA", "GetWorkshopEULAStatus", "GetUserContentDescriptorPreferences" };
-+static const unsigned char a164[] = { 28, 20, 20, 8, 8, 16, 12, 24, 24, 20, 20, 20, 20, 12, 36, 12, 32, 24, 12, 28, 20, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 16, 16, 12, 8, 12, 12, 12, 12, 12, 12, 16, 12, 12, 12, 8, 12, 16, 16, 12, 16, 16, 12, 12, 12, 16, 12, 16, 12, 8, 12, 12, 8, 8, 0, 8, 8, 24, 16, 12, 8, 4, 8, 8, 0, 16, 16, 12, 12, 8, 8, 0, 0, 8 };
-+static const char *const m165[] = { "CreateQueryUserUGCRequest", "CreateQueryAllUGCRequest", "CreateQueryAllUGCRequest_2", "CreateQueryUGCDetailsRequest", "SendQueryUGCRequest", "GetQueryUGCResult", "GetQueryUGCNumTags", "GetQueryUGCTag", "GetQueryUGCTagDisplayName", "GetQueryUGCPreviewURL", "GetQueryUGCMetadata", "GetQueryUGCChildren", "GetQueryUGCStatistic", "GetQueryUGCNumAdditionalPreviews", "GetQueryUGCAdditionalPreview", "GetQueryUGCNumKeyValueTags", "GetQueryUGCKeyValueTag", "GetQueryUGCKeyValueTag_2", "GetNumSupportedGameVersions", "GetSupportedGameVersionData", "GetQueryUGCContentDescriptors", "ReleaseQueryUGCRequest", "AddRequiredTag", "AddRequiredTagGroup", "AddExcludedTag", "SetReturnOnlyIDs", "SetReturnKeyValueTags", "SetReturnLongDescription", "SetReturnMetadata", "SetReturnChildren", "SetReturnAdditionalPreviews", "SetReturnTotalOnly", "SetReturnPlaytimeStats", "SetLanguage", "SetAllowCachedResponse", "SetAdminQuery", "SetCloudFileNameFilter", "SetMatchAnyTag", "SetSearchText", "SetRankedByTrendDays", "SetTimeCreatedDateRange", "SetTimeUpdatedDateRange", "AddRequiredKeyValueTag", "RequestUGCDetails", "CreateItem", "StartItemUpdate", "SetItemTitle", "SetItemDescription", "SetItemUpdateLanguage", "SetItemMetadata", "SetItemVisibility", "SetItemTags", "SetItemContent", "SetItemPreview", "SetAllowLegacyUpload", "RemoveAllItemKeyValueTags", "RemoveItemKeyValueTags", "AddItemKeyValueTag", "AddItemPreviewFile", "AddItemPreviewVideo", "UpdateItemPreviewFile", "UpdateItemPreviewVideo", "RemoveItemPreview", "AddContentDescriptor", "RemoveContentDescriptor", "SetRequiredGameVersions", "SubmitItemUpdate", "GetItemUpdateProgress", "SetUserItemVote", "GetUserItemVote", "AddItemToFavorites", "RemoveItemFromFavorites", "SubscribeItem", "UnsubscribeItem", "GetNumSubscribedItems", "GetSubscribedItems", "GetItemState", "GetItemInstallInfo", "GetItemDownloadInfo", "DownloadItem", "BInitWorkshopForGameServer", "SuspendDownloads", "StartPlaytimeTracking", "StopPlaytimeTracking", "StopPlaytimeTrackingForAllItems", "AddDependency", "RemoveDependency", "AddAppDependency", "RemoveAppDependency", "GetAppDependencies", "DeleteItem", "ShowWorkshopEULA", "GetWorkshopEULAStatus", "GetUserContentDescriptorPreferences", "SetItemsDisabledLocally", "SetSubscriptionsLoadOrder" };
-+static const unsigned char a165[] = { 28, 20, 20, 8, 8, 16, 12, 24, 24, 20, 20, 20, 20, 12, 36, 12, 32, 24, 12, 28, 20, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 16, 16, 12, 8, 12, 12, 12, 12, 12, 12, 16, 12, 12, 12, 8, 12, 16, 16, 12, 16, 16, 12, 12, 12, 16, 12, 16, 12, 8, 12, 12, 8, 8, 4, 12, 8, 24, 16, 12, 8, 4, 8, 8, 0, 16, 16, 12, 12, 8, 8, 0, 0, 8, 12, 8 };
++static const char *const m158[] = { "CreateQueryUserUGCRequest", "CreateQueryAllUGCRequest_2", "CreateQueryAllUGCRequest", "CreateQueryUGCDetailsRequest", "SendQueryUGCRequest", "GetQueryUGCResult", "GetQueryUGCPreviewURL", "GetQueryUGCMetadata", "GetQueryUGCChildren", "GetQueryUGCStatistic", "GetQueryUGCNumAdditionalPreviews", "GetQueryUGCAdditionalPreview", "GetQueryUGCNumKeyValueTags", "GetQueryUGCKeyValueTag_2", "GetQueryUGCKeyValueTag", "ReleaseQueryUGCRequest", "AddRequiredTag", "AddExcludedTag", "SetReturnOnlyIDs", "SetReturnKeyValueTags", "SetReturnLongDescription", "SetReturnMetadata", "SetReturnChildren", "SetReturnAdditionalPreviews", "SetReturnTotalOnly", "SetReturnPlaytimeStats", "SetLanguage", "SetAllowCachedResponse", "SetCloudFileNameFilter", "SetMatchAnyTag", "SetSearchText", "SetRankedByTrendDays", "AddRequiredKeyValueTag", "RequestUGCDetails", "CreateItem", "StartItemUpdate", "SetItemTitle", "SetItemDescription", "SetItemUpdateLanguage", "SetItemMetadata", "SetItemVisibility", "SetItemTags", "SetItemContent", "SetItemPreview", "SetAllowLegacyUpload", "RemoveAllItemKeyValueTags", "RemoveItemKeyValueTags", "AddItemKeyValueTag", "AddItemPreviewFile", "AddItemPreviewVideo", "UpdateItemPreviewFile", "UpdateItemPreviewVideo", "RemoveItemPreview", "SubmitItemUpdate", "GetItemUpdateProgress", "SetUserItemVote", "GetUserItemVote", "AddItemToFavorites", "RemoveItemFromFavorites", "SubscribeItem", "UnsubscribeItem", "GetNumSubscribedItems", "GetSubscribedItems", "GetItemState", "GetItemInstallInfo", "GetItemDownloadInfo", "DownloadItem", "BInitWorkshopForGameServer", "SuspendDownloads", "StartPlaytimeTracking", "StopPlaytimeTracking", "StopPlaytimeTrackingForAllItems", "AddDependency", "RemoveDependency", "AddAppDependency", "RemoveAppDependency", "GetAppDependencies", "DeleteItem" };
++static const unsigned char a158[] = { 28, 20, 20, 8, 8, 16, 20, 20, 20, 20, 12, 36, 12, 24, 32, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 12, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 8, 12, 16, 16, 12, 16, 16, 12, 12, 16, 12, 8, 12, 12, 8, 8, 0, 8, 8, 24, 16, 12, 8, 4, 8, 8, 0, 16, 16, 12, 12, 8, 8 };
++static const char *const m159[] = { "CreateQueryUserUGCRequest", "CreateQueryAllUGCRequest_2", "CreateQueryAllUGCRequest", "CreateQueryUGCDetailsRequest", "SendQueryUGCRequest", "GetQueryUGCResult", "GetQueryUGCPreviewURL", "GetQueryUGCMetadata", "GetQueryUGCChildren", "GetQueryUGCStatistic", "GetQueryUGCNumAdditionalPreviews", "GetQueryUGCAdditionalPreview", "GetQueryUGCNumKeyValueTags", "GetQueryUGCKeyValueTag_2", "GetQueryUGCKeyValueTag", "ReleaseQueryUGCRequest", "AddRequiredTag", "AddRequiredTagGroup", "AddExcludedTag", "SetReturnOnlyIDs", "SetReturnKeyValueTags", "SetReturnLongDescription", "SetReturnMetadata", "SetReturnChildren", "SetReturnAdditionalPreviews", "SetReturnTotalOnly", "SetReturnPlaytimeStats", "SetLanguage", "SetAllowCachedResponse", "SetCloudFileNameFilter", "SetMatchAnyTag", "SetSearchText", "SetRankedByTrendDays", "AddRequiredKeyValueTag", "RequestUGCDetails", "CreateItem", "StartItemUpdate", "SetItemTitle", "SetItemDescription", "SetItemUpdateLanguage", "SetItemMetadata", "SetItemVisibility", "SetItemTags", "SetItemContent", "SetItemPreview", "SetAllowLegacyUpload", "RemoveAllItemKeyValueTags", "RemoveItemKeyValueTags", "AddItemKeyValueTag", "AddItemPreviewFile", "AddItemPreviewVideo", "UpdateItemPreviewFile", "UpdateItemPreviewVideo", "RemoveItemPreview", "SubmitItemUpdate", "GetItemUpdateProgress", "SetUserItemVote", "GetUserItemVote", "AddItemToFavorites", "RemoveItemFromFavorites", "SubscribeItem", "UnsubscribeItem", "GetNumSubscribedItems", "GetSubscribedItems", "GetItemState", "GetItemInstallInfo", "GetItemDownloadInfo", "DownloadItem", "BInitWorkshopForGameServer", "SuspendDownloads", "StartPlaytimeTracking", "StopPlaytimeTracking", "StopPlaytimeTrackingForAllItems", "AddDependency", "RemoveDependency", "AddAppDependency", "RemoveAppDependency", "GetAppDependencies", "DeleteItem" };
++static const unsigned char a159[] = { 28, 20, 20, 8, 8, 16, 20, 20, 20, 20, 12, 36, 12, 24, 32, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 12, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 8, 12, 16, 16, 12, 16, 16, 12, 12, 16, 12, 8, 12, 12, 8, 8, 0, 8, 8, 24, 16, 12, 8, 4, 8, 8, 0, 16, 16, 12, 12, 8, 8 };
++static const char *const m160[] = { "CreateQueryUserUGCRequest", "CreateQueryAllUGCRequest_2", "CreateQueryAllUGCRequest", "CreateQueryUGCDetailsRequest", "SendQueryUGCRequest", "GetQueryUGCResult", "GetQueryUGCNumTags", "GetQueryUGCTag", "GetQueryUGCTagDisplayName", "GetQueryUGCPreviewURL", "GetQueryUGCMetadata", "GetQueryUGCChildren", "GetQueryUGCStatistic", "GetQueryUGCNumAdditionalPreviews", "GetQueryUGCAdditionalPreview", "GetQueryUGCNumKeyValueTags", "GetQueryUGCKeyValueTag_2", "GetQueryUGCKeyValueTag", "ReleaseQueryUGCRequest", "AddRequiredTag", "AddRequiredTagGroup", "AddExcludedTag", "SetReturnOnlyIDs", "SetReturnKeyValueTags", "SetReturnLongDescription", "SetReturnMetadata", "SetReturnChildren", "SetReturnAdditionalPreviews", "SetReturnTotalOnly", "SetReturnPlaytimeStats", "SetLanguage", "SetAllowCachedResponse", "SetCloudFileNameFilter", "SetMatchAnyTag", "SetSearchText", "SetRankedByTrendDays", "AddRequiredKeyValueTag", "RequestUGCDetails", "CreateItem", "StartItemUpdate", "SetItemTitle", "SetItemDescription", "SetItemUpdateLanguage", "SetItemMetadata", "SetItemVisibility", "SetItemTags", "SetItemContent", "SetItemPreview", "SetAllowLegacyUpload", "RemoveAllItemKeyValueTags", "RemoveItemKeyValueTags", "AddItemKeyValueTag", "AddItemPreviewFile", "AddItemPreviewVideo", "UpdateItemPreviewFile", "UpdateItemPreviewVideo", "RemoveItemPreview", "SubmitItemUpdate", "GetItemUpdateProgress", "SetUserItemVote", "GetUserItemVote", "AddItemToFavorites", "RemoveItemFromFavorites", "SubscribeItem", "UnsubscribeItem", "GetNumSubscribedItems", "GetSubscribedItems", "GetItemState", "GetItemInstallInfo", "GetItemDownloadInfo", "DownloadItem", "BInitWorkshopForGameServer", "SuspendDownloads", "StartPlaytimeTracking", "StopPlaytimeTracking", "StopPlaytimeTrackingForAllItems", "AddDependency", "RemoveDependency", "AddAppDependency", "RemoveAppDependency", "GetAppDependencies", "DeleteItem" };
++static const unsigned char a160[] = { 28, 20, 20, 8, 8, 16, 12, 24, 24, 20, 20, 20, 20, 12, 36, 12, 24, 32, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 12, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 8, 12, 16, 16, 12, 16, 16, 12, 12, 16, 12, 8, 12, 12, 8, 8, 0, 8, 8, 24, 16, 12, 8, 4, 8, 8, 0, 16, 16, 12, 12, 8, 8 };
++static const char *const m161[] = { "CreateQueryUserUGCRequest", "CreateQueryAllUGCRequest_2", "CreateQueryAllUGCRequest", "CreateQueryUGCDetailsRequest", "SendQueryUGCRequest", "GetQueryUGCResult", "GetQueryUGCNumTags", "GetQueryUGCTag", "GetQueryUGCTagDisplayName", "GetQueryUGCPreviewURL", "GetQueryUGCMetadata", "GetQueryUGCChildren", "GetQueryUGCStatistic", "GetQueryUGCNumAdditionalPreviews", "GetQueryUGCAdditionalPreview", "GetQueryUGCNumKeyValueTags", "GetQueryUGCKeyValueTag_2", "GetQueryUGCKeyValueTag", "ReleaseQueryUGCRequest", "AddRequiredTag", "AddRequiredTagGroup", "AddExcludedTag", "SetReturnOnlyIDs", "SetReturnKeyValueTags", "SetReturnLongDescription", "SetReturnMetadata", "SetReturnChildren", "SetReturnAdditionalPreviews", "SetReturnTotalOnly", "SetReturnPlaytimeStats", "SetLanguage", "SetAllowCachedResponse", "SetCloudFileNameFilter", "SetMatchAnyTag", "SetSearchText", "SetRankedByTrendDays", "SetTimeCreatedDateRange", "SetTimeUpdatedDateRange", "AddRequiredKeyValueTag", "RequestUGCDetails", "CreateItem", "StartItemUpdate", "SetItemTitle", "SetItemDescription", "SetItemUpdateLanguage", "SetItemMetadata", "SetItemVisibility", "SetItemTags", "SetItemContent", "SetItemPreview", "SetAllowLegacyUpload", "RemoveAllItemKeyValueTags", "RemoveItemKeyValueTags", "AddItemKeyValueTag", "AddItemPreviewFile", "AddItemPreviewVideo", "UpdateItemPreviewFile", "UpdateItemPreviewVideo", "RemoveItemPreview", "SubmitItemUpdate", "GetItemUpdateProgress", "SetUserItemVote", "GetUserItemVote", "AddItemToFavorites", "RemoveItemFromFavorites", "SubscribeItem", "UnsubscribeItem", "GetNumSubscribedItems", "GetSubscribedItems", "GetItemState", "GetItemInstallInfo", "GetItemDownloadInfo", "DownloadItem", "BInitWorkshopForGameServer", "SuspendDownloads", "StartPlaytimeTracking", "StopPlaytimeTracking", "StopPlaytimeTrackingForAllItems", "AddDependency", "RemoveDependency", "AddAppDependency", "RemoveAppDependency", "GetAppDependencies", "DeleteItem", "ShowWorkshopEULA", "GetWorkshopEULAStatus" };
++static const unsigned char a161[] = { 28, 20, 20, 8, 8, 16, 12, 24, 24, 20, 20, 20, 20, 12, 36, 12, 24, 32, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 16, 16, 12, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 8, 12, 16, 16, 12, 16, 16, 12, 12, 16, 12, 8, 12, 12, 8, 8, 0, 8, 8, 24, 16, 12, 8, 4, 8, 8, 0, 16, 16, 12, 12, 8, 8, 0, 0 };
++static const char *const m162[] = { "CreateQueryUserUGCRequest", "CreateQueryAllUGCRequest_2", "CreateQueryAllUGCRequest", "CreateQueryUGCDetailsRequest", "SendQueryUGCRequest", "GetQueryUGCResult", "GetQueryUGCNumTags", "GetQueryUGCTag", "GetQueryUGCTagDisplayName", "GetQueryUGCPreviewURL", "GetQueryUGCMetadata", "GetQueryUGCChildren", "GetQueryUGCStatistic", "GetQueryUGCNumAdditionalPreviews", "GetQueryUGCAdditionalPreview", "GetQueryUGCNumKeyValueTags", "GetQueryUGCKeyValueTag_2", "GetQueryUGCKeyValueTag", "GetQueryUGCContentDescriptors", "ReleaseQueryUGCRequest", "AddRequiredTag", "AddRequiredTagGroup", "AddExcludedTag", "SetReturnOnlyIDs", "SetReturnKeyValueTags", "SetReturnLongDescription", "SetReturnMetadata", "SetReturnChildren", "SetReturnAdditionalPreviews", "SetReturnTotalOnly", "SetReturnPlaytimeStats", "SetLanguage", "SetAllowCachedResponse", "SetCloudFileNameFilter", "SetMatchAnyTag", "SetSearchText", "SetRankedByTrendDays", "SetTimeCreatedDateRange", "SetTimeUpdatedDateRange", "AddRequiredKeyValueTag", "RequestUGCDetails", "CreateItem", "StartItemUpdate", "SetItemTitle", "SetItemDescription", "SetItemUpdateLanguage", "SetItemMetadata", "SetItemVisibility", "SetItemTags", "SetItemContent", "SetItemPreview", "SetAllowLegacyUpload", "RemoveAllItemKeyValueTags", "RemoveItemKeyValueTags", "AddItemKeyValueTag", "AddItemPreviewFile", "AddItemPreviewVideo", "UpdateItemPreviewFile", "UpdateItemPreviewVideo", "RemoveItemPreview", "AddContentDescriptor", "RemoveContentDescriptor", "SubmitItemUpdate", "GetItemUpdateProgress", "SetUserItemVote", "GetUserItemVote", "AddItemToFavorites", "RemoveItemFromFavorites", "SubscribeItem", "UnsubscribeItem", "GetNumSubscribedItems", "GetSubscribedItems", "GetItemState", "GetItemInstallInfo", "GetItemDownloadInfo", "DownloadItem", "BInitWorkshopForGameServer", "SuspendDownloads", "StartPlaytimeTracking", "StopPlaytimeTracking", "StopPlaytimeTrackingForAllItems", "AddDependency", "RemoveDependency", "AddAppDependency", "RemoveAppDependency", "GetAppDependencies", "DeleteItem", "ShowWorkshopEULA", "GetWorkshopEULAStatus" };
++static const unsigned char a162[] = { 28, 20, 20, 8, 8, 16, 12, 24, 24, 20, 20, 20, 20, 12, 36, 12, 24, 32, 20, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 16, 16, 12, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 8, 12, 16, 16, 12, 16, 16, 12, 12, 12, 12, 16, 12, 8, 12, 12, 8, 8, 0, 8, 8, 24, 16, 12, 8, 4, 8, 8, 0, 16, 16, 12, 12, 8, 8, 0, 0 };
++static const char *const m163[] = { "CreateQueryUserUGCRequest", "CreateQueryAllUGCRequest_2", "CreateQueryAllUGCRequest", "CreateQueryUGCDetailsRequest", "SendQueryUGCRequest", "GetQueryUGCResult", "GetQueryUGCNumTags", "GetQueryUGCTag", "GetQueryUGCTagDisplayName", "GetQueryUGCPreviewURL", "GetQueryUGCMetadata", "GetQueryUGCChildren", "GetQueryUGCStatistic", "GetQueryUGCNumAdditionalPreviews", "GetQueryUGCAdditionalPreview", "GetQueryUGCNumKeyValueTags", "GetQueryUGCKeyValueTag_2", "GetQueryUGCKeyValueTag", "GetQueryUGCContentDescriptors", "ReleaseQueryUGCRequest", "AddRequiredTag", "AddRequiredTagGroup", "AddExcludedTag", "SetReturnOnlyIDs", "SetReturnKeyValueTags", "SetReturnLongDescription", "SetReturnMetadata", "SetReturnChildren", "SetReturnAdditionalPreviews", "SetReturnTotalOnly", "SetReturnPlaytimeStats", "SetLanguage", "SetAllowCachedResponse", "SetCloudFileNameFilter", "SetMatchAnyTag", "SetSearchText", "SetRankedByTrendDays", "SetTimeCreatedDateRange", "SetTimeUpdatedDateRange", "AddRequiredKeyValueTag", "RequestUGCDetails", "CreateItem", "StartItemUpdate", "SetItemTitle", "SetItemDescription", "SetItemUpdateLanguage", "SetItemMetadata", "SetItemVisibility", "SetItemTags", "SetItemContent", "SetItemPreview", "SetAllowLegacyUpload", "RemoveAllItemKeyValueTags", "RemoveItemKeyValueTags", "AddItemKeyValueTag", "AddItemPreviewFile", "AddItemPreviewVideo", "UpdateItemPreviewFile", "UpdateItemPreviewVideo", "RemoveItemPreview", "AddContentDescriptor", "RemoveContentDescriptor", "SubmitItemUpdate", "GetItemUpdateProgress", "SetUserItemVote", "GetUserItemVote", "AddItemToFavorites", "RemoveItemFromFavorites", "SubscribeItem", "UnsubscribeItem", "GetNumSubscribedItems", "GetSubscribedItems", "GetItemState", "GetItemInstallInfo", "GetItemDownloadInfo", "DownloadItem", "BInitWorkshopForGameServer", "SuspendDownloads", "StartPlaytimeTracking", "StopPlaytimeTracking", "StopPlaytimeTrackingForAllItems", "AddDependency", "RemoveDependency", "AddAppDependency", "RemoveAppDependency", "GetAppDependencies", "DeleteItem", "ShowWorkshopEULA", "GetWorkshopEULAStatus", "GetUserContentDescriptorPreferences" };
++static const unsigned char a163[] = { 28, 20, 20, 8, 8, 16, 12, 24, 24, 20, 20, 20, 20, 12, 36, 12, 24, 32, 20, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 16, 16, 12, 8, 12, 12, 12, 12, 12, 12, 16, 12, 12, 12, 8, 12, 16, 16, 12, 16, 16, 12, 12, 12, 12, 16, 12, 8, 12, 12, 8, 8, 0, 8, 8, 24, 16, 12, 8, 4, 8, 8, 0, 16, 16, 12, 12, 8, 8, 0, 0, 8 };
++static const char *const m164[] = { "CreateQueryUserUGCRequest", "CreateQueryAllUGCRequest_2", "CreateQueryAllUGCRequest", "CreateQueryUGCDetailsRequest", "SendQueryUGCRequest", "GetQueryUGCResult", "GetQueryUGCNumTags", "GetQueryUGCTag", "GetQueryUGCTagDisplayName", "GetQueryUGCPreviewURL", "GetQueryUGCMetadata", "GetQueryUGCChildren", "GetQueryUGCStatistic", "GetQueryUGCNumAdditionalPreviews", "GetQueryUGCAdditionalPreview", "GetQueryUGCNumKeyValueTags", "GetQueryUGCKeyValueTag_2", "GetQueryUGCKeyValueTag", "GetNumSupportedGameVersions", "GetSupportedGameVersionData", "GetQueryUGCContentDescriptors", "ReleaseQueryUGCRequest", "AddRequiredTag", "AddRequiredTagGroup", "AddExcludedTag", "SetReturnOnlyIDs", "SetReturnKeyValueTags", "SetReturnLongDescription", "SetReturnMetadata", "SetReturnChildren", "SetReturnAdditionalPreviews", "SetReturnTotalOnly", "SetReturnPlaytimeStats", "SetLanguage", "SetAllowCachedResponse", "SetAdminQuery", "SetCloudFileNameFilter", "SetMatchAnyTag", "SetSearchText", "SetRankedByTrendDays", "SetTimeCreatedDateRange", "SetTimeUpdatedDateRange", "AddRequiredKeyValueTag", "RequestUGCDetails", "CreateItem", "StartItemUpdate", "SetItemTitle", "SetItemDescription", "SetItemUpdateLanguage", "SetItemMetadata", "SetItemVisibility", "SetItemTags", "SetItemContent", "SetItemPreview", "SetAllowLegacyUpload", "RemoveAllItemKeyValueTags", "RemoveItemKeyValueTags", "AddItemKeyValueTag", "AddItemPreviewFile", "AddItemPreviewVideo", "UpdateItemPreviewFile", "UpdateItemPreviewVideo", "RemoveItemPreview", "AddContentDescriptor", "RemoveContentDescriptor", "SetRequiredGameVersions", "SubmitItemUpdate", "GetItemUpdateProgress", "SetUserItemVote", "GetUserItemVote", "AddItemToFavorites", "RemoveItemFromFavorites", "SubscribeItem", "UnsubscribeItem", "GetNumSubscribedItems", "GetSubscribedItems", "GetItemState", "GetItemInstallInfo", "GetItemDownloadInfo", "DownloadItem", "BInitWorkshopForGameServer", "SuspendDownloads", "StartPlaytimeTracking", "StopPlaytimeTracking", "StopPlaytimeTrackingForAllItems", "AddDependency", "RemoveDependency", "AddAppDependency", "RemoveAppDependency", "GetAppDependencies", "DeleteItem", "ShowWorkshopEULA", "GetWorkshopEULAStatus", "GetUserContentDescriptorPreferences" };
++static const unsigned char a164[] = { 28, 20, 20, 8, 8, 16, 12, 24, 24, 20, 20, 20, 20, 12, 36, 12, 24, 32, 12, 28, 20, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 16, 16, 12, 8, 12, 12, 12, 12, 12, 12, 16, 12, 12, 12, 8, 12, 16, 16, 12, 16, 16, 12, 12, 12, 16, 12, 16, 12, 8, 12, 12, 8, 8, 0, 8, 8, 24, 16, 12, 8, 4, 8, 8, 0, 16, 16, 12, 12, 8, 8, 0, 0, 8 };
++static const char *const m165[] = { "CreateQueryUserUGCRequest", "CreateQueryAllUGCRequest_2", "CreateQueryAllUGCRequest", "CreateQueryUGCDetailsRequest", "SendQueryUGCRequest", "GetQueryUGCResult", "GetQueryUGCNumTags", "GetQueryUGCTag", "GetQueryUGCTagDisplayName", "GetQueryUGCPreviewURL", "GetQueryUGCMetadata", "GetQueryUGCChildren", "GetQueryUGCStatistic", "GetQueryUGCNumAdditionalPreviews", "GetQueryUGCAdditionalPreview", "GetQueryUGCNumKeyValueTags", "GetQueryUGCKeyValueTag_2", "GetQueryUGCKeyValueTag", "GetNumSupportedGameVersions", "GetSupportedGameVersionData", "GetQueryUGCContentDescriptors", "ReleaseQueryUGCRequest", "AddRequiredTag", "AddRequiredTagGroup", "AddExcludedTag", "SetReturnOnlyIDs", "SetReturnKeyValueTags", "SetReturnLongDescription", "SetReturnMetadata", "SetReturnChildren", "SetReturnAdditionalPreviews", "SetReturnTotalOnly", "SetReturnPlaytimeStats", "SetLanguage", "SetAllowCachedResponse", "SetAdminQuery", "SetCloudFileNameFilter", "SetMatchAnyTag", "SetSearchText", "SetRankedByTrendDays", "SetTimeCreatedDateRange", "SetTimeUpdatedDateRange", "AddRequiredKeyValueTag", "RequestUGCDetails", "CreateItem", "StartItemUpdate", "SetItemTitle", "SetItemDescription", "SetItemUpdateLanguage", "SetItemMetadata", "SetItemVisibility", "SetItemTags", "SetItemContent", "SetItemPreview", "SetAllowLegacyUpload", "RemoveAllItemKeyValueTags", "RemoveItemKeyValueTags", "AddItemKeyValueTag", "AddItemPreviewFile", "AddItemPreviewVideo", "UpdateItemPreviewFile", "UpdateItemPreviewVideo", "RemoveItemPreview", "AddContentDescriptor", "RemoveContentDescriptor", "SetRequiredGameVersions", "SubmitItemUpdate", "GetItemUpdateProgress", "SetUserItemVote", "GetUserItemVote", "AddItemToFavorites", "RemoveItemFromFavorites", "SubscribeItem", "UnsubscribeItem", "GetNumSubscribedItems", "GetSubscribedItems", "GetItemState", "GetItemInstallInfo", "GetItemDownloadInfo", "DownloadItem", "BInitWorkshopForGameServer", "SuspendDownloads", "StartPlaytimeTracking", "StopPlaytimeTracking", "StopPlaytimeTrackingForAllItems", "AddDependency", "RemoveDependency", "AddAppDependency", "RemoveAppDependency", "GetAppDependencies", "DeleteItem", "ShowWorkshopEULA", "GetWorkshopEULAStatus", "GetUserContentDescriptorPreferences", "SetItemsDisabledLocally", "SetSubscriptionsLoadOrder" };
++static const unsigned char a165[] = { 28, 20, 20, 8, 8, 16, 12, 24, 24, 20, 20, 20, 20, 12, 36, 12, 24, 32, 12, 28, 20, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 16, 16, 12, 8, 12, 12, 12, 12, 12, 12, 16, 12, 12, 12, 8, 12, 16, 16, 12, 16, 16, 12, 12, 12, 16, 12, 16, 12, 8, 12, 12, 8, 8, 4, 12, 8, 24, 16, 12, 8, 4, 8, 8, 0, 16, 16, 12, 12, 8, 8, 0, 0, 8, 12, 8 };
 +static const char *const m166[] = { "SendMethod", "GetMethodResponseInfo", "GetMethodResponseData", "ReleaseMethod", "SendNotification" };
 +static const unsigned char a166[] = { 20, 16, 20, 8, 12 };
 +static const char *const m167[] = { "GetHSteamUser", "LogOn", "LogOff", "BLoggedOn", "GetLogonState", "BConnected", "GetSteamID", "IsVACBanned", "RequireShowVACBannedMessage", "AcknowledgeVACBanning", "NClientGameIDAdd", "RemoveClientGame", "SetClientGameServer", "SetSteam2Ticket", "AddServerNetAddress", "SetEmail", "GetSteamGameConnectToken", "SetRegistryString", "GetRegistryString", "SetRegistryInt", "GetRegistryInt", "InitiateGameConnection", "TerminateGameConnection", "SetSelfAsPrimaryChatDestination", "IsPrimaryChatDestination", "RequestLegacyCDKey" };
@@ -420,31 +446,31 @@ new file mode 100644
 +static const unsigned char a185[] = { 0, 0, 4, 28, 8, 16, 8, 0, 0, 12, 36, 24, 0, 16, 16, 8, 4, 12, 0, 16, 8, 12, 8, 0, 4, 0, 0, 0, 0, 0, 0, 4 };
 +static const char *const m186[] = { "GetHSteamUser", "BLoggedOn", "GetSteamID", "InitiateGameConnection_DEPRECATED", "TerminateGameConnection_DEPRECATED", "TrackAppUsageEvent", "GetUserDataFolder", "StartVoiceRecording", "StopVoiceRecording", "GetAvailableVoice", "GetVoice", "DecompressVoice", "GetVoiceOptimalSampleRate", "GetAuthSessionTicket", "GetAuthTicketForWebApi", "BeginAuthSession", "EndAuthSession", "CancelAuthTicket", "UserHasLicenseForApp", "BIsBehindNAT", "AdvertiseGame", "RequestEncryptedAppTicket", "GetEncryptedAppTicket", "GetGameBadgeLevel", "GetPlayerSteamLevel", "RequestStoreAuthURL", "BIsPhoneVerified", "BIsTwoFactorEnabled", "BIsPhoneIdentifying", "BIsPhoneRequiringVerification", "GetMarketEligibility", "GetDurationControl", "BSetDurationControlOnlineState" };
 +static const unsigned char a186[] = { 0, 0, 4, 28, 8, 16, 8, 0, 0, 12, 36, 24, 0, 16, 4, 16, 8, 4, 12, 0, 16, 8, 12, 8, 0, 4, 0, 0, 0, 0, 0, 0, 4 };
-+static const char *const m187[] = { "GetNumStats", "GetStatName", "GetStatType", "GetNumAchievements", "GetAchievementName", "GetNumGroupAchievements", "GetGroupAchievementName", "RequestCurrentStats", "GetStat", "GetStat_2", "SetStat", "SetStat_2", "UpdateAvgRateStat", "GetAchievement", "GetGroupAchievement", "SetAchievement", "SetGroupAchievement", "StoreStats", "ClearAchievement", "ClearGroupAchievement", "GetAchievementIcon", "GetAchievementDisplayAttribute" };
++static const char *const m187[] = { "GetNumStats", "GetStatName", "GetStatType", "GetNumAchievements", "GetAchievementName", "GetNumGroupAchievements", "GetGroupAchievementName", "RequestCurrentStats", "GetStat_2", "GetStat", "SetStat_2", "SetStat", "UpdateAvgRateStat", "GetAchievement", "GetGroupAchievement", "SetAchievement", "SetGroupAchievement", "StoreStats", "ClearAchievement", "ClearGroupAchievement", "GetAchievementIcon", "GetAchievementDisplayAttribute" };
 +static const unsigned char a187[] = { 8, 12, 12, 8, 12, 8, 12, 8, 16, 16, 16, 16, 24, 16, 16, 12, 12, 8, 12, 12, 12, 16 };
-+static const char *const m188[] = { "GetNumStats", "GetStatName", "GetStatType", "GetNumAchievements", "GetAchievementName", "RequestCurrentStats", "GetStat", "GetStat_2", "SetStat", "SetStat_2", "UpdateAvgRateStat", "GetAchievement", "SetAchievement", "ClearAchievement", "StoreStats", "GetAchievementIcon", "GetAchievementDisplayAttribute", "IndicateAchievementProgress" };
++static const char *const m188[] = { "GetNumStats", "GetStatName", "GetStatType", "GetNumAchievements", "GetAchievementName", "RequestCurrentStats", "GetStat_2", "GetStat", "SetStat_2", "SetStat", "UpdateAvgRateStat", "GetAchievement", "SetAchievement", "ClearAchievement", "StoreStats", "GetAchievementIcon", "GetAchievementDisplayAttribute", "IndicateAchievementProgress" };
 +static const unsigned char a188[] = { 8, 12, 12, 8, 12, 8, 16, 16, 16, 16, 24, 16, 12, 12, 8, 12, 16, 20 };
-+static const char *const m189[] = { "RequestCurrentStats", "GetStat", "GetStat_2", "SetStat", "SetStat_2", "UpdateAvgRateStat", "GetAchievement", "SetAchievement", "ClearAchievement", "StoreStats", "GetAchievementIcon", "GetAchievementDisplayAttribute", "IndicateAchievementProgress" };
++static const char *const m189[] = { "RequestCurrentStats", "GetStat_2", "GetStat", "SetStat_2", "SetStat", "UpdateAvgRateStat", "GetAchievement", "SetAchievement", "ClearAchievement", "StoreStats", "GetAchievementIcon", "GetAchievementDisplayAttribute", "IndicateAchievementProgress" };
 +static const unsigned char a189[] = { 0, 8, 8, 8, 8, 16, 8, 4, 4, 0, 4, 8, 12 };
-+static const char *const m190[] = { "RequestCurrentStats", "GetStat", "GetStat_2", "SetStat", "SetStat_2", "UpdateAvgRateStat", "GetAchievement", "SetAchievement", "ClearAchievement", "StoreStats", "GetAchievementIcon", "GetAchievementDisplayAttribute", "IndicateAchievementProgress", "RequestUserStats", "GetUserStat", "GetUserStat_2", "GetUserAchievement" };
++static const char *const m190[] = { "RequestCurrentStats", "GetStat_2", "GetStat", "SetStat_2", "SetStat", "UpdateAvgRateStat", "GetAchievement", "SetAchievement", "ClearAchievement", "StoreStats", "GetAchievementIcon", "GetAchievementDisplayAttribute", "IndicateAchievementProgress", "RequestUserStats", "GetUserStat_2", "GetUserStat", "GetUserAchievement" };
 +static const unsigned char a190[] = { 0, 8, 8, 8, 8, 16, 8, 4, 4, 0, 4, 8, 12, 8, 16, 16, 16 };
-+static const char *const m191[] = { "RequestCurrentStats", "GetStat", "GetStat_2", "SetStat", "SetStat_2", "UpdateAvgRateStat", "GetAchievement", "SetAchievement", "ClearAchievement", "StoreStats", "GetAchievementIcon", "GetAchievementDisplayAttribute", "IndicateAchievementProgress", "RequestUserStats", "GetUserStat", "GetUserStat_2", "GetUserAchievement", "ResetAllStats", "FindOrCreateLeaderboard", "FindLeaderboard", "GetLeaderboardName", "GetLeaderboardEntryCount", "GetLeaderboardSortMethod", "GetLeaderboardDisplayType", "DownloadLeaderboardEntries", "GetDownloadedLeaderboardEntry", "UploadLeaderboardScore" };
++static const char *const m191[] = { "RequestCurrentStats", "GetStat_2", "GetStat", "SetStat_2", "SetStat", "UpdateAvgRateStat", "GetAchievement", "SetAchievement", "ClearAchievement", "StoreStats", "GetAchievementIcon", "GetAchievementDisplayAttribute", "IndicateAchievementProgress", "RequestUserStats", "GetUserStat_2", "GetUserStat", "GetUserAchievement", "ResetAllStats", "FindOrCreateLeaderboard", "FindLeaderboard", "GetLeaderboardName", "GetLeaderboardEntryCount", "GetLeaderboardSortMethod", "GetLeaderboardDisplayType", "DownloadLeaderboardEntries", "GetDownloadedLeaderboardEntry", "UploadLeaderboardScore" };
 +static const unsigned char a191[] = { 0, 8, 8, 8, 8, 16, 8, 4, 4, 0, 4, 8, 12, 8, 16, 16, 16, 4, 12, 4, 8, 8, 8, 8, 20, 24, 20 };
-+static const char *const m192[] = { "RequestCurrentStats", "GetStat", "GetStat_2", "SetStat", "SetStat_2", "UpdateAvgRateStat", "GetAchievement", "SetAchievement", "ClearAchievement", "StoreStats", "GetAchievementIcon", "GetAchievementDisplayAttribute", "IndicateAchievementProgress", "RequestUserStats", "GetUserStat", "GetUserStat_2", "GetUserAchievement", "ResetAllStats", "FindOrCreateLeaderboard", "FindLeaderboard", "GetLeaderboardName", "GetLeaderboardEntryCount", "GetLeaderboardSortMethod", "GetLeaderboardDisplayType", "DownloadLeaderboardEntries", "GetDownloadedLeaderboardEntry", "UploadLeaderboardScore", "GetNumberOfCurrentPlayers" };
++static const char *const m192[] = { "RequestCurrentStats", "GetStat_2", "GetStat", "SetStat_2", "SetStat", "UpdateAvgRateStat", "GetAchievement", "SetAchievement", "ClearAchievement", "StoreStats", "GetAchievementIcon", "GetAchievementDisplayAttribute", "IndicateAchievementProgress", "RequestUserStats", "GetUserStat_2", "GetUserStat", "GetUserAchievement", "ResetAllStats", "FindOrCreateLeaderboard", "FindLeaderboard", "GetLeaderboardName", "GetLeaderboardEntryCount", "GetLeaderboardSortMethod", "GetLeaderboardDisplayType", "DownloadLeaderboardEntries", "GetDownloadedLeaderboardEntry", "UploadLeaderboardScore", "GetNumberOfCurrentPlayers" };
 +static const unsigned char a192[] = { 0, 8, 8, 8, 8, 16, 8, 4, 4, 0, 4, 8, 12, 8, 16, 16, 16, 4, 12, 4, 8, 8, 8, 8, 20, 24, 24, 0 };
-+static const char *const m193[] = { "RequestCurrentStats", "GetStat", "GetStat_2", "SetStat", "SetStat_2", "UpdateAvgRateStat", "GetAchievement", "SetAchievement", "ClearAchievement", "GetAchievementAndUnlockTime", "StoreStats", "GetAchievementIcon", "GetAchievementDisplayAttribute", "IndicateAchievementProgress", "RequestUserStats", "GetUserStat", "GetUserStat_2", "GetUserAchievement", "GetUserAchievementAndUnlockTime", "ResetAllStats", "FindOrCreateLeaderboard", "FindLeaderboard", "GetLeaderboardName", "GetLeaderboardEntryCount", "GetLeaderboardSortMethod", "GetLeaderboardDisplayType", "DownloadLeaderboardEntries", "GetDownloadedLeaderboardEntry", "UploadLeaderboardScore", "GetNumberOfCurrentPlayers" };
++static const char *const m193[] = { "RequestCurrentStats", "GetStat_2", "GetStat", "SetStat_2", "SetStat", "UpdateAvgRateStat", "GetAchievement", "SetAchievement", "ClearAchievement", "GetAchievementAndUnlockTime", "StoreStats", "GetAchievementIcon", "GetAchievementDisplayAttribute", "IndicateAchievementProgress", "RequestUserStats", "GetUserStat_2", "GetUserStat", "GetUserAchievement", "GetUserAchievementAndUnlockTime", "ResetAllStats", "FindOrCreateLeaderboard", "FindLeaderboard", "GetLeaderboardName", "GetLeaderboardEntryCount", "GetLeaderboardSortMethod", "GetLeaderboardDisplayType", "DownloadLeaderboardEntries", "GetDownloadedLeaderboardEntry", "UploadLeaderboardScore", "GetNumberOfCurrentPlayers" };
 +static const unsigned char a193[] = { 0, 8, 8, 8, 8, 16, 8, 4, 4, 12, 0, 4, 8, 12, 8, 16, 16, 16, 20, 4, 12, 4, 8, 8, 8, 8, 20, 24, 24, 0 };
-+static const char *const m194[] = { "RequestCurrentStats", "GetStat", "GetStat_2", "SetStat", "SetStat_2", "UpdateAvgRateStat", "GetAchievement", "SetAchievement", "ClearAchievement", "GetAchievementAndUnlockTime", "StoreStats", "GetAchievementIcon", "GetAchievementDisplayAttribute", "IndicateAchievementProgress", "RequestUserStats", "GetUserStat", "GetUserStat_2", "GetUserAchievement", "GetUserAchievementAndUnlockTime", "ResetAllStats", "FindOrCreateLeaderboard", "FindLeaderboard", "GetLeaderboardName", "GetLeaderboardEntryCount", "GetLeaderboardSortMethod", "GetLeaderboardDisplayType", "DownloadLeaderboardEntries", "GetDownloadedLeaderboardEntry", "UploadLeaderboardScore", "AttachLeaderboardUGC", "GetNumberOfCurrentPlayers" };
++static const char *const m194[] = { "RequestCurrentStats", "GetStat_2", "GetStat", "SetStat_2", "SetStat", "UpdateAvgRateStat", "GetAchievement", "SetAchievement", "ClearAchievement", "GetAchievementAndUnlockTime", "StoreStats", "GetAchievementIcon", "GetAchievementDisplayAttribute", "IndicateAchievementProgress", "RequestUserStats", "GetUserStat_2", "GetUserStat", "GetUserAchievement", "GetUserAchievementAndUnlockTime", "ResetAllStats", "FindOrCreateLeaderboard", "FindLeaderboard", "GetLeaderboardName", "GetLeaderboardEntryCount", "GetLeaderboardSortMethod", "GetLeaderboardDisplayType", "DownloadLeaderboardEntries", "GetDownloadedLeaderboardEntry", "UploadLeaderboardScore", "AttachLeaderboardUGC", "GetNumberOfCurrentPlayers" };
 +static const unsigned char a194[] = { 0, 8, 8, 8, 8, 16, 8, 4, 4, 12, 0, 4, 8, 12, 8, 16, 16, 16, 20, 4, 12, 4, 8, 8, 8, 8, 20, 24, 24, 16, 0 };
-+static const char *const m195[] = { "RequestCurrentStats", "GetStat", "GetStat_2", "SetStat", "SetStat_2", "UpdateAvgRateStat", "GetAchievement", "SetAchievement", "ClearAchievement", "GetAchievementAndUnlockTime", "StoreStats", "GetAchievementIcon", "GetAchievementDisplayAttribute", "IndicateAchievementProgress", "RequestUserStats", "GetUserStat", "GetUserStat_2", "GetUserAchievement", "GetUserAchievementAndUnlockTime", "ResetAllStats", "FindOrCreateLeaderboard", "FindLeaderboard", "GetLeaderboardName", "GetLeaderboardEntryCount", "GetLeaderboardSortMethod", "GetLeaderboardDisplayType", "DownloadLeaderboardEntries", "DownloadLeaderboardEntriesForUsers", "GetDownloadedLeaderboardEntry", "UploadLeaderboardScore", "AttachLeaderboardUGC", "GetNumberOfCurrentPlayers" };
++static const char *const m195[] = { "RequestCurrentStats", "GetStat_2", "GetStat", "SetStat_2", "SetStat", "UpdateAvgRateStat", "GetAchievement", "SetAchievement", "ClearAchievement", "GetAchievementAndUnlockTime", "StoreStats", "GetAchievementIcon", "GetAchievementDisplayAttribute", "IndicateAchievementProgress", "RequestUserStats", "GetUserStat_2", "GetUserStat", "GetUserAchievement", "GetUserAchievementAndUnlockTime", "ResetAllStats", "FindOrCreateLeaderboard", "FindLeaderboard", "GetLeaderboardName", "GetLeaderboardEntryCount", "GetLeaderboardSortMethod", "GetLeaderboardDisplayType", "DownloadLeaderboardEntries", "DownloadLeaderboardEntriesForUsers", "GetDownloadedLeaderboardEntry", "UploadLeaderboardScore", "AttachLeaderboardUGC", "GetNumberOfCurrentPlayers" };
 +static const unsigned char a195[] = { 0, 8, 8, 8, 8, 16, 8, 4, 4, 12, 0, 4, 8, 12, 8, 16, 16, 16, 20, 4, 12, 4, 8, 8, 8, 8, 20, 16, 24, 24, 16, 0 };
-+static const char *const m196[] = { "RequestCurrentStats", "GetStat", "GetStat_2", "SetStat", "SetStat_2", "UpdateAvgRateStat", "GetAchievement", "SetAchievement", "ClearAchievement", "GetAchievementAndUnlockTime", "StoreStats", "GetAchievementIcon", "GetAchievementDisplayAttribute", "IndicateAchievementProgress", "RequestUserStats", "GetUserStat", "GetUserStat_2", "GetUserAchievement", "GetUserAchievementAndUnlockTime", "ResetAllStats", "FindOrCreateLeaderboard", "FindLeaderboard", "GetLeaderboardName", "GetLeaderboardEntryCount", "GetLeaderboardSortMethod", "GetLeaderboardDisplayType", "DownloadLeaderboardEntries", "DownloadLeaderboardEntriesForUsers", "GetDownloadedLeaderboardEntry", "UploadLeaderboardScore", "AttachLeaderboardUGC", "GetNumberOfCurrentPlayers", "RequestGlobalAchievementPercentages", "GetMostAchievedAchievementInfo", "GetNextMostAchievedAchievementInfo", "GetAchievementAchievedPercent", "RequestGlobalStats", "GetGlobalStat", "GetGlobalStat_2", "GetGlobalStatHistory", "GetGlobalStatHistory_2", "InstallPS3Trophies", "GetTrophySpaceRequiredBeforeInstall", "SetUserStatsData", "GetUserStatsData" };
++static const char *const m196[] = { "RequestCurrentStats", "GetStat_2", "GetStat", "SetStat_2", "SetStat", "UpdateAvgRateStat", "GetAchievement", "SetAchievement", "ClearAchievement", "GetAchievementAndUnlockTime", "StoreStats", "GetAchievementIcon", "GetAchievementDisplayAttribute", "IndicateAchievementProgress", "RequestUserStats", "GetUserStat_2", "GetUserStat", "GetUserAchievement", "GetUserAchievementAndUnlockTime", "ResetAllStats", "FindOrCreateLeaderboard", "FindLeaderboard", "GetLeaderboardName", "GetLeaderboardEntryCount", "GetLeaderboardSortMethod", "GetLeaderboardDisplayType", "DownloadLeaderboardEntries", "DownloadLeaderboardEntriesForUsers", "GetDownloadedLeaderboardEntry", "UploadLeaderboardScore", "AttachLeaderboardUGC", "GetNumberOfCurrentPlayers", "RequestGlobalAchievementPercentages", "GetMostAchievedAchievementInfo", "GetNextMostAchievedAchievementInfo", "GetAchievementAchievedPercent", "RequestGlobalStats", "GetGlobalStat_2", "GetGlobalStat", "GetGlobalStatHistory_2", "GetGlobalStatHistory", "InstallPS3Trophies", "GetTrophySpaceRequiredBeforeInstall", "SetUserStatsData", "GetUserStatsData" };
 +static const unsigned char a196[] = { 0, 8, 8, 8, 8, 16, 8, 4, 4, 12, 0, 4, 8, 12, 8, 16, 16, 16, 20, 4, 12, 4, 8, 8, 8, 8, 20, 16, 24, 24, 16, 0, 0, 16, 20, 8, 4, 8, 8, 12, 12, 0, 0, 8, 12 };
-+static const char *const m197[] = { "RequestCurrentStats", "GetStat", "GetStat_2", "SetStat", "SetStat_2", "UpdateAvgRateStat", "GetAchievement", "SetAchievement", "ClearAchievement", "GetAchievementAndUnlockTime", "StoreStats", "GetAchievementIcon", "GetAchievementDisplayAttribute", "IndicateAchievementProgress", "GetNumAchievements", "GetAchievementName", "RequestUserStats", "GetUserStat", "GetUserStat_2", "GetUserAchievement", "GetUserAchievementAndUnlockTime", "ResetAllStats", "FindOrCreateLeaderboard", "FindLeaderboard", "GetLeaderboardName", "GetLeaderboardEntryCount", "GetLeaderboardSortMethod", "GetLeaderboardDisplayType", "DownloadLeaderboardEntries", "DownloadLeaderboardEntriesForUsers", "GetDownloadedLeaderboardEntry", "UploadLeaderboardScore", "AttachLeaderboardUGC", "GetNumberOfCurrentPlayers", "RequestGlobalAchievementPercentages", "GetMostAchievedAchievementInfo", "GetNextMostAchievedAchievementInfo", "GetAchievementAchievedPercent", "RequestGlobalStats", "GetGlobalStat", "GetGlobalStat_2", "GetGlobalStatHistory", "GetGlobalStatHistory_2", "InstallPS3Trophies", "GetTrophySpaceRequiredBeforeInstall", "SetUserStatsData", "GetUserStatsData" };
++static const char *const m197[] = { "RequestCurrentStats", "GetStat_2", "GetStat", "SetStat_2", "SetStat", "UpdateAvgRateStat", "GetAchievement", "SetAchievement", "ClearAchievement", "GetAchievementAndUnlockTime", "StoreStats", "GetAchievementIcon", "GetAchievementDisplayAttribute", "IndicateAchievementProgress", "GetNumAchievements", "GetAchievementName", "RequestUserStats", "GetUserStat_2", "GetUserStat", "GetUserAchievement", "GetUserAchievementAndUnlockTime", "ResetAllStats", "FindOrCreateLeaderboard", "FindLeaderboard", "GetLeaderboardName", "GetLeaderboardEntryCount", "GetLeaderboardSortMethod", "GetLeaderboardDisplayType", "DownloadLeaderboardEntries", "DownloadLeaderboardEntriesForUsers", "GetDownloadedLeaderboardEntry", "UploadLeaderboardScore", "AttachLeaderboardUGC", "GetNumberOfCurrentPlayers", "RequestGlobalAchievementPercentages", "GetMostAchievedAchievementInfo", "GetNextMostAchievedAchievementInfo", "GetAchievementAchievedPercent", "RequestGlobalStats", "GetGlobalStat_2", "GetGlobalStat", "GetGlobalStatHistory_2", "GetGlobalStatHistory", "InstallPS3Trophies", "GetTrophySpaceRequiredBeforeInstall", "SetUserStatsData", "GetUserStatsData" };
 +static const unsigned char a197[] = { 0, 8, 8, 8, 8, 16, 8, 4, 4, 12, 0, 4, 8, 12, 0, 4, 8, 16, 16, 16, 20, 4, 12, 4, 8, 8, 8, 8, 20, 16, 24, 24, 16, 0, 0, 16, 20, 8, 4, 8, 8, 12, 12, 0, 0, 8, 12 };
-+static const char *const m198[] = { "RequestCurrentStats", "GetStat", "GetStat_2", "SetStat", "SetStat_2", "UpdateAvgRateStat", "GetAchievement", "SetAchievement", "ClearAchievement", "GetAchievementAndUnlockTime", "StoreStats", "GetAchievementIcon", "GetAchievementDisplayAttribute", "IndicateAchievementProgress", "GetNumAchievements", "GetAchievementName", "RequestUserStats", "GetUserStat", "GetUserStat_2", "GetUserAchievement", "GetUserAchievementAndUnlockTime", "ResetAllStats", "FindOrCreateLeaderboard", "FindLeaderboard", "GetLeaderboardName", "GetLeaderboardEntryCount", "GetLeaderboardSortMethod", "GetLeaderboardDisplayType", "DownloadLeaderboardEntries", "DownloadLeaderboardEntriesForUsers", "GetDownloadedLeaderboardEntry", "UploadLeaderboardScore", "AttachLeaderboardUGC", "GetNumberOfCurrentPlayers", "RequestGlobalAchievementPercentages", "GetMostAchievedAchievementInfo", "GetNextMostAchievedAchievementInfo", "GetAchievementAchievedPercent", "RequestGlobalStats", "GetGlobalStat", "GetGlobalStat_2", "GetGlobalStatHistory", "GetGlobalStatHistory_2", "GetAchievementProgressLimits", "GetAchievementProgressLimits_2" };
++static const char *const m198[] = { "RequestCurrentStats", "GetStat_2", "GetStat", "SetStat_2", "SetStat", "UpdateAvgRateStat", "GetAchievement", "SetAchievement", "ClearAchievement", "GetAchievementAndUnlockTime", "StoreStats", "GetAchievementIcon", "GetAchievementDisplayAttribute", "IndicateAchievementProgress", "GetNumAchievements", "GetAchievementName", "RequestUserStats", "GetUserStat_2", "GetUserStat", "GetUserAchievement", "GetUserAchievementAndUnlockTime", "ResetAllStats", "FindOrCreateLeaderboard", "FindLeaderboard", "GetLeaderboardName", "GetLeaderboardEntryCount", "GetLeaderboardSortMethod", "GetLeaderboardDisplayType", "DownloadLeaderboardEntries", "DownloadLeaderboardEntriesForUsers", "GetDownloadedLeaderboardEntry", "UploadLeaderboardScore", "AttachLeaderboardUGC", "GetNumberOfCurrentPlayers", "RequestGlobalAchievementPercentages", "GetMostAchievedAchievementInfo", "GetNextMostAchievedAchievementInfo", "GetAchievementAchievedPercent", "RequestGlobalStats", "GetGlobalStat_2", "GetGlobalStat", "GetGlobalStatHistory_2", "GetGlobalStatHistory", "GetAchievementProgressLimits_2", "GetAchievementProgressLimits" };
 +static const unsigned char a198[] = { 0, 8, 8, 8, 8, 16, 8, 4, 4, 12, 0, 4, 8, 12, 0, 4, 8, 16, 16, 16, 20, 4, 12, 4, 8, 8, 8, 8, 20, 16, 24, 24, 16, 0, 0, 16, 20, 8, 4, 8, 8, 12, 12, 12, 12 };
-+static const char *const m199[] = { "GetStat", "GetStat_2", "SetStat", "SetStat_2", "UpdateAvgRateStat", "GetAchievement", "SetAchievement", "ClearAchievement", "GetAchievementAndUnlockTime", "StoreStats", "GetAchievementIcon", "GetAchievementDisplayAttribute", "IndicateAchievementProgress", "GetNumAchievements", "GetAchievementName", "RequestUserStats", "GetUserStat", "GetUserStat_2", "GetUserAchievement", "GetUserAchievementAndUnlockTime", "ResetAllStats", "FindOrCreateLeaderboard", "FindLeaderboard", "GetLeaderboardName", "GetLeaderboardEntryCount", "GetLeaderboardSortMethod", "GetLeaderboardDisplayType", "DownloadLeaderboardEntries", "DownloadLeaderboardEntriesForUsers", "GetDownloadedLeaderboardEntry", "UploadLeaderboardScore", "AttachLeaderboardUGC", "GetNumberOfCurrentPlayers", "RequestGlobalAchievementPercentages", "GetMostAchievedAchievementInfo", "GetNextMostAchievedAchievementInfo", "GetAchievementAchievedPercent", "RequestGlobalStats", "GetGlobalStat", "GetGlobalStat_2", "GetGlobalStatHistory", "GetGlobalStatHistory_2", "GetAchievementProgressLimits", "GetAchievementProgressLimits_2" };
++static const char *const m199[] = { "GetStat_2", "GetStat", "SetStat_2", "SetStat", "UpdateAvgRateStat", "GetAchievement", "SetAchievement", "ClearAchievement", "GetAchievementAndUnlockTime", "StoreStats", "GetAchievementIcon", "GetAchievementDisplayAttribute", "IndicateAchievementProgress", "GetNumAchievements", "GetAchievementName", "RequestUserStats", "GetUserStat_2", "GetUserStat", "GetUserAchievement", "GetUserAchievementAndUnlockTime", "ResetAllStats", "FindOrCreateLeaderboard", "FindLeaderboard", "GetLeaderboardName", "GetLeaderboardEntryCount", "GetLeaderboardSortMethod", "GetLeaderboardDisplayType", "DownloadLeaderboardEntries", "DownloadLeaderboardEntriesForUsers", "GetDownloadedLeaderboardEntry", "UploadLeaderboardScore", "AttachLeaderboardUGC", "GetNumberOfCurrentPlayers", "RequestGlobalAchievementPercentages", "GetMostAchievedAchievementInfo", "GetNextMostAchievedAchievementInfo", "GetAchievementAchievedPercent", "RequestGlobalStats", "GetGlobalStat_2", "GetGlobalStat", "GetGlobalStatHistory_2", "GetGlobalStatHistory", "GetAchievementProgressLimits_2", "GetAchievementProgressLimits" };
 +static const unsigned char a199[] = { 8, 8, 8, 8, 16, 8, 4, 4, 12, 0, 4, 8, 12, 0, 4, 8, 16, 16, 16, 20, 4, 12, 4, 8, 8, 8, 8, 20, 16, 24, 24, 16, 0, 0, 16, 20, 8, 4, 8, 8, 12, 12, 12, 12 };
 +static const char *const m200[] = { "GetSecondsSinceAppActive", "GetSecondsSinceComputerActive", "GetConnectedUniverse", "GetServerRealTime", "GetIPCountry", "GetImageSize", "GetImageRGBA", "GetCSERIPPort", "GetCurrentBatteryPower", "GetAppID" };
 +static const unsigned char a200[] = { 0, 0, 0, 0, 0, 12, 12, 8, 0, 0 };
@@ -2566,7 +2592,7 @@ diff --git a/dlls/steamclient/Makefile.in b/dlls/steamclient/Makefile.in
 new file mode 100644
 --- /dev/null
 +++ b/dlls/steamclient/Makefile.in
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,10 @@
 +MODULE    = steamclient.dll
 +IMPORTS   = ws2_32 advapi32 user32
 +
@@ -2575,6 +2601,7 @@ new file mode 100644
 +	lobby.c \
 +	p2p.c \
 +	sockets.c \
++	stats.c \
 +	steamclient.c
 diff --git a/dlls/steamclient/p2p.c b/dlls/steamclient/p2p.c
 new file mode 100644
@@ -2944,7 +2971,7 @@ diff --git a/dlls/steamclient/private.h b/dlls/steamclient/private.h
 new file mode 100644
 --- /dev/null
 +++ b/dlls/steamclient/private.h
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,140 @@
 +/* The offline Steam client's parts: steamclient.c (the interfaces of a single player), lan.c (other wine-pogue players on
 + * the network: presence and friends), lobby.c (lobbies), p2p.c (peer-to-peer packets and messages), sockets.c (sockets). */
 +#ifndef STEAMCLIENT_PRIVATE_H
@@ -2976,6 +3003,9 @@ new file mode 100644
 +UINT64 new_call(int id, const void *data, int size);
 +UINT64 reserve_call(void);
 +void complete_call(UINT64 handle, int id, const void *data, int size);
++void make_dirs(WCHAR *path);
++BOOL steam_data_file(const char *name, WCHAR *out, unsigned int count);   /* a file of this game's folder */
++void stats_save(void);
 +void steam_dispatch_pending(void);   /* from the game's thread: the callbacks that are functions the game gave */
 +
 +struct impl { const char *cls, *name; void *fn; };
@@ -3076,6 +3106,8 @@ new file mode 100644
 +extern const unsigned int lobby_impl_count;
 +extern const struct impl p2p_impls[];
 +extern const unsigned int p2p_impl_count;
++extern const struct impl stats_impls[];
++extern const unsigned int stats_impl_count;
 +extern const struct impl sock_impls[];
 +extern const unsigned int sock_impl_count;
 +
@@ -3084,7 +3116,7 @@ diff --git a/dlls/steamclient/sockets.c b/dlls/steamclient/sockets.c
 new file mode 100644
 --- /dev/null
 +++ b/dlls/steamclient/sockets.c
-@@ -0,0 +1,752 @@
+@@ -0,0 +1,988 @@
 +/* ISteamNetworkingSockets and ISteamNetworkingUtils between wine-pogue players on the local network. A connection is made
 + * with a player (by Steam ID for P2P, or by the address of a player's computer) over the TCP link of lan.c: a listen
 + * socket is a virtual port a player can connect to (for an IP address, its port number is the virtual port). Messages
@@ -3123,13 +3155,15 @@ new file mode 100644
 +    UINT32 handle, remote_handle, listen, pollgroup;
 +    UINT64 peer;
 +    int state, vport, end_reason, flags;
++    BOOL legacy;   /* made through the old ISteamNetworking socket calls: its status goes out as SocketStatusCallback_t */
 +    steam_i64 user_data, next_number;
 +    char name[128], end_debug[128];
 +    void *fn;
 +    struct list recv;
 +    DWORD start;
 +};
-+struct listen_sock { struct list entry; UINT32 handle; int vport; void *fn; };
++struct listen_sock { struct list entry; UINT32 handle; int vport; void *fn; BOOL legacy; };
++static BOOL creating_legacy;
 +
 +static struct list conns = LIST_INIT(conns);
 +static struct list listens = LIST_INIT(listens);
@@ -3189,6 +3223,7 @@ new file mode 100644
 +    c->handle = next_handle++;
 +    c->peer = peer;
 +    c->state = state;
++    c->legacy = creating_legacy;
 +    c->start = lan_now();
 +    list_init(&c->recv);
 +    list_add_tail(&conns, &c->entry);
@@ -3228,9 +3263,27 @@ new file mode 100644
 +    else { i->addr[12] = 127; i->addr[15] = 1; }
 +}
 +
++/* SocketStatusCallback_t (1201): connected, the other end gone, or a failure; the steps before are not told */
++static void legacy_emit(struct conn *c, int old)
++{
++    struct { UINT32 sock, listen; steam_u64 remote; int state; } cb;
++    switch (c->state)
++    {
++    case ST_CONNECTED: cb.state = 1; break;
++    case ST_CLOSED_BY_PEER: cb.state = 24; break;
++    case ST_PROBLEM: cb.state = old == ST_CONNECTED ? 25 : 23; break;
++    default: return;
++    }
++    cb.sock = c->handle;
++    cb.listen = c->listen;
++    cb.remote = c->peer;
++    push_callback(1201, &cb, sizeof(cb));
++}
++
 +static void emit_status(struct conn *c, int old)
 +{
 +    struct status_cb cb;
++    if (c->legacy) { legacy_emit(c, old); return; }
 +    void *fn = c->fn;
 +    if (!fn && c->listen) { struct listen_sock *l = find_listen(c->listen); if (l) fn = l->fn; }
 +    if (!fn) fn = global_status_fn;
@@ -3660,6 +3713,208 @@ new file mode 100644
 +static void WINAPI sock_ResetIdentity(void *self, const void *id) {}
 +static BOOL WINAPI sock_BeginAsyncRequestFakeIP(void *self, int n) { return FALSE; }
 +
++
++/* ---- the old ISteamNetworking sockets: a socket is a connection, a listen socket a listen socket ---- */
++
++#ifdef __i386__
++/* a SteamIPAddress_t (24 bytes) of the newest interface is on the stack as six values; its IPv4 address is the first */
++#define IPV6_PARAM(n) UINT32 n##0, UINT32 n##1, UINT32 n##2, UINT32 n##3, UINT32 n##4, UINT32 n##5
++#define IPV6_V4(n) n##0
++#else
++#define IPV6_PARAM(n) const UINT32 *n
++#define IPV6_V4(n) (n ? *n : 0)
++#endif
++
++static UINT32 legacy_listen(int vport, UINT32 ip, int port)
++{
++    UINT32 h = sock_CreateListenSocketP2P(NULL, vport >= 0 ? vport : port, 0, NULL);
++    struct listen_sock *l;
++    EnterCriticalSection(&steam_cs);
++    if ((l = find_listen(h))) l->legacy = TRUE;
++    LeaveCriticalSection(&steam_cs);
++    return h;
++}
++
++static UINT32 legacy_connect_p2p(UINT64 target, int vport)
++{
++    UINT32 h;
++    EnterCriticalSection(&steam_cs);
++    creating_legacy = TRUE;
++    h = start_connect(target, vport, NULL);
++    creating_legacy = FALSE;
++    LeaveCriticalSection(&steam_cs);
++    return h;
++}
++
++static UINT32 legacy_connect_ip(UINT32 ip, int port)
++{
++    BYTE addr[18] = { 0 };
++    struct peer *p;
++    UINT32 net = htonl(ip), h;
++    memcpy(addr + 12, &net, 4);
++    EnterCriticalSection(&steam_cs);
++    p = peer_for_address(addr);
++    creating_legacy = TRUE;
++    h = start_connect(p ? p->id : 0, port, NULL);
++    creating_legacy = FALSE;
++    LeaveCriticalSection(&steam_cs);
++    return h;
++}
++
++static UINT32 WINAPI net_CreateListenSocket(void *self, int vport, UINT32 ip, UINT32 port, BYTE relay) { return legacy_listen(vport, ip, port & 0xffff); }
++static UINT32 WINAPI net6_CreateListenSocket(void *self, int vport, IPV6_PARAM(ip), UINT32 port, BYTE relay) { return legacy_listen(vport, IPV6_V4(ip), port & 0xffff); }
++static UINT32 WINAPI net_CreateP2PConnectionSocket(void *self, UINT64 target, int vport, int timeout, BYTE relay) { return legacy_connect_p2p(target, vport); }
++static UINT32 WINAPI net_CreateConnectionSocket(void *self, UINT32 ip, UINT32 port, int timeout) { return legacy_connect_ip(ip, port & 0xffff); }
++static UINT32 WINAPI net6_CreateConnectionSocket(void *self, IPV6_PARAM(ip), UINT32 port, int timeout) { return legacy_connect_ip(IPV6_V4(ip), port & 0xffff); }
++
++static BOOL WINAPI net_DestroySocket(void *self, UINT32 h, BYTE notify)
++{
++    struct conn *c;
++    BOOL ok = FALSE;
++    EnterCriticalSection(&steam_cs);
++    if ((c = find_conn(h)) && c->legacy) { remove_conn(c, notify, 1000, NULL); ok = TRUE; }
++    LeaveCriticalSection(&steam_cs);
++    return ok;
++}
++
++static BOOL WINAPI net_DestroyListenSocket(void *self, UINT32 h, BYTE notify) { return sock_CloseListenSocket(self, h); }
++
++static BOOL WINAPI net_SendDataOnSocket(void *self, UINT32 h, void *data, UINT32 size, BYTE reliable)
++{
++    struct conn *c;
++    BOOL ok = FALSE;
++    EnterCriticalSection(&steam_cs);
++    if ((c = find_conn(h)) && c->legacy) ok = send_data(c, data, size, reliable ? 8 : 0, NULL) == 1;
++    LeaveCriticalSection(&steam_cs);
++    return ok;
++}
++
++static struct queued *first_queued(struct conn *c)
++{
++    struct list *e = list_head(&c->recv);
++    return e ? LIST_ENTRY(e, struct queued, entry) : NULL;
++}
++
++static BOOL take_one(struct conn *c, void *dest, UINT32 cub, UINT32 *size)
++{
++    struct queued *q = first_queued(c);
++    if (!q || (UINT32)q->msg->size > cub) return FALSE;
++    memcpy(dest, q->msg->data, q->msg->size);
++    if (size) *size = q->msg->size;
++    list_remove(&q->entry);
++    q->msg->release(q->msg);
++    HeapFree(GetProcessHeap(), 0, q);
++    return TRUE;
++}
++
++static BOOL WINAPI net_IsDataAvailableOnSocket(void *self, UINT32 h, UINT32 *size)
++{
++    struct conn *c;
++    struct queued *q = NULL;
++    EnterCriticalSection(&steam_cs);
++    if ((c = find_conn(h)) && c->legacy && (q = first_queued(c)) && size) *size = q->msg->size;
++    LeaveCriticalSection(&steam_cs);
++    return q != NULL;
++}
++
++static BOOL WINAPI net_RetrieveDataFromSocket(void *self, UINT32 h, void *dest, UINT32 cub, UINT32 *size)
++{
++    struct conn *c;
++    BOOL ok = FALSE;
++    EnterCriticalSection(&steam_cs);
++    if ((c = find_conn(h)) && c->legacy) ok = take_one(c, dest, cub, size);
++    LeaveCriticalSection(&steam_cs);
++    return ok;
++}
++
++static struct conn *listen_conn_with_data(UINT32 listen)
++{
++    struct conn *c;
++    LIST_FOR_EACH_ENTRY(c, &conns, struct conn, entry) if (c->legacy && c->listen == listen && first_queued(c)) return c;
++    return NULL;
++}
++
++static BOOL WINAPI net_IsDataAvailable(void *self, UINT32 listen, UINT32 *size, UINT32 *sock)
++{
++    struct conn *c;
++    EnterCriticalSection(&steam_cs);
++    if ((c = listen_conn_with_data(listen)))
++    {
++        if (size) *size = first_queued(c)->msg->size;
++        if (sock) *sock = c->handle;
++    }
++    LeaveCriticalSection(&steam_cs);
++    return c != NULL;
++}
++
++static BOOL WINAPI net_RetrieveData(void *self, UINT32 listen, void *dest, UINT32 cub, UINT32 *size, UINT32 *sock)
++{
++    struct conn *c;
++    BOOL ok = FALSE;
++    EnterCriticalSection(&steam_cs);
++    if ((c = listen_conn_with_data(listen)))
++    {
++        ok = take_one(c, dest, cub, size);
++        if (ok && sock) *sock = c->handle;
++    }
++    LeaveCriticalSection(&steam_cs);
++    return ok;
++}
++
++static void put_ip(BOOL v6, void *dst, UINT32 ip)
++{
++    if (!dst) return;
++    if (v6) memset(dst, 0, 24);   /* an IPv4 address: its type is 0 */
++    *(UINT32 *)dst = ip;
++}
++
++static BOOL socket_info(UINT32 h, UINT64 *id, int *status, void *ip, WORD *port, BOOL v6)
++{
++    struct conn *c;
++    struct peer *p;
++    BOOL ok = FALSE;
++    EnterCriticalSection(&steam_cs);
++    if ((c = find_conn(h)) && c->legacy)
++    {
++        p = lan_find_peer(c->peer);
++        if (id) *id = c->peer;
++        if (status) *status = c->state == ST_CONNECTED ? 1 : c->state == ST_CLOSED_BY_PEER ? 24 : c->state == ST_PROBLEM ? 25 : 10;
++        put_ip(v6, ip, p ? ntohl(p->ip) : 0x7f000001);
++        if (port) *port = c->vport;
++        ok = TRUE;
++    }
++    LeaveCriticalSection(&steam_cs);
++    return ok;
++}
++
++static BOOL WINAPI net_GetSocketInfo(void *self, UINT32 h, UINT64 *id, int *status, UINT32 *ip, WORD *port) { return socket_info(h, id, status, ip, port, FALSE); }
++static BOOL WINAPI net6_GetSocketInfo(void *self, UINT32 h, UINT64 *id, int *status, void *ip, WORD *port) { return socket_info(h, id, status, ip, port, TRUE); }
++
++static BOOL listen_info(UINT32 h, void *ip, WORD *port, BOOL v6)
++{
++    struct listen_sock *l;
++    EnterCriticalSection(&steam_cs);
++    if ((l = find_listen(h)) && l->legacy) { put_ip(v6, ip, 0); if (port) *port = l->vport; }
++    else l = NULL;
++    LeaveCriticalSection(&steam_cs);
++    return l != NULL;
++}
++
++static BOOL WINAPI net_GetListenSocketInfo(void *self, UINT32 h, UINT32 *ip, WORD *port) { return listen_info(h, ip, port, FALSE); }
++static BOOL WINAPI net6_GetListenSocketInfo(void *self, UINT32 h, void *ip, WORD *port) { return listen_info(h, ip, port, TRUE); }
++
++static int WINAPI net_GetSocketConnectionType(void *self, UINT32 h)
++{
++    struct conn *c;
++    int t = 0;
++    EnterCriticalSection(&steam_cs);
++    if ((c = find_conn(h)) && c->legacy && c->state == ST_CONNECTED) t = 1;   /* UDP */
++    LeaveCriticalSection(&steam_cs);
++    return t;
++}
++
++static int WINAPI net_GetMaxPacketSize(void *self, UINT32 h) { return 1200; }
++
 +/* ---- frames and timers ---- */
 +
 +void sock_frame(struct peer *p, int type, struct rbuf *r)
@@ -3684,11 +3939,14 @@ new file mode 100644
 +            w_free(&w);
 +            return;
 +        }
++        creating_legacy = l->legacy;
 +        c = new_conn(p->id, ST_CONNECTING);
++        creating_legacy = FALSE;
 +        c->listen = l->handle;
 +        c->vport = vport;
 +        c->remote_handle = src;
 +        emit_status(c, ST_NONE);
++        if (c->legacy) sock_AcceptConnection(NULL, c->handle);   /* the old calls have no accepting */
 +        break;
 +    }
 +    case S_ACCEPT:
@@ -3808,6 +4066,16 @@ new file mode 100644
 +#define K(c, n, f) { #c, #n, f }
 +const struct impl sock_impls[] =
 +{
++    /* the newest ISteamNetworking has a SteamIPAddress_t where the older ones have an IPv4 address */
++    K(SteamNetworking006, CreateListenSocket, net6_CreateListenSocket), K(SteamNetworking006, CreateConnectionSocket, net6_CreateConnectionSocket),
++    K(SteamNetworking006, GetSocketInfo, net6_GetSocketInfo), K(SteamNetworking006, GetListenSocketInfo, net6_GetListenSocketInfo),
++    K(ISteamNetworking, CreateListenSocket, net_CreateListenSocket), K(ISteamNetworking, CreateP2PConnectionSocket, net_CreateP2PConnectionSocket),
++    K(ISteamNetworking, CreateConnectionSocket, net_CreateConnectionSocket), K(ISteamNetworking, DestroySocket, net_DestroySocket),
++    K(ISteamNetworking, DestroyListenSocket, net_DestroyListenSocket), K(ISteamNetworking, SendDataOnSocket, net_SendDataOnSocket),
++    K(ISteamNetworking, IsDataAvailableOnSocket, net_IsDataAvailableOnSocket), K(ISteamNetworking, RetrieveDataFromSocket, net_RetrieveDataFromSocket),
++    K(ISteamNetworking, IsDataAvailable, net_IsDataAvailable), K(ISteamNetworking, RetrieveData, net_RetrieveData),
++    K(ISteamNetworking, GetSocketInfo, net_GetSocketInfo), K(ISteamNetworking, GetListenSocketInfo, net_GetListenSocketInfo),
++    K(ISteamNetworking, GetSocketConnectionType, net_GetSocketConnectionType), K(ISteamNetworking, GetMaxPacketSize, net_GetMaxPacketSize),
 +    K(ISteamNetworkingSockets, CreateListenSocketIP, sock_CreateListenSocketIP), K(ISteamNetworkingSockets, ConnectByIPAddress, sock_ConnectByIPAddress),
 +    K(ISteamNetworkingSockets, CreateListenSocketP2P, sock_CreateListenSocketP2P), K(ISteamNetworkingSockets, ConnectP2P, sock_ConnectP2P),
 +    K(ISteamNetworkingSockets, AcceptConnection, sock_AcceptConnection), K(ISteamNetworkingSockets, CloseConnection, sock_CloseConnection),
@@ -3837,11 +4105,671 @@ new file mode 100644
 +const unsigned int sock_impl_count = ARRAY_SIZE(sock_impls);
 +
 +#endif  /* x86 */
+diff --git a/dlls/steamclient/stats.c b/dlls/steamclient/stats.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/steamclient/stats.c
+@@ -0,0 +1,655 @@
++/* ISteamUserStats: the player's stats, achievements and leaderboards, kept on this computer in
++ * WINE_UWP_STEAM_DIR (default ~/.local/share/wine-pogue/steam)/<appid>/stats.txt. There is no schema from the game's
++ * store page, so every name a game uses exists: a stat starts at 0 and an achievement as not unlocked. Leaderboards
++ * hold the score of this player only; nothing is sent anywhere. */
++#include "private.h"
++
++#if defined(__x86_64__) || defined(__i386__)
++
++struct stat_ent { struct list entry; char name[128]; BOOL is_float; int i; float f; double acc_count, acc_len; };
++struct ach_ent { struct list entry; char name[128]; UINT32 time; BOOL pending; };
++struct board { struct list entry; UINT32 handle; char name[128]; int sort, display; BOOL has; int score, ndet; int det[64]; };
++
++static struct list stats = LIST_INIT(stats);
++static struct list achs = LIST_INIT(achs);
++static struct list boards = LIST_INIT(boards);
++static BOOL loaded, dirty;
++static UINT32 next_board = 1;
++
++#pragma pack(push, 8)
++struct cb_stored { steam_u64 game; int result; };
++struct cb_ach { steam_u64 game; BYTE group; char name[128]; UINT32 cur, max; };
++struct cb_find { steam_u64 handle; BYTE found; };
++struct cb_upload { BYTE success; steam_u64 handle; int score; BYTE changed; int rank_new, rank_prev; };
++struct cb_scores { steam_u64 handle, entries; int count; };
++struct cb_ugcset { int result; steam_u64 handle; };
++struct cb_global { steam_u64 game; int result; };
++struct cb_players { BYTE success; int players; };
++struct lb_entry { steam_u64 user; int rank, score, ndet; steam_u64 ugc; };
++#pragma pack(pop)
++
++static UINT32 unix_now(void)
++{
++    FILETIME ft;
++    ULARGE_INTEGER u;
++    GetSystemTimeAsFileTime(&ft);
++    u.LowPart = ft.dwLowDateTime; u.HighPart = ft.dwHighDateTime;
++    return (UINT32)((u.QuadPart - 116444736000000000ULL) / 10000000);
++}
++
++static void clean_name(char *dst, const char *src)
++{
++    int i;
++    lstrcpynA(dst, src ? src : "", 128);
++    for (i = 0; dst[i]; i++) if (dst[i] == '\t' || dst[i] == '\n' || dst[i] == '\r') dst[i] = '_';
++}
++
++static struct stat_ent *find_stat(const char *name, BOOL create)
++{
++    struct stat_ent *s;
++    char n[128];
++    clean_name(n, name);
++    LIST_FOR_EACH_ENTRY(s, &stats, struct stat_ent, entry) if (!strcmp(s->name, n)) return s;
++    if (!create || !n[0]) return NULL;
++    s = xalloc(sizeof(*s));
++    strcpy(s->name, n);
++    list_add_tail(&stats, &s->entry);
++    return s;
++}
++
++static struct ach_ent *find_ach(const char *name, BOOL create)
++{
++    struct ach_ent *a;
++    char n[128];
++    clean_name(n, name);
++    LIST_FOR_EACH_ENTRY(a, &achs, struct ach_ent, entry) if (!strcmp(a->name, n)) return a;
++    if (!create || !n[0]) return NULL;
++    a = xalloc(sizeof(*a));
++    strcpy(a->name, n);
++    list_add_tail(&achs, &a->entry);
++    return a;
++}
++
++static struct board *find_board(UINT64 handle)
++{
++    struct board *b;
++    LIST_FOR_EACH_ENTRY(b, &boards, struct board, entry) if (b->handle == handle) return b;
++    return NULL;
++}
++
++static struct board *board_by_name(const char *name)
++{
++    struct board *b;
++    LIST_FOR_EACH_ENTRY(b, &boards, struct board, entry) if (!strcmp(b->name, name)) return b;
++    return NULL;
++}
++
++static struct board *new_board(const char *name, int sort, int display)
++{
++    struct board *b = xalloc(sizeof(*b));
++    clean_name(b->name, name);
++    b->handle = next_board++;
++    b->sort = sort;
++    b->display = display;
++    list_add_tail(&boards, &b->entry);
++    return b;
++}
++
++/* ---- the file ---- */
++
++static BOOL stats_path(WCHAR *out)
++{
++    return steam_data_file("stats.txt", out, MAX_PATH * 2);
++}
++
++static void stats_load(void)
++{
++    WCHAR path[MAX_PATH * 2];
++    HANDLE h;
++    DWORD size, got = 0;
++    char *buf, *line, *next;
++    struct board *last = NULL;
++    if (loaded) return;
++    loaded = TRUE;
++    if (!stats_path(path)) return;
++    h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, 0);
++    if (h == INVALID_HANDLE_VALUE) return;
++    size = GetFileSize(h, NULL);
++    if (size == INVALID_FILE_SIZE || size > 16 * 1024 * 1024) { CloseHandle(h); return; }
++    buf = xalloc(size + 1);
++    ReadFile(h, buf, size, &got, NULL);
++    CloseHandle(h);
++    buf[got] = 0;
++    for (line = buf; line && *line; line = next)
++    {
++        char *f[16];
++        int n = 0;
++        next = strchr(line, '\n');
++        if (next) *next++ = 0;
++        for (f[n++] = line; n < 16 && (line = strchr(line, '\t')); f[n++] = line) *line++ = 0;
++        if (!strcmp(f[0], "S") && n >= 4)
++        {
++            struct stat_ent *s = find_stat(f[1], TRUE);
++            if (!s) continue;
++            s->is_float = f[2][0] == 'f';
++            if (s->is_float) s->f = (float)atof(f[3]); else s->i = atoi(f[3]);
++            if (n >= 6) { s->acc_count = atof(f[4]); s->acc_len = atof(f[5]); }
++        }
++        else if (!strcmp(f[0], "A") && n >= 3)
++        {
++            struct ach_ent *a = find_ach(f[1], TRUE);
++            if (a) a->time = strtoul(f[2], NULL, 10);
++        }
++        else if (!strcmp(f[0], "L") && n >= 4)
++        {
++            last = board_by_name(f[1]);
++            if (!last) last = new_board(f[1], atoi(f[2]), atoi(f[3]));
++        }
++        else if (!strcmp(f[0], "E") && n >= 3 && last)
++        {
++            int i;
++            last->has = TRUE;
++            last->score = atoi(f[1]);
++            last->ndet = min(atoi(f[2]), 64);
++            for (i = 0; i < last->ndet && i + 3 < n; i++) last->det[i] = atoi(f[3 + i]);
++        }
++    }
++    HeapFree(GetProcessHeap(), 0, buf);
++}
++
++void stats_save(void)
++{
++    WCHAR path[MAX_PATH * 2], tmp[MAX_PATH * 2 + 8];
++    struct stat_ent *s;
++    struct ach_ent *a;
++    struct board *b;
++    struct wbuf w = { 0 };
++    char line[512];
++    HANDLE h;
++    DWORD put;
++    BOOL ok;
++    if (!loaded || !dirty || !stats_path(path)) return;
++    LIST_FOR_EACH_ENTRY(s, &stats, struct stat_ent, entry)
++    {
++        int n = s->is_float ? sprintf(line, "S\t%s\tf\t%.9g\t%.17g\t%.17g\n", s->name, s->f, s->acc_count, s->acc_len)
++                            : sprintf(line, "S\t%s\ti\t%d\t0\t0\n", s->name, s->i);
++        w_bytes(&w, line, n);
++    }
++    LIST_FOR_EACH_ENTRY(a, &achs, struct ach_ent, entry)
++    {
++        int n = sprintf(line, "A\t%s\t%u\n", a->name, a->time);
++        w_bytes(&w, line, n);
++    }
++    LIST_FOR_EACH_ENTRY(b, &boards, struct board, entry)
++    {
++        int i, n = sprintf(line, "L\t%s\t%d\t%d\n", b->name, b->sort, b->display);
++        w_bytes(&w, line, n);
++        if (!b->has) continue;
++        n = sprintf(line, "E\t%d\t%d", b->score, b->ndet);
++        for (i = 0; i < b->ndet; i++) n += sprintf(line + n, "\t%d", b->det[i]);
++        line[n++] = '\n';
++        w_bytes(&w, line, n);
++    }
++    make_dirs(path);
++    swprintf(tmp, ARRAY_SIZE(tmp), L"%s.tmp", path);
++    h = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, 0);
++    if (h != INVALID_HANDLE_VALUE)
++    {
++        ok = (!w.n || WriteFile(h, w.d, w.n, &put, NULL)) && put == w.n;
++        CloseHandle(h);
++        if (ok) ok = MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING);
++        else DeleteFileW(tmp);
++        if (ok) dirty = FALSE;
++    }
++    w_free(&w);
++}
++
++/* ---- stats ---- */
++
++static BOOL WINAPI us_RequestCurrentStats(void *self)
++{
++    struct { steam_u64 game; int result; steam_u64 user; } rr = { steam_appid, 1, steam_id };
++    EnterCriticalSection(&steam_cs);
++    stats_load();
++    LeaveCriticalSection(&steam_cs);
++    push_callback(1101, &rr, sizeof(rr));
++    return TRUE;
++}
++
++static UINT64 WINAPI us_RequestUserStats(void *self, UINT64 user)
++{
++    struct { steam_u64 game; int result; steam_u64 user; } r = { steam_appid, user == steam_id ? 1 : 2, user };
++    EnterCriticalSection(&steam_cs);
++    stats_load();
++    LeaveCriticalSection(&steam_cs);
++    return new_call(1101, &r, sizeof(r));
++}
++
++static BOOL WINAPI us_GetStat_i(void *self, const char *name, int *v)
++{
++    struct stat_ent *s;
++    EnterCriticalSection(&steam_cs);
++    stats_load();
++    s = find_stat(name, FALSE);
++    if (v) *v = s ? (s->is_float ? (int)s->f : s->i) : 0;
++    LeaveCriticalSection(&steam_cs);
++    return name && name[0];
++}
++
++static BOOL WINAPI us_GetStat_f(void *self, const char *name, float *v)
++{
++    struct stat_ent *s;
++    EnterCriticalSection(&steam_cs);
++    stats_load();
++    s = find_stat(name, FALSE);
++    if (v) *v = s ? (s->is_float ? s->f : (float)s->i) : 0;
++    LeaveCriticalSection(&steam_cs);
++    return name && name[0];
++}
++
++static BOOL WINAPI us_SetStat_i(void *self, const char *name, int v)
++{
++    struct stat_ent *s;
++    EnterCriticalSection(&steam_cs);
++    stats_load();
++    if ((s = find_stat(name, TRUE))) { s->is_float = FALSE; s->i = v; dirty = TRUE; }
++    LeaveCriticalSection(&steam_cs);
++    return s != NULL;
++}
++
++static BOOL WINAPI us_SetStat_f(void *self, const char *name, float v)
++{
++    struct stat_ent *s;
++    EnterCriticalSection(&steam_cs);
++    stats_load();
++    if ((s = find_stat(name, TRUE))) { s->is_float = TRUE; s->f = v; dirty = TRUE; }
++    LeaveCriticalSection(&steam_cs);
++    return s != NULL;
++}
++
++static BOOL WINAPI us_UpdateAvgRateStat(void *self, const char *name, float count, double length)
++{
++    struct stat_ent *s;
++    EnterCriticalSection(&steam_cs);
++    stats_load();
++    if ((s = find_stat(name, TRUE)))
++    {
++        s->is_float = TRUE;
++        s->acc_count += count;
++        s->acc_len += length;
++        s->f = s->acc_len > 0 ? (float)(s->acc_count / s->acc_len) : 0;
++        dirty = TRUE;
++    }
++    LeaveCriticalSection(&steam_cs);
++    return s != NULL;
++}
++
++/* ---- achievements ---- */
++
++static BOOL WINAPI us_GetAchievement(void *self, const char *name, BYTE *achieved)
++{
++    struct ach_ent *a;
++    EnterCriticalSection(&steam_cs);
++    stats_load();
++    a = find_ach(name, FALSE);
++    if (achieved) *achieved = a && a->time;
++    LeaveCriticalSection(&steam_cs);
++    return name && name[0];
++}
++
++static BOOL WINAPI us_GetAchievementAndUnlockTime(void *self, const char *name, BYTE *achieved, UINT32 *time)
++{
++    struct ach_ent *a;
++    EnterCriticalSection(&steam_cs);
++    stats_load();
++    a = find_ach(name, FALSE);
++    if (achieved) *achieved = a && a->time;
++    if (time) *time = a ? a->time : 0;
++    LeaveCriticalSection(&steam_cs);
++    return name && name[0];
++}
++
++static BOOL WINAPI us_SetAchievement(void *self, const char *name)
++{
++    struct ach_ent *a;
++    EnterCriticalSection(&steam_cs);
++    stats_load();
++    if ((a = find_ach(name, TRUE)) && !a->time) { a->time = unix_now(); a->pending = TRUE; dirty = TRUE; stats_save(); }
++    LeaveCriticalSection(&steam_cs);
++    return a != NULL;
++}
++
++static BOOL WINAPI us_ClearAchievement(void *self, const char *name)
++{
++    struct ach_ent *a;
++    EnterCriticalSection(&steam_cs);
++    stats_load();
++    if ((a = find_ach(name, FALSE))) { a->time = 0; a->pending = FALSE; dirty = TRUE; stats_save(); }
++    LeaveCriticalSection(&steam_cs);
++    return TRUE;
++}
++
++static BOOL WINAPI us_StoreStats(void *self)
++{
++    struct cb_stored r = { steam_appid, 1 };
++    struct ach_ent *a;
++    EnterCriticalSection(&steam_cs);
++    stats_load();
++    dirty = TRUE;
++    stats_save();
++    LIST_FOR_EACH_ENTRY(a, &achs, struct ach_ent, entry)
++        if (a->pending)
++        {
++            struct cb_ach c;
++            memset(&c, 0, sizeof(c));
++            c.game = steam_appid;
++            strcpy(c.name, a->name);
++            a->pending = FALSE;
++            push_callback(1103, &c, sizeof(c));
++        }
++    push_callback(1102, &r, sizeof(r));
++    LeaveCriticalSection(&steam_cs);
++    return TRUE;
++}
++
++static BOOL WINAPI us_IndicateAchievementProgress(void *self, const char *name, UINT32 cur, UINT32 max)
++{
++    struct cb_ach c;
++    if (!name || !name[0]) return FALSE;
++    memset(&c, 0, sizeof(c));
++    c.game = steam_appid;
++    clean_name(c.name, name);
++    c.cur = cur;
++    c.max = max;
++    push_callback(1103, &c, sizeof(c));
++    return TRUE;
++}
++
++static int WINAPI us_GetAchievementIcon(void *self, const char *name) { return 0; }
++
++static const char *WINAPI us_GetAchievementDisplayAttribute(void *self, const char *name, const char *key)
++{
++    static char text[128];
++    if (key && !strcmp(key, "name")) { clean_name(text, name); return text; }
++    if (key && !strcmp(key, "hidden")) return "0";
++    return "";
++}
++
++static UINT32 WINAPI us_GetNumAchievements(void *self)
++{
++    struct ach_ent *a;
++    UINT32 n = 0;
++    EnterCriticalSection(&steam_cs);
++    stats_load();
++    LIST_FOR_EACH_ENTRY(a, &achs, struct ach_ent, entry) n++;
++    LeaveCriticalSection(&steam_cs);
++    return n;
++}
++
++static const char *WINAPI us_GetAchievementName(void *self, UINT32 index)
++{
++    static char text[128];
++    struct ach_ent *a;
++    const char *ret = "";
++    EnterCriticalSection(&steam_cs);
++    stats_load();
++    LIST_FOR_EACH_ENTRY(a, &achs, struct ach_ent, entry)
++        if (!index--) { strcpy(text, a->name); ret = text; break; }
++    LeaveCriticalSection(&steam_cs);
++    return ret;
++}
++
++static BOOL WINAPI us_GetUserStat_i(void *self, UINT64 user, const char *name, int *v)
++{
++    return user == steam_id && us_GetStat_i(self, name, v);
++}
++
++static BOOL WINAPI us_GetUserStat_f(void *self, UINT64 user, const char *name, float *v)
++{
++    return user == steam_id && us_GetStat_f(self, name, v);
++}
++
++static BOOL WINAPI us_GetUserAchievement(void *self, UINT64 user, const char *name, BYTE *achieved)
++{
++    return user == steam_id && us_GetAchievement(self, name, achieved);
++}
++
++static BOOL WINAPI us_GetUserAchievementAndUnlockTime(void *self, UINT64 user, const char *name, BYTE *achieved, UINT32 *time)
++{
++    return user == steam_id && us_GetAchievementAndUnlockTime(self, name, achieved, time);
++}
++
++static BOOL WINAPI us_ResetAllStats(void *self, BYTE achievements_too)
++{
++    struct list *e;
++    EnterCriticalSection(&steam_cs);
++    stats_load();
++    while ((e = list_head(&stats))) { list_remove(e); HeapFree(GetProcessHeap(), 0, e); }
++    if (achievements_too)
++        while ((e = list_head(&achs))) { list_remove(e); HeapFree(GetProcessHeap(), 0, e); }
++    dirty = TRUE;
++    stats_save();
++    LeaveCriticalSection(&steam_cs);
++    return TRUE;
++}
++
++/* ---- leaderboards ---- */
++
++static UINT64 WINAPI us_FindOrCreateLeaderboard(void *self, const char *name, int sort, int display)
++{
++    struct cb_find r = { 0, 1 };
++    struct board *b;
++    EnterCriticalSection(&steam_cs);
++    stats_load();
++    b = board_by_name(name);
++    if (!b && name && name[0]) { b = new_board(name, sort, display); dirty = TRUE; }
++    if (b) r.handle = b->handle; else r.found = 0;
++    LeaveCriticalSection(&steam_cs);
++    return new_call(1104, &r, sizeof(r));
++}
++
++static UINT64 WINAPI us_FindLeaderboard(void *self, const char *name)
++{
++    struct cb_find r = { 0, 0 };
++    struct board *b;
++    EnterCriticalSection(&steam_cs);
++    stats_load();
++    if ((b = board_by_name(name))) { r.handle = b->handle; r.found = 1; }
++    LeaveCriticalSection(&steam_cs);
++    return new_call(1104, &r, sizeof(r));
++}
++
++static const char *WINAPI us_GetLeaderboardName(void *self, UINT64 h)
++{
++    static char text[128];
++    struct board *b;
++    EnterCriticalSection(&steam_cs);
++    b = find_board(h);
++    lstrcpynA(text, b ? b->name : "", sizeof(text));
++    LeaveCriticalSection(&steam_cs);
++    return text;
++}
++
++static int WINAPI us_GetLeaderboardEntryCount(void *self, UINT64 h)
++{
++    struct board *b;
++    int n = 0;
++    EnterCriticalSection(&steam_cs);
++    if ((b = find_board(h)) && b->has) n = 1;
++    LeaveCriticalSection(&steam_cs);
++    return n;
++}
++
++static int WINAPI us_GetLeaderboardSortMethod(void *self, UINT64 h)
++{
++    struct board *b;
++    int v = 0;
++    EnterCriticalSection(&steam_cs);
++    if ((b = find_board(h))) v = b->sort;
++    LeaveCriticalSection(&steam_cs);
++    return v;
++}
++
++static int WINAPI us_GetLeaderboardDisplayType(void *self, UINT64 h)
++{
++    struct board *b;
++    int v = 0;
++    EnterCriticalSection(&steam_cs);
++    if ((b = find_board(h))) v = b->display;
++    LeaveCriticalSection(&steam_cs);
++    return v;
++}
++
++static UINT64 download(UINT64 h, int first, int last, BOOL only_me_listed)
++{
++    struct cb_scores r = { h, h, 0 };
++    struct board *b;
++    EnterCriticalSection(&steam_cs);
++    if ((b = find_board(h)) && b->has && only_me_listed && first <= 1 && last >= 1) r.count = 1;
++    LeaveCriticalSection(&steam_cs);
++    return new_call(1105, &r, sizeof(r));
++}
++
++static UINT64 WINAPI us_DownloadLeaderboardEntries(void *self, UINT64 h, int request, int start, int end)
++{
++    /* 0 global (ranks start..end), 1 around the user (offsets from the user), 2 friends, 3 users */
++    if (request == 1) return download(h, 1, start <= 0 && end >= 0 ? 1 : 0, TRUE);
++    if (request == 0) return download(h, start, end, TRUE);
++    return download(h, 1, 1, TRUE);
++}
++
++static UINT64 WINAPI us_DownloadLeaderboardEntriesForUsers(void *self, UINT64 h, const UINT64 *users, int count)
++{
++    BOOL me = FALSE;
++    int i;
++    for (i = 0; users && i < count; i++) if (users[i] == steam_id) me = TRUE;
++    return download(h, 1, 1, me);
++}
++
++static BOOL WINAPI us_GetDownloadedLeaderboardEntry(void *self, UINT64 entries, int index, struct lb_entry *e, int *details, int max)
++{
++    struct board *b;
++    BOOL ok = FALSE;
++    EnterCriticalSection(&steam_cs);
++    if (index == 0 && (b = find_board(entries)) && b->has && e)
++    {
++        int i;
++        memset(e, 0, sizeof(*e));
++        e->user = steam_id;
++        e->rank = 1;
++        e->score = b->score;
++        e->ndet = b->ndet;
++        for (i = 0; details && i < b->ndet && i < max; i++) details[i] = b->det[i];
++        if (e->ndet > max) e->ndet = max > 0 ? max : 0;
++        ok = TRUE;
++    }
++    LeaveCriticalSection(&steam_cs);
++    return ok;
++}
++
++static UINT64 WINAPI us_UploadLeaderboardScore(void *self, UINT64 h, int method, int score, const int *details, int count)
++{
++    struct cb_upload r;
++    struct board *b;
++    memset(&r, 0, sizeof(r));
++    r.handle = h;
++    r.score = score;
++    EnterCriticalSection(&steam_cs);
++    if ((b = find_board(h)))
++    {
++        BOOL better = !b->has || (b->sort == 1 ? score < b->score : score > b->score);
++        r.success = 1;
++        r.rank_prev = b->has ? 1 : 0;
++        r.rank_new = 1;
++        if (method == 2 || better)
++        {
++            int i;
++            r.changed = !b->has || b->score != score;
++            b->has = TRUE;
++            b->score = score;
++            b->ndet = count > 0 ? min(count, 64) : 0;
++            for (i = 0; details && i < b->ndet; i++) b->det[i] = details[i];
++            dirty = TRUE;
++            stats_save();
++        }
++        else r.score = b->score;
++    }
++    LeaveCriticalSection(&steam_cs);
++    return new_call(1106, &r, sizeof(r));
++}
++
++static UINT64 WINAPI us_AttachLeaderboardUGC(void *self, UINT64 h, UINT64 ugc)
++{
++    struct cb_ugcset r = { 1, h };
++    return new_call(1111, &r, sizeof(r));
++}
++
++/* ---- the numbers of everyone: only this player and the other wine-pogue players on the network ---- */
++
++static UINT64 WINAPI us_GetNumberOfCurrentPlayers(void *self)
++{
++    struct cb_players r = { 1, 1 };
++    int i, n;
++    EnterCriticalSection(&steam_cs);
++    n = lan_online_count();
++    for (i = 0; i < n; i++) if (lan_online_peer(i)->appid == steam_appid) r.players++;
++    LeaveCriticalSection(&steam_cs);
++    return new_call(1107, &r, sizeof(r));
++}
++
++static UINT64 WINAPI us_RequestGlobalAchievementPercentages(void *self)
++{
++    struct cb_global r = { steam_appid, 1 };
++    return new_call(1110, &r, sizeof(r));
++}
++
++static UINT64 WINAPI us_RequestGlobalStats(void *self, int days)
++{
++    struct cb_global r = { steam_appid, 1 };
++    return new_call(1112, &r, sizeof(r));
++}
++
++static int WINAPI us_MinusOne_next(void *self, int it, char *name, UINT32 len, float *pct, BYTE *achieved) { return -1; }
++static int WINAPI us_MostAchieved(void *self, char *name, UINT32 len, float *pct, BYTE *achieved) { return -1; }
++static BOOL WINAPI us_False2(void *self, const char *name, void *out) { return FALSE; }
++static BOOL WINAPI us_False3(void *self, const char *name, void *a, void *b) { return FALSE; }
++static int WINAPI us_History(void *self, const char *name, void *out, UINT32 size) { return 0; }
++
++#define K(c, n, f) { #c, #n, f }
++const struct impl stats_impls[] =
++{
++    K(ISteamUserStats, RequestCurrentStats, us_RequestCurrentStats), K(ISteamUserStats, RequestUserStats, us_RequestUserStats),
++    K(ISteamUserStats, GetStat, us_GetStat_i), K(ISteamUserStats, GetStat_2, us_GetStat_f),
++    K(ISteamUserStats, SetStat, us_SetStat_i), K(ISteamUserStats, SetStat_2, us_SetStat_f),
++    K(ISteamUserStats, UpdateAvgRateStat, us_UpdateAvgRateStat),
++    K(ISteamUserStats, GetAchievement, us_GetAchievement), K(ISteamUserStats, SetAchievement, us_SetAchievement),
++    K(ISteamUserStats, ClearAchievement, us_ClearAchievement), K(ISteamUserStats, GetAchievementAndUnlockTime, us_GetAchievementAndUnlockTime),
++    K(ISteamUserStats, StoreStats, us_StoreStats), K(ISteamUserStats, GetAchievementIcon, us_GetAchievementIcon),
++    K(ISteamUserStats, GetAchievementDisplayAttribute, us_GetAchievementDisplayAttribute),
++    K(ISteamUserStats, IndicateAchievementProgress, us_IndicateAchievementProgress),
++    K(ISteamUserStats, GetNumAchievements, us_GetNumAchievements), K(ISteamUserStats, GetAchievementName, us_GetAchievementName),
++    K(ISteamUserStats, GetUserStat, us_GetUserStat_i), K(ISteamUserStats, GetUserStat_2, us_GetUserStat_f),
++    K(ISteamUserStats, GetUserAchievement, us_GetUserAchievement),
++    K(ISteamUserStats, GetUserAchievementAndUnlockTime, us_GetUserAchievementAndUnlockTime),
++    K(ISteamUserStats, ResetAllStats, us_ResetAllStats),
++    K(ISteamUserStats, FindOrCreateLeaderboard, us_FindOrCreateLeaderboard), K(ISteamUserStats, FindLeaderboard, us_FindLeaderboard),
++    K(ISteamUserStats, GetLeaderboardName, us_GetLeaderboardName), K(ISteamUserStats, GetLeaderboardEntryCount, us_GetLeaderboardEntryCount),
++    K(ISteamUserStats, GetLeaderboardSortMethod, us_GetLeaderboardSortMethod),
++    K(ISteamUserStats, GetLeaderboardDisplayType, us_GetLeaderboardDisplayType),
++    K(ISteamUserStats, DownloadLeaderboardEntries, us_DownloadLeaderboardEntries),
++    K(ISteamUserStats, DownloadLeaderboardEntriesForUsers, us_DownloadLeaderboardEntriesForUsers),
++    K(ISteamUserStats, GetDownloadedLeaderboardEntry, us_GetDownloadedLeaderboardEntry),
++    K(ISteamUserStats, UploadLeaderboardScore, us_UploadLeaderboardScore), K(ISteamUserStats, AttachLeaderboardUGC, us_AttachLeaderboardUGC),
++    K(ISteamUserStats, GetNumberOfCurrentPlayers, us_GetNumberOfCurrentPlayers),
++    K(ISteamUserStats, RequestGlobalAchievementPercentages, us_RequestGlobalAchievementPercentages),
++    K(ISteamUserStats, GetMostAchievedAchievementInfo, us_MostAchieved),
++    K(ISteamUserStats, GetNextMostAchievedAchievementInfo, us_MinusOne_next),
++    K(ISteamUserStats, GetAchievementAchievedPercent, us_False2), K(ISteamUserStats, RequestGlobalStats, us_RequestGlobalStats),
++    K(ISteamUserStats, GetGlobalStat, us_False2), K(ISteamUserStats, GetGlobalStat_2, us_False2),
++    K(ISteamUserStats, GetGlobalStatHistory, us_History), K(ISteamUserStats, GetGlobalStatHistory_2, us_History),
++    K(ISteamUserStats, GetAchievementProgressLimits, us_False3), K(ISteamUserStats, GetAchievementProgressLimits_2, us_False3),
++};
++#undef K
++const unsigned int stats_impl_count = ARRAY_SIZE(stats_impls);
++
++#endif  /* x86 */
 diff --git a/dlls/steamclient/steamclient.c b/dlls/steamclient/steamclient.c
 new file mode 100644
 --- /dev/null
 +++ b/dlls/steamclient/steamclient.c
-@@ -0,0 +1,996 @@
+@@ -0,0 +1,995 @@
 +/* A basic offline Steam client for games that call Valve's Steamworks API (steam_api.dll / steam_api64.dll), answered
 + * in-process: it never contacts a Steam client or Valve's servers (programs/services points steam_api at this DLL in
 + * the prefix's registry, so the real Steam isn't found). steam_api asks CreateInterface for the versioned interfaces;
@@ -4305,7 +5233,8 @@ new file mode 100644
 +    {
 +        void *fn = NULL;
 +        for (j = 0; j < impl_count; j++)
-+            if (!strcmp(impls[j].cls, def->cls) && !strcmp(impls[j].name, def->methods[i])) { fn = impls[j].fn; break; }
++            /* an implementation named for the version ("SteamNetworking006") is for that version only */
++            if ((!strcmp(impls[j].cls, def->cls) || !strcmp(impls[j].cls, def->version)) && !strcmp(impls[j].name, def->methods[i])) { fn = impls[j].fn; break; }
 +#ifdef __i386__
 +        /* the games' methods are thiscall (this in ecx, the callee pops the arguments): a small thunk makes this the first
 +         * stdcall argument, and an unanswered method returns 0 and pops as many bytes as the method has */
@@ -4456,25 +5385,6 @@ new file mode 100644
 +static const char *WINAPI friends_GetFriendRichPresence(void *self, UINT64 id, const char *key) { return ""; }
 +static BOOL WINAPI friends_SetRichPresence(void *self, const char *k, const char *v) { return TRUE; }
 +
-+/* ISteamUserStats: nothing is kept (yet); the calls that wait for an answer get one */
-+static UINT64 WINAPI stats_RequestUserStats(void *self, UINT64 user)
-+{
-+    struct user_stats_received r = { steam_appid, 1, user };
-+    return new_call(1101, &r, sizeof(r));
-+}
-+static BOOL WINAPI stats_RequestCurrentStats(void *self)
-+{
-+    struct user_stats_received r = { steam_appid, 1, steam_id };
-+    push_callback(1101, &r, sizeof(r));
-+    return TRUE;
-+}
-+static UINT64 WINAPI stats_GetNumberOfCurrentPlayers(void *self)
-+{
-+    struct { BYTE success; int players; } r = { 1, 1 };
-+    return new_call(1107, &r, sizeof(r));
-+}
-+
-+
 +/* ISteamRemoteStorage: "cloud" files kept on this computer, in WINE_UWP_STEAM_DIR (default ~/.local/share/wine-pogue/steam)/<appid>/cloud */
 +static WCHAR cloud_root[MAX_PATH * 2];   /* \\?\unix\... of the folder */
 +
@@ -4502,11 +5412,23 @@ new file mode 100644
 +    wcscpy(cloud_root, path);
 +}
 +
-+static void make_dirs(WCHAR *path)   /* every folder above the last name */
++void make_dirs(WCHAR *path)   /* every folder above the last name */
 +{
 +    WCHAR *p;
 +    for (p = path + 8; *p; p++)
 +        if (*p == '\\') { *p = 0; CreateDirectoryW(path, NULL); *p = '\\'; }
++}
++
++/* a file of this game's folder of the offline Steam (the folder of cloud/ ) */
++BOOL steam_data_file(const char *name, WCHAR *out, unsigned int count)
++{
++    WCHAR w[MAX_PATH];
++    size_t len = wcslen(cloud_root);
++    if (len < 7 || wcscmp(cloud_root + len - 6, L"\\cloud") || !MultiByteToWideChar(CP_UTF8, 0, name, -1, w, ARRAY_SIZE(w))) return FALSE;
++    if (len + wcslen(w) + 2 > count) return FALSE;
++    memcpy(out, cloud_root, (len - 5) * sizeof(WCHAR));
++    wcscpy(out + len - 5, w);
++    return TRUE;
 +}
 +
 +static BOOL cloud_path(const char *name, WCHAR *out, unsigned int count)
@@ -4777,8 +5699,6 @@ new file mode 100644
 +    K(ISteamMatchmaking, GetLobbyByIndex, no_steamid), K(ISteamMatchmaking, GetLobbyOwner, no_steamid),
 +    K(ISteamMatchmaking, GetLobbyMemberByIndex, no_steamid), K(ISteamGameServer, GetSteamID, no_steamid),
 +
-+    K(ISteamUserStats, RequestCurrentStats, stats_RequestCurrentStats), K(ISteamUserStats, RequestUserStats, stats_RequestUserStats),
-+    K(ISteamUserStats, GetNumberOfCurrentPlayers, stats_GetNumberOfCurrentPlayers),
 +    K(ISteamRemoteStorage, FileWrite, storage_FileWrite), K(ISteamRemoteStorage, FileRead, storage_FileRead),
 +    K(ISteamRemoteStorage, FileExists, storage_FileExists), K(ISteamRemoteStorage, FilePersisted, storage_FileExists),
 +    K(ISteamRemoteStorage, GetFileSize, storage_GetFileSize), K(ISteamRemoteStorage, GetFileTimestamp, storage_GetFileTimestamp),
@@ -4799,12 +5719,13 @@ new file mode 100644
 +        DisableThreadLibraryCalls(inst);
 +        start_tick = GetTickCount();
 +        {   /* the parts for other players first: they answer before the single-player ones */
-+            unsigned int n = lan_impl_count + lobby_impl_count + p2p_impl_count + sock_impl_count + ARRAY_SIZE(impl_table), k = 0;
++            unsigned int n = lan_impl_count + lobby_impl_count + p2p_impl_count + sock_impl_count + stats_impl_count + ARRAY_SIZE(impl_table), k = 0;
 +            struct impl *all = xalloc(n * sizeof(*all));
 +            memcpy(all + k, lan_impls, lan_impl_count * sizeof(*all)); k += lan_impl_count;
 +            memcpy(all + k, lobby_impls, lobby_impl_count * sizeof(*all)); k += lobby_impl_count;
 +            memcpy(all + k, p2p_impls, p2p_impl_count * sizeof(*all)); k += p2p_impl_count;
 +            memcpy(all + k, sock_impls, sock_impl_count * sizeof(*all)); k += sock_impl_count;
++            memcpy(all + k, stats_impls, stats_impl_count * sizeof(*all)); k += stats_impl_count;
 +            memcpy(all + k, impl_table, sizeof(impl_table));
 +            impls = all;
 +            impl_count = n;
@@ -4813,7 +5734,13 @@ new file mode 100644
 +        init_cloud_dir();
 +        TRACE("app %u, user %s (%I64u)\n", steam_appid, debugstr_a(steam_name), steam_id);
 +    }
-+    if (reason == DLL_PROCESS_DETACH && reserved) lan_stop();
++    if (reason == DLL_PROCESS_DETACH && reserved)
++    {
++        EnterCriticalSection(&steam_cs);
++        stats_save();
++        LeaveCriticalSection(&steam_cs);
++        lan_stop();
++    }
 +    return TRUE;
 +}
 +
