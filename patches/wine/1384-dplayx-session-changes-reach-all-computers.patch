@@ -1,0 +1,866 @@
+Subject: dplayx: groups, player and group data, names and the session description are passed on to the other computers of a session
+
+Creating or destroying a group, taking a player out of a group, SetPlayerData, SetGroupData, SetPlayerName, SetGroupName and SetSessionDesc only changed the computer that made the call (they logged "FIXME: Send msg?"). They now reach every computer of the session, which applies them and queues the matching DPSYS_ message (create or destroy group, set data, set name, set session description, delete player from group) for its players. A new group asks the name server for its id as a new player does, and a received AddPlayerToGroup is applied too. The messages are not Windows' own wire format (the other computers are wine-pogue).
+
+diff --git a/dlls/dplayx/dplay.c b/dlls/dplayx/dplay.c
+--- a/dlls/dplayx/dplay.c
++++ b/dlls/dplayx/dplay.c
+@@ -68,6 +68,15 @@
+ static DPID DP_GetRemoteNextObjectId(void);
+ static HRESULT DP_IF_DestroyPlayer( IDirectPlayImpl *This, void *lpMsgHdr, DPID idPlayer, BOOL bAnsi );
+ 
++static HRESULT DP_IF_CreateGroup( IDirectPlayImpl *This, void *lpMsgHdr, DPID *lpidGroup,
++        DPNAME *lpGroupName, void *lpData, DWORD dwDataSize, DWORD dwFlags, BOOL bAnsi );
++static HRESULT DP_IF_DestroyGroup( IDirectPlayImpl *This, void *lpMsgHdr, DPID idGroup, BOOL bAnsi );
++static HRESULT DP_IF_SetPlayerName( IDirectPlayImpl *This, DPID idPlayer, DPNAME *lpPlayerName,
++        DWORD dwFlags, BOOL bAnsi );
++static HRESULT DP_IF_SetGroupName( IDirectPlayImpl *This, DPID idGroup, DPNAME *lpGroupName,
++        DWORD dwFlags, BOOL bAnsi );
++static void DP_SendSyncName( IDirectPlayImpl *This, DPID id, BOOL isGroup, const DPNAME *name );
++
+ static DWORD DP_CopySessionDesc( LPDPSESSIONDESC2 destSessionDesc,
+                                  LPCDPSESSIONDESC2 srcSessDesc, BOOL dstAnsi, BOOL srcAnsi );
+ 
+@@ -705,6 +714,201 @@
+ }
+ 
+ /* *lplpReply will be non NULL iff there is something to reply */
++/* ---- changes made on another computer (DPMSGCMD_WINESYNC), see DP_MSG_SendSync ---- */
++
++static void *DP_SyncPack( const DPNAME *name, const void *data, DWORD dataSize, DWORD *outSize )
++{
++  DWORD shortLen = name && name->lpszShortName ? ( lstrlenW( name->lpszShortName ) + 1 ) * sizeof(WCHAR) : 0;
++  DWORD longLen = name && name->lpszLongName ? ( lstrlenW( name->lpszLongName ) + 1 ) * sizeof(WCHAR) : 0;
++  BYTE *buf = malloc( 3 * sizeof(DWORD) + shortLen + longLen + dataSize );
++
++  if( !buf ) return NULL;
++  ((DWORD *)buf)[0] = shortLen;
++  ((DWORD *)buf)[1] = longLen;
++  ((DWORD *)buf)[2] = dataSize;
++  if( shortLen ) memcpy( buf + 12, name->lpszShortName, shortLen );
++  if( longLen ) memcpy( buf + 12 + shortLen, name->lpszLongName, longLen );
++  if( dataSize ) memcpy( buf + 12 + shortLen + longLen, data, dataSize );
++  *outSize = 12 + shortLen + longLen + dataSize;
++  return buf;
++}
++
++static BOOL DP_SyncUnpack( const BYTE *p, DWORD size, DPNAME *name, const void **data, DWORD *dataSize )
++{
++  DWORD shortLen, longLen;
++
++  if( size < 12 ) return FALSE;
++  shortLen = ((const DWORD *)p)[0];
++  longLen = ((const DWORD *)p)[1];
++  *dataSize = ((const DWORD *)p)[2];
++  if( shortLen > size || longLen > size || *dataSize > size || 12 + shortLen + longLen + *dataSize > size )
++    return FALSE;
++  memset( name, 0, sizeof(*name) );
++  name->dwSize = sizeof(*name);
++  name->lpszShortName = shortLen ? (WCHAR *)( p + 12 ) : NULL;
++  name->lpszLongName = longLen ? (WCHAR *)( p + 12 + shortLen ) : NULL;
++  *data = *dataSize ? p + 12 + shortLen + longLen : NULL;
++  /* the strings must end */
++  if( shortLen && ((const WCHAR *)( p + 12 ))[ shortLen / sizeof(WCHAR) - 1 ] ) return FALSE;
++  if( longLen && ((const WCHAR *)( p + 12 + shortLen ))[ longLen / sizeof(WCHAR) - 1 ] ) return FALSE;
++  return TRUE;
++}
++
++static void DP_SendSyncName( IDirectPlayImpl *This, DPID id, BOOL isGroup, const DPNAME *name )
++{
++  DWORD size;
++  void *buf;
++
++  if( This->dp2->bSyncing || !This->dp2->bConnectionOpen ) return;
++  if( !( buf = DP_SyncPack( name, NULL, 0, &size ) ) ) return;
++  DP_MSG_SendSync( This, DPSYNC_NAME, id, isGroup, 0, buf, size );
++  free( buf );
++}
++
++static void DP_HandleSync( IDirectPlayImpl *This, void *header, const void *body, DWORD bodySize )
++{
++  const DPSP_MSG_WINESYNC *msg = body;
++  const BYTE *payload;
++  DPNAME name;
++  const void *data;
++  DWORD dataSize;
++
++  if( bodySize < sizeof(*msg) || bodySize - sizeof(*msg) < msg->size )
++    return;
++  payload = (const BYTE *)( msg + 1 );
++
++  EnterCriticalSection( &This->lock );
++  if( !This->dp2->bConnectionOpen )
++  {
++    LeaveCriticalSection( &This->lock );
++    return;
++  }
++  This->dp2->bSyncing = TRUE;
++
++  switch( msg->subtype )
++  {
++  case DPSYNC_GROUP_CREATE:
++    if( DP_SyncUnpack( payload, msg->size, &name, &data, &dataSize ) && !DP_FindAnyGroup( This, msg->id1 ) )
++    {
++      DPID id = msg->id1;
++      if( SUCCEEDED( DP_IF_CreateGroup( This, header, &id, &name, (void *)data, dataSize, msg->flags, FALSE ) ) )
++      {
++        DPMSG_CREATEPLAYERORGROUP cmsg = { 0 };
++        cmsg.dwType = DPSYS_CREATEPLAYERORGROUP;
++        cmsg.dwPlayerType = DPPLAYERTYPE_GROUP;
++        cmsg.dpId = id;
++        cmsg.lpData = (void *)data;
++        cmsg.dwDataSize = dataSize;
++        cmsg.dpnName = name;
++        cmsg.dwFlags = DPMSG_CREATEGROUP_DWFLAGS( msg->flags );
++        DP_QueueMessage( This, DPID_SYSMSG, DPID_ALLPLAYERS, 0, &cmsg, DP_CopyCreatePlayerOrGroup, 0 );
++      }
++    }
++    break;
++
++  case DPSYNC_GROUP_DESTROY:
++    if( DP_FindAnyGroup( This, msg->id1 ) )
++    {
++      DPMSG_DESTROYPLAYERORGROUP dmsg = { 0 };
++      dmsg.dwType = DPSYS_DESTROYPLAYERORGROUP;
++      dmsg.dwPlayerType = DPPLAYERTYPE_GROUP;
++      dmsg.dpId = msg->id1;
++      DP_QueueMessage( This, DPID_SYSMSG, DPID_ALLPLAYERS, 0, &dmsg, DP_CopyDestroyPlayerOrGroup, 0 );
++      DP_IF_DestroyGroup( This, header, msg->id1, FALSE );
++    }
++    break;
++
++  case DPSYNC_PLAYER_DATA:
++  case DPSYNC_GROUP_DATA:
++    if( DP_SyncUnpack( payload, msg->size, &name, &data, &dataSize ) )
++    {
++      DPMSG_SETPLAYERORGROUPDATA dmsg = { 0 };
++      BOOL group = msg->subtype == DPSYNC_GROUP_DATA;
++      lpPlayerList plist = group ? NULL : DP_FindPlayer( This, msg->id1 );
++      lpGroupData gdata = group ? DP_FindAnyGroup( This, msg->id1 ) : NULL;
++
++      if( plist ) DP_SetPlayerData( plist->lpPData, DPSET_REMOTE, (void *)data, dataSize );
++      else if( gdata ) DP_SetGroupData( gdata, DPSET_REMOTE, (void *)data, dataSize );
++      else break;
++      dmsg.dwType = DPSYS_SETPLAYERORGROUPDATA;
++      dmsg.dwPlayerType = group ? DPPLAYERTYPE_GROUP : DPPLAYERTYPE_PLAYER;
++      dmsg.dpId = msg->id1;
++      dmsg.lpData = (void *)data;
++      dmsg.dwDataSize = dataSize;
++      DP_QueueMessage( This, DPID_SYSMSG, DPID_ALLPLAYERS, 0, &dmsg, DP_CopySetPlayerOrGroupData, 0 );
++    }
++    break;
++
++  case DPSYNC_NAME:
++    if( DP_SyncUnpack( payload, msg->size, &name, &data, &dataSize ) )
++    {
++      HRESULT hr = msg->id2 ? DP_IF_SetGroupName( This, msg->id1, &name, 0, FALSE )
++                            : DP_IF_SetPlayerName( This, msg->id1, &name, 0, FALSE );
++      if( SUCCEEDED( hr ) )
++      {
++        DPMSG_CREATEPLAYERORGROUP nmsg = { 0 };
++        /* DPMSG_SETPLAYERORGROUPNAME starts like this */
++        nmsg.dwType = DPSYS_SETPLAYERORGROUPNAME;
++        nmsg.dwPlayerType = msg->id2 ? DPPLAYERTYPE_GROUP : DPPLAYERTYPE_PLAYER;
++        nmsg.dpId = msg->id1;
++        nmsg.dwCurrentPlayers = 0;
++        DP_QueueMessage( This, DPID_SYSMSG, DPID_ALLPLAYERS, 0, &nmsg, DP_CopyGeneric,
++                         sizeof( DWORD ) * 3 );
++      }
++    }
++    break;
++
++  case DPSYNC_DEL_FROM_GROUP:
++    {
++      DPMSG_DELETEPLAYERFROMGROUP dmsg;
++      if( SUCCEEDED( IDirectPlayX_DeletePlayerFromGroup( &This->IDirectPlay4_iface, msg->id2, msg->id1 ) ) )
++      {
++        dmsg.dwType = DPSYS_DELETEPLAYERFROMGROUP;
++        dmsg.dpIdGroup = msg->id2;
++        dmsg.dpIdPlayer = msg->id1;
++        DP_QueueMessage( This, DPID_SYSMSG, DPID_ALLPLAYERS, 0, &dmsg, DP_CopyGeneric, sizeof( dmsg ) );
++      }
++    }
++    break;
++
++  case DPSYNC_SESSIONDESC:
++    if( This->dp2->lpSessionDesc && msg->size >= 6 * sizeof(DWORD) )
++    {
++      const DWORD *p = (const DWORD *)payload;
++      DPSESSIONDESC2 tmp = *This->dp2->lpSessionDesc, *copy;
++      DPMSG_SETSESSIONDESC smsg = { 0 };
++      const WCHAR *sname = msg->size > 6 * sizeof(DWORD) ? (const WCHAR *)( payload + 6 * sizeof(DWORD) ) : NULL;
++      BOOL ansi = This->dp2->bSessionDescAnsi;
++
++      tmp.dwFlags = p[0];
++      tmp.dwMaxPlayers = p[1];
++      tmp.dwUser1 = p[2]; tmp.dwUser2 = p[3]; tmp.dwUser3 = p[4]; tmp.dwUser4 = p[5];
++      if( sname )
++      {
++        tmp.lpszSessionName = (WCHAR *)sname;
++        copy = DP_DuplicateSessionDesc( &tmp, ansi, FALSE );
++      }
++      else
++        copy = DP_DuplicateSessionDesc( &tmp, ansi, ansi );
++      if( copy )
++      {
++        copy->dwCurrentPlayers = This->dp2->lpSessionDesc->dwCurrentPlayers;
++        free( This->dp2->lpSessionDesc );
++        This->dp2->lpSessionDesc = copy;
++        smsg.dwType = DPSYS_SETSESSIONDESC;
++        smsg.dpDesc = *copy;
++        smsg.dpDesc.lpszSessionName = NULL;
++        smsg.dpDesc.lpszPassword = NULL;
++        DP_QueueMessage( This, DPID_SYSMSG, DPID_ALLPLAYERS, 0, &smsg, DP_CopyGeneric, sizeof( smsg ) );
++      }
++    }
++    break;
++  }
++
++  This->dp2->bSyncing = FALSE;
++  LeaveCriticalSection( &This->lock );
++}
++
+ HRESULT DP_HandleMessage( IDirectPlayImpl *This, void *messageBody,
+         DWORD dwMessageBodySize, void *messageHeader, WORD wCommandId, WORD wVersion,
+         void **lplpReply, DWORD *lpdwMsgSize )
+@@ -904,6 +1108,22 @@
+     case DPMSGCMD_ADDFORWARDACK:
+       break;
+ 
++    case DPMSGCMD_WINESYNC:
++      DP_HandleSync( This, messageHeader, messageBody, dwMessageBodySize );
++      break;
++
++    case DPMSGCMD_ADDPLAYERTOGROUP: {
++      const DPSP_MSG_ADDPLAYERTOGROUP *msg = messageBody;
++
++      if( dwMessageBodySize < sizeof( *msg ) )
++        return DPERR_GENERIC;
++      EnterCriticalSection( &This->lock );
++      if( This->dp2->bConnectionOpen )
++        DP_AddPlayerToGroup( This, msg->groupId, msg->playerId );
++      LeaveCriticalSection( &This->lock );
++      break;
++    }
++
+     case DPMSGCMD_DELETEPLAYER: {
+       const DPSP_MSG_DELETE *msg = messageBody;
+       lpPlayerList plist;
+@@ -1020,175 +1240,304 @@
+     return ref;
+ }
+ 
++/* ---- the first DirectPlay interface (IDirectPlay), built on the IDirectPlay4A methods ---- */
++
++#define DP1_MAX_SESSIONS 64
++static struct { DWORD id; GUID instance; } dp1_sessions[DP1_MAX_SESSIONS];
++static DWORD dp1_nsessions;
++
++static DWORD dp1_session_id( const GUID *instance )
++{
++    DWORD i, id = instance->Data1 ^ ( (DWORD)instance->Data2 << 16 ) ^ instance->Data3 ^ *(const DWORD *)instance->Data4 ^
++                  *(const DWORD *)( instance->Data4 + 4 );
++    if (!id) id = 1;
++    for (i = 0; i < dp1_nsessions; i++) if (dp1_sessions[i].id == id) { dp1_sessions[i].instance = *instance; return id; }
++    if (dp1_nsessions < DP1_MAX_SESSIONS)
++    {
++        dp1_sessions[dp1_nsessions].id = id;
++        dp1_sessions[dp1_nsessions++].instance = *instance;
++    }
++    return id;
++}
++
++struct dp1_enum_sessions { LPDPENUMSESSIONSCALLBACK cb; void *context; };
++
++static BOOL CALLBACK dp1_enum_sessions_cb( const DPSESSIONDESC2 *sd, DWORD *timeout, DWORD flags, void *context )
++{
++    struct dp1_enum_sessions *e = context;
++    DPSESSIONDESC desc = { 0 };
++
++    if (flags & DPESC_TIMEDOUT) return e->cb( NULL, e->context, timeout, flags );
++    desc.dwSize = sizeof(desc);
++    desc.guidSession = sd->guidApplication;
++    desc.dwSession = dp1_session_id( &sd->guidInstance );
++    desc.dwMaxPlayers = sd->dwMaxPlayers;
++    desc.dwCurrentPlayers = sd->dwCurrentPlayers;
++    desc.dwFlags = sd->dwFlags;
++    if (sd->lpszSessionNameA) lstrcpynA( desc.szSessionName, sd->lpszSessionNameA, sizeof(desc.szSessionName) );
++    desc.dwUser1 = sd->dwUser1;
++    desc.dwUser2 = sd->dwUser2;
++    desc.dwUser3 = sd->dwUser3;
++    desc.dwUser4 = sd->dwUser4;
++    return e->cb( &desc, e->context, timeout, flags );
++}
++
++struct dp1_enum_players { LPDPENUMPLAYERSCALLBACK cb; void *context; };
++
++static BOOL CALLBACK dp1_enum_players_cb( DPID id, DWORD type, const DPNAME *name, DWORD flags, void *context )
++{
++    struct dp1_enum_players *e = context;
++    return e->cb( id, name ? name->lpszShortNameA : NULL, name ? name->lpszLongNameA : NULL, flags, e->context );
++}
++
+ static HRESULT WINAPI IDirectPlayImpl_AddPlayerToGroup( IDirectPlay *iface, DPID group,
+         DPID player )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(0x%08lx,0x%08lx): stub\n", This, group, player );
+-    return E_NOTIMPL;
++    TRACE( "(%p)->(0x%08lx,0x%08lx)\n", This, group, player );
++    return IDirectPlayX_AddPlayerToGroup( &This->IDirectPlay4A_iface, group, player );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_Close( IDirectPlay *iface )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p): stub\n", This );
+-    return E_NOTIMPL;
++    TRACE( "(%p)\n", This );
++    return IDirectPlayX_Close( &This->IDirectPlay4A_iface );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_CreatePlayer( IDirectPlay *iface, DPID *player,
+         LPSTR name, LPSTR fullname, HANDLE *event )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(%p,%s,%s,%p): stub\n", This, player, debugstr_a( name ), debugstr_a( fullname ),
+-            event );
+-    return E_NOTIMPL;
++    DPNAME dpname = { sizeof(dpname) };
++    HANDLE ev = NULL;
++    HRESULT hr;
++
++    TRACE( "(%p)->(%p,%s,%s,%p)\n", This, player, debugstr_a( name ), debugstr_a( fullname ), event );
++    dpname.lpszShortNameA = name;
++    dpname.lpszLongNameA = fullname;
++    if (event) ev = *event = CreateEventW( NULL, FALSE, FALSE, NULL );
++    hr = IDirectPlayX_CreatePlayer( &This->IDirectPlay4A_iface, player, &dpname, ev, NULL, 0, 0 );
++    if (FAILED( hr ) && event) { CloseHandle( ev ); *event = NULL; }
++    return hr;
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_CreateGroup( IDirectPlay *iface, DPID *group, LPSTR name,
+         LPSTR fullname )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(%p,%s,%s): stub\n", This, group, debugstr_a( name ), debugstr_a( fullname ) );
+-    return E_NOTIMPL;
++    DPNAME dpname = { sizeof(dpname) };
++
++    TRACE( "(%p)->(%p,%s,%s)\n", This, group, debugstr_a( name ), debugstr_a( fullname ) );
++    dpname.lpszShortNameA = name;
++    dpname.lpszLongNameA = fullname;
++    return IDirectPlayX_CreateGroup( &This->IDirectPlay4A_iface, group, &dpname, NULL, 0, 0 );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_DeletePlayerFromGroup( IDirectPlay *iface, DPID group,
+         DPID player )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(0x%08lx,0x%08lx): stub\n", This, group, player );
+-    return E_NOTIMPL;
++    TRACE( "(%p)->(0x%08lx,0x%08lx)\n", This, group, player );
++    return IDirectPlayX_DeletePlayerFromGroup( &This->IDirectPlay4A_iface, group, player );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_DestroyPlayer( IDirectPlay *iface, DPID player )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(0x%08lx): stub\n", This, player );
+-    return E_NOTIMPL;
++    TRACE( "(%p)->(0x%08lx)\n", This, player );
++    return IDirectPlayX_DestroyPlayer( &This->IDirectPlay4A_iface, player );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_DestroyGroup( IDirectPlay *iface, DPID group )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(0x%08lx): stub\n", This, group );
+-    return E_NOTIMPL;
++    TRACE( "(%p)->(0x%08lx)\n", This, group );
++    return IDirectPlayX_DestroyGroup( &This->IDirectPlay4A_iface, group );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_EnableNewPlayers( IDirectPlay *iface, BOOL enable )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(%d): stub\n", This, enable );
+-    return E_NOTIMPL;
++    DPSESSIONDESC2 sd = { sizeof(sd) };
++    BYTE buf[1024];
++    DWORD size = sizeof(buf);
++    DPSESSIONDESC2 *cur = (DPSESSIONDESC2 *)buf;
++    HRESULT hr;
++
++    TRACE( "(%p)->(%d)\n", This, enable );
++    hr = IDirectPlayX_GetSessionDesc( &This->IDirectPlay4A_iface, buf, &size );
++    if (FAILED( hr )) return hr;
++    sd = *cur;
++    if (enable) sd.dwFlags &= ~DPSESSION_NEWPLAYERSDISABLED;
++    else sd.dwFlags |= DPSESSION_NEWPLAYERSDISABLED;
++    return IDirectPlayX_SetSessionDesc( &This->IDirectPlay4A_iface, &sd, 0 );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_EnumGroupPlayers( IDirectPlay *iface, DPID group,
+         LPDPENUMPLAYERSCALLBACK enumplayercb, void *context, DWORD flags )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(0x%08lx,%p,%p,0x%08lx): stub\n", This, group, enumplayercb, context, flags );
+-    return E_NOTIMPL;
++    struct dp1_enum_players e = { enumplayercb, context };
++    TRACE( "(%p)->(0x%08lx,%p,%p,0x%08lx)\n", This, group, enumplayercb, context, flags );
++    return IDirectPlayX_EnumGroupPlayers( &This->IDirectPlay4A_iface, group, NULL, dp1_enum_players_cb, &e, flags );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_EnumGroups( IDirectPlay *iface, DWORD session,
+         LPDPENUMPLAYERSCALLBACK enumplayercb, void *context, DWORD flags )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(0x%08lx,%p,%p,0x%08lx): stub\n", This, session, enumplayercb, context, flags );
+-    return E_NOTIMPL;
++    struct dp1_enum_players e = { enumplayercb, context };
++    TRACE( "(%p)->(0x%08lx,%p,%p,0x%08lx)\n", This, session, enumplayercb, context, flags );
++    return IDirectPlayX_EnumGroups( &This->IDirectPlay4A_iface, NULL, dp1_enum_players_cb, &e, flags );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_EnumPlayers( IDirectPlay *iface, DWORD session,
+         LPDPENUMPLAYERSCALLBACK enumplayercb, void *context, DWORD flags )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(0x%08lx,%p,%p,0x%08lx): stub\n", This, session, enumplayercb, context, flags );
+-    return E_NOTIMPL;
++    struct dp1_enum_players e = { enumplayercb, context };
++    TRACE( "(%p)->(0x%08lx,%p,%p,0x%08lx)\n", This, session, enumplayercb, context, flags );
++    return IDirectPlayX_EnumPlayers( &This->IDirectPlay4A_iface, NULL, dp1_enum_players_cb, &e, flags );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_EnumSessions( IDirectPlay *iface, DPSESSIONDESC *sdesc,
+         DWORD timeout, LPDPENUMSESSIONSCALLBACK enumsessioncb, void *context, DWORD flags )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(%p,%lu,%p,%p,0x%08lx): stub\n", This, sdesc, timeout, enumsessioncb, context,
+-            flags );
+-    return E_NOTIMPL;
++    struct dp1_enum_sessions e = { enumsessioncb, context };
++    DPSESSIONDESC2 sd = { sizeof(sd) };
++
++    TRACE( "(%p)->(%p,%lu,%p,%p,0x%08lx)\n", This, sdesc, timeout, enumsessioncb, context, flags );
++    if (sdesc)
++    {
++        sd.guidApplication = sdesc->guidSession;
++        sd.lpszPasswordA = sdesc->szPassword[0] ? sdesc->szPassword : NULL;
++    }
++    return IDirectPlayX_EnumSessions( &This->IDirectPlay4A_iface, &sd, timeout, dp1_enum_sessions_cb, &e,
++                                      flags & ~DPENUMSESSIONS_RETURNSTATUS );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_GetCaps( IDirectPlay *iface, DPCAPS *caps )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(%p): stub\n", This, caps );
+-    return E_NOTIMPL;
++    TRACE( "(%p)->(%p)\n", This, caps );
++    return IDirectPlayX_GetCaps( &This->IDirectPlay4A_iface, caps, 0 );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_GetMessageCount( IDirectPlay *iface, DPID player,
+         DWORD *count )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(0x%08lx,%p): stub\n", This, player, count );
+-    return E_NOTIMPL;
++    TRACE( "(%p)->(0x%08lx,%p)\n", This, player, count );
++    return IDirectPlayX_GetMessageCount( &This->IDirectPlay4A_iface, player, count );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_GetPlayerCaps( IDirectPlay *iface, DPID player, DPCAPS *caps )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(0x%08lx,%p): stub\n", This, player, caps );
+-    return E_NOTIMPL;
++    TRACE( "(%p)->(0x%08lx,%p)\n", This, player, caps );
++    return IDirectPlayX_GetPlayerCaps( &This->IDirectPlay4A_iface, player, caps, 0 );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_GetPlayerName( IDirectPlay *iface, DPID player, LPSTR name,
+         DWORD *size_name, LPSTR fullname, DWORD *size_fullname )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(0x%08lx,%p,%p,%p,%p): stub\n", This, player, name, size_name, fullname,
+-            size_fullname );
+-    return E_NOTIMPL;
++    DWORD size = 0, need_short, need_long;
++    DPNAME *dpname;
++    HRESULT hr;
++
++    TRACE( "(%p)->(0x%08lx,%p,%p,%p,%p)\n", This, player, name, size_name, fullname, size_fullname );
++    hr = IDirectPlayX_GetPlayerName( &This->IDirectPlay4A_iface, player, NULL, &size );
++    if (hr != DPERR_BUFFERTOOSMALL) return hr;
++    dpname = malloc( size );
++    if (!dpname) return DPERR_OUTOFMEMORY;
++    hr = IDirectPlayX_GetPlayerName( &This->IDirectPlay4A_iface, player, dpname, &size );
++    if (SUCCEEDED( hr ))
++    {
++        need_short = dpname->lpszShortNameA ? strlen( dpname->lpszShortNameA ) + 1 : 1;
++        need_long = dpname->lpszLongNameA ? strlen( dpname->lpszLongNameA ) + 1 : 1;
++        if (( name && size_name && *size_name < need_short ) || ( fullname && size_fullname && *size_fullname < need_long ))
++            hr = DPERR_BUFFERTOOSMALL;
++        else
++        {
++            if (name) strcpy( name, dpname->lpszShortNameA ? dpname->lpszShortNameA : "" );
++            if (fullname) strcpy( fullname, dpname->lpszLongNameA ? dpname->lpszLongNameA : "" );
++        }
++        if (size_name) *size_name = need_short;
++        if (size_fullname) *size_fullname = need_long;
++    }
++    free( dpname );
++    return hr;
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_Initialize( IDirectPlay *iface, GUID *guid )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(%p): stub\n", This, guid );
+-    return E_NOTIMPL;
++    TRACE( "(%p)->(%p)\n", This, guid );
++    return DPERR_ALREADYINITIALIZED;
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_Open( IDirectPlay *iface, DPSESSIONDESC *sdesc )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(%p): stub\n", This, sdesc );
+-    return E_NOTIMPL;
++    DPSESSIONDESC2 sd = { sizeof(sd) };
++    DWORD i, flags;
++
++    TRACE( "(%p)->(%p)\n", This, sdesc );
++    if (!sdesc) return DPERR_INVALIDPARAMS;
++    flags = sdesc->dwFlags & ( DPOPEN_JOIN | DPOPEN_CREATE );
++    if (!flags) flags = sdesc->dwSession ? DPOPEN_JOIN : DPOPEN_CREATE;
++    sd.guidApplication = sdesc->guidSession;
++    sd.dwFlags = sdesc->dwFlags & ~( DPOPEN_JOIN | DPOPEN_CREATE );
++    sd.dwMaxPlayers = sdesc->dwMaxPlayers;
++    sd.lpszSessionNameA = sdesc->szSessionName[0] ? sdesc->szSessionName : NULL;
++    sd.lpszPasswordA = sdesc->szPassword[0] ? sdesc->szPassword : NULL;
++    sd.dwUser1 = sdesc->dwUser1;
++    sd.dwUser2 = sdesc->dwUser2;
++    sd.dwUser3 = sdesc->dwUser3;
++    sd.dwUser4 = sdesc->dwUser4;
++    if (flags & DPOPEN_JOIN)
++    {
++        for (i = 0; i < dp1_nsessions; i++) if (dp1_sessions[i].id == sdesc->dwSession) sd.guidInstance = dp1_sessions[i].instance;
++    }
++    return IDirectPlayX_Open( &This->IDirectPlay4A_iface, &sd, flags );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_Receive( IDirectPlay *iface, DPID *from, DPID *to,
+         DWORD flags, void *data, DWORD *size )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(%p,%p,0x%08lx,%p,%p): stub\n", This, from, to, flags, data, size );
+-    return E_NOTIMPL;
++    TRACE( "(%p)->(%p,%p,0x%08lx,%p,%p)\n", This, from, to, flags, data, size );
++    return IDirectPlayX_Receive( &This->IDirectPlay4A_iface, from, to, flags, data, size );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_SaveSession( IDirectPlay *iface, LPSTR reserved )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(%p): stub\n", This, reserved );
+-    return E_NOTIMPL;
++    TRACE( "(%p)->(%p)\n", This, reserved );
++    return DP_OK;
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_Send( IDirectPlay *iface, DPID from, DPID to, DWORD flags,
+         void *data, DWORD size )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(0x%08lx,0x%08lx,0x%08lx,%p,%lu): stub\n", This, from, to, flags, data, size );
+-    return E_NOTIMPL;
++    TRACE( "(%p)->(0x%08lx,0x%08lx,0x%08lx,%p,%lu)\n", This, from, to, flags, data, size );
++    return IDirectPlayX_Send( &This->IDirectPlay4A_iface, from, to, flags, data, size );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayImpl_SetPlayerName( IDirectPlay *iface, DPID player, LPSTR name,
+         LPSTR fullname )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay( iface );
+-    FIXME( "(%p)->(0x%08lx,%s,%s): stub\n", This, player, debugstr_a( name ),
+-            debugstr_a ( fullname ) );
+-    return E_NOTIMPL;
++    DPNAME dpname = { sizeof(dpname) };
++
++    TRACE( "(%p)->(0x%08lx,%s,%s)\n", This, player, debugstr_a( name ), debugstr_a( fullname ) );
++    dpname.lpszShortNameA = name;
++    dpname.lpszLongNameA = fullname;
++    return IDirectPlayX_SetPlayerName( &This->IDirectPlay4A_iface, player, &dpname, 0 );
+ }
+ 
+ static const IDirectPlayVtbl dp_vt =
+@@ -1887,24 +2236,20 @@
+     return DPERR_UNINITIALIZED;
+   }
+ 
+-  EnterCriticalSection( &This->lock );
+-
+-  /* If the name is not specified, we must provide one */
++  /* If the id is not specified, we must provide one: the name server decides on the ids of the
++   * session, so ask it (not holding the lock: its answer arrives on another thread) */
+   if( DPID_UNKNOWN == *lpidGroup )
+   {
+-    /* If we are the name server, we decide on the group ids. If not, we
+-     * must ask for one before attempting a creation.
+-     */
+     if( This->dp2->bHostInterface )
+-    {
+       *lpidGroup = DP_NextObjectId();
+-    }
++    else if( !lpMsgHdr && This->dp2->bConnectionOpen && SUCCEEDED( DP_MSG_SendRequestPlayerId( This, 0, lpidGroup ) ) )
++      ;
+     else
+-    {
+       *lpidGroup = DP_GetRemoteNextObjectId();
+-    }
+   }
+ 
++  EnterCriticalSection( &This->lock );
++
+   hr = DP_CreateGroup( This, lpMsgHdr, lpidGroup, lpGroupName, lpData, dwDataSize, dwFlags,
+                        DPID_NOPARENT_GROUP, bAnsi );
+ 
+@@ -1914,6 +2259,20 @@
+     return hr;
+   }
+ 
++  /* tell the other computers of the session */
++  if( !lpMsgHdr && !This->dp2->bSyncing && This->dp2->bConnectionOpen )
++  {
++    lpGroupData gdata = DP_FindAnyGroup( This, *lpidGroup );
++    DWORD psize;
++    void *pack = gdata ? DP_SyncPack( gdata->name, lpData, dwDataSize, &psize ) : NULL;
++
++    if( pack )
++    {
++      DP_MSG_SendSync( This, DPSYNC_GROUP_CREATE, *lpidGroup, 0, dwFlags, pack, psize );
++      free( pack );
++    }
++  }
++
+   /* Inform all other peers of the creation of a new group. If there are
+    * no peers keep this event quiet.
+    * Also if this message was sent to us, don't rebroadcast.
+@@ -2638,8 +2997,8 @@
+         hr = (*This->dp2->spData.lpCB->RemovePlayerFromGroup)( &data );
+     }
+ 
+-    /* Need to send a DELETEPLAYERFROMGROUP message */
+-    FIXME( "Need to send a message\n" );
++    if ( !This->dp2->bSyncing )
++        DP_MSG_SendSync( This, DPSYNC_DEL_FROM_GROUP, player, group, 0, NULL, 0 );
+ 
+     LeaveCriticalSection( &This->lock );
+ 
+@@ -2729,7 +3088,8 @@
+     (*This->dp2->spData.lpCB->DeleteGroup)( &data );
+   }
+ 
+-  FIXME( "Send out a DESTORYPLAYERORGROUP message\n" );
++  if( !lpMsgHdr && !This->dp2->bSyncing && idGroup != DPID_SYSTEM_GROUP )
++    DP_MSG_SendSync( This, DPSYNC_GROUP_DESTROY, idGroup, 0, 0, NULL, 0 );
+ 
+   LeaveCriticalSection( &This->lock );
+ 
+@@ -4525,11 +4885,12 @@
+ 
+     DP_SetGroupData( gdata, flags, data, size );
+ 
+-    /* FIXME: Only send a message if this group is local to the session otherwise
+-     * it will have been rejected above
+-     */
+-    if ( !(flags & DPSET_LOCAL) )
+-        FIXME( "Send msg?\n" );
++    if ( !(flags & DPSET_LOCAL) && !This->dp2->bSyncing && This->dp2->bConnectionOpen )
++    {
++        DWORD psize;
++        void *pack = DP_SyncPack( NULL, data, size, &psize );
++        if ( pack ) { DP_MSG_SendSync( This, DPSYNC_GROUP_DATA, group, 0, flags, pack, psize ); free( pack ); }
++    }
+ 
+     LeaveCriticalSection( &This->lock );
+ 
+@@ -4572,8 +4933,7 @@
+   lpGData->name = name;
+   lpGData->nameA = nameA;
+ 
+-  /* Should send a DPMSG_SETPLAYERORGROUPNAME message */
+-  FIXME( "Message not sent and dwFlags ignored\n" );
++  DP_SendSyncName( This, idGroup, TRUE, lpGData->name );
+ 
+   LeaveCriticalSection( &This->lock );
+ 
+@@ -4691,8 +5051,12 @@
+ 
+     DP_SetPlayerData( plist->lpPData, flags, data, size );
+ 
+-    if ( !(flags & DPSET_LOCAL) )
+-        FIXME( "Send msg?\n" );
++    if ( !(flags & DPSET_LOCAL) && !This->dp2->bSyncing && This->dp2->bConnectionOpen )
++    {
++        DWORD psize;
++        void *pack = DP_SyncPack( NULL, data, size, &psize );
++        if ( pack ) { DP_MSG_SendSync( This, DPSYNC_PLAYER_DATA, player, 0, flags, pack, psize ); free( pack ); }
++    }
+ 
+     LeaveCriticalSection( &This->lock );
+ 
+@@ -4740,8 +5104,7 @@
+   lpPList->lpPData->name = name;
+   lpPList->lpPData->nameA = nameA;
+ 
+-  /* Should send a DPMSG_SETPLAYERORGROUPNAME message */
+-  FIXME( "Message not sent and dwFlags ignored\n" );
++  DP_SendSyncName( This, idPlayer, FALSE, lpPList->lpPData->name );
+ 
+   LeaveCriticalSection( &This->lock );
+ 
+@@ -4836,7 +5199,23 @@
+    */
+   if( !bInitial )
+   {
+-    FIXME( "Need to send a DPMSG_SETSESSIONDESC msg to everyone\n" );
++    if( !This->dp2->bSyncing && This->dp2->bConnectionOpen )
++    {
++      DWORD hdr[ 6 ] = { lpTempSessDesc->dwFlags, lpTempSessDesc->dwMaxPlayers, lpTempSessDesc->dwUser1,
++                         lpTempSessDesc->dwUser2, lpTempSessDesc->dwUser3, lpTempSessDesc->dwUser4 };
++      DPSESSIONDESC2 *w = DP_DuplicateSessionDesc( lpTempSessDesc, FALSE, bAnsi );
++      DWORD nameLen = w && w->lpszSessionName ? ( lstrlenW( w->lpszSessionName ) + 1 ) * sizeof(WCHAR) : 0;
++      BYTE *buf = malloc( sizeof( hdr ) + nameLen );
++
++      if( buf )
++      {
++        memcpy( buf, hdr, sizeof( hdr ) );
++        if( nameLen ) memcpy( buf + sizeof( hdr ), w->lpszSessionName, nameLen );
++        DP_MSG_SendSync( This, DPSYNC_SESSIONDESC, 0, 0, 0, buf, sizeof( hdr ) + nameLen );
++        free( buf );
++      }
++      free( w );
++    }
+   }
+ 
+   LeaveCriticalSection( &This->lock );
+@@ -5287,8 +5666,8 @@
+   if( RegOpenKeyExA( HKEY_LOCAL_MACHINE, searchSubKey,
+                      0, KEY_READ, &hkResult ) != ERROR_SUCCESS )
+   {
+-    /* Hmmm. Does this mean that there are no service providers? */
+-    ERR(": no service providers?\n");
++    /* the key is only there when something registered under it */
++    TRACE( "no %s key\n", searchSubKey );
+     return;
+   }
+ 
+diff --git a/dlls/dplayx/dplay_global.h b/dlls/dplayx/dplay_global.h
+--- a/dlls/dplayx/dplay_global.h
++++ b/dlls/dplayx/dplay_global.h
+@@ -187,6 +187,7 @@
+   DPID systemPlayerId;
+ 
+   LPDPSESSIONDESC2 lpSessionDesc;
++  BOOL bSyncing; /* a change that came from another computer is being applied (it is not sent on) */
+   BOOL bSessionDescAnsi; /* lpSessionDesc strings are ANSI (else Unicode) */
+ 
+   /* I/O Msg queues */
+diff --git a/dlls/dplayx/dplayx_messages.c b/dlls/dplayx/dplayx_messages.c
+--- a/dlls/dplayx/dplayx_messages.c
++++ b/dlls/dplayx/dplayx_messages.c
+@@ -1041,6 +1041,51 @@
+   return hr;
+ }
+ 
++/* tells the other computers of the session about a change (see DPMSGCMD_WINESYNC) */
++HRESULT DP_MSG_SendSync( IDirectPlayImpl *This, DWORD subtype, DWORD id1, DWORD id2, DWORD flags,
++                         const void *payload, DWORD size )
++{
++  DPSP_SENDTOGROUPEXDATA sendData;
++  SGBUFFER buffers[ 3 ] = { 0 };
++  DPSP_MSG_WINESYNC msg;
++  HRESULT hr;
++
++  if( !This->dp2->spData.lpCB || !This->dp2->spData.lpCB->SendToGroupEx || !This->dp2->bConnectionOpen )
++    return DP_OK;
++
++  msg.envelope.dwMagic = DPMSGMAGIC_DPLAYMSG;
++  msg.envelope.wCommandId = DPMSGCMD_WINESYNC;
++  msg.envelope.wVersion = DPMSGVER_DP6;
++  msg.subtype = subtype;
++  msg.id1 = id1;
++  msg.id2 = id2;
++  msg.flags = flags;
++  msg.size = size;
++
++  buffers[ 0 ].len = This->dp2->spData.dwSPHeaderSize;
++  buffers[ 1 ].len = sizeof( msg );
++  buffers[ 1 ].pData = (UCHAR *)&msg;
++  buffers[ 2 ].len = size;
++  buffers[ 2 ].pData = (UCHAR *)payload;
++
++  sendData.lpISP = This->dp2->spData.lpISP;
++  sendData.dwFlags = DPSEND_GUARANTEED;
++  sendData.idGroupTo = DPID_ALLPLAYERS;
++  sendData.idPlayerFrom = This->dp2->systemPlayerId;
++  sendData.lpSendBuffers = buffers;
++  sendData.cBuffers = ARRAYSIZE( buffers );
++  sendData.dwMessageSize = DP_MSG_ComputeMessageSize( sendData.lpSendBuffers, sendData.cBuffers );
++  sendData.dwPriority = 0;
++  sendData.dwTimeout = 0;
++  sendData.lpDPContext = NULL;
++  sendData.lpdwSPMsgID = NULL;
++
++  hr = (*This->dp2->spData.lpCB->SendToGroupEx)( &sendData );
++  if( FAILED( hr ) )
++    WARN( "sending change %lu failed: %s\n", subtype, DPLAYX_HresultToString( hr ) );
++  return hr;
++}
++
+ HRESULT DP_MSG_SendAddForwardAck( IDirectPlayImpl *This, DPID id )
+ {
+   SGBUFFER buffers[ 2 ] = { 0 };
+diff --git a/dlls/dplayx/dplayx_messages.h b/dlls/dplayx/dplayx_messages.h
+--- a/dlls/dplayx/dplayx_messages.h
++++ b/dlls/dplayx/dplayx_messages.h
+@@ -123,6 +123,9 @@
+ #define DPMSGCMD_ADDFORWARD           46
+ #define DPMSGCMD_ADDFORWARDACK        47
+ 
++/* wine-pogue: group, data, name and session description changes between computers (not a Windows message) */
++#define DPMSGCMD_WINESYNC             1100
++
+ #define DPMSGCMD_JUSTENVELOPE         1000
+ #define DPMSGCMD_JUSTENVELOPEREPLY    1001
+ 
+@@ -342,6 +345,23 @@
+   DPID id;
+ } DPSP_MSG_DELETE;
+ 
++enum { DPSYNC_GROUP_CREATE = 1, DPSYNC_GROUP_DESTROY, DPSYNC_PLAYER_DATA, DPSYNC_GROUP_DATA, DPSYNC_NAME,
++       DPSYNC_DEL_FROM_GROUP, DPSYNC_SESSIONDESC };
++
++/* DPMSGCMD_WINESYNC: id1, id2 and flags depend on the subtype; the payload follows */
++typedef struct
++{
++  DPMSG_SENDENVELOPE envelope;
++  DWORD subtype;
++  DWORD id1;
++  DWORD id2;
++  DWORD flags;
++  DWORD size;
++} DPSP_MSG_WINESYNC;
++
+ #pragma pack(pop)
+ 
++HRESULT DP_MSG_SendSync( IDirectPlayImpl *This, DWORD subtype, DWORD id1, DWORD id2, DWORD flags,
++                         const void *payload, DWORD size );
++
+ #endif
