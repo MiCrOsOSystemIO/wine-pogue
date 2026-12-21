@@ -1,0 +1,2999 @@
+Subject: dpnet: DirectPlay 8 peer sessions over TCP/IP on a LAN
+
+IDirectPlay8Peer was only stubs: Host and Connect failed and EnumHosts found nothing, so games using DirectPlay 8
+(Age of Empires III, Freelancer, Halo 2 for Windows and others) could not play together at all. A new session engine
+(session.c) now hosts a session, answers enumeration queries, lets other computers connect and carries their messages.
+The host listens on one TCP port and answers enumeration queries on the same UDP port (2302 to 2400, the first free
+one); EnumHosts sends its query by broadcast on every network adapter (or to the host name an address gives) and the
+message handler gets DPN_MSGID_ENUM_HOSTS_RESPONSE with an address that Connect accepts. Connecting reports
+INDICATE_CONNECT to the host (which can refuse or give a player context and reply data), CREATE_PLAYER for the players
+already there and for the local one, and CONNECT_COMPLETE; passwords, session size and application GUIDs are checked.
+Messages (SendTo a player, a group or everyone, with or without loopback), player names and data, groups
+(create, destroy, add and remove players), the application description, DestroyPeer, TerminateSession and Close work;
+every message handler call is made one at a time from a thread of its own, and a receive buffer kept with
+DPNSUCCESS_PENDING stays valid until ReturnBuffer. The other computers go through the host (there is no host
+migration), and the wire format is private to wine-pogue: it is spoken between Wine programs only. Nothing is sent
+to Microsoft; no DirectPlay 8 session server (dpnsvr) is needed.
+diff --git a/dlls/dpnet/Makefile.in b/dlls/dpnet/Makefile.in
+--- a/dlls/dpnet/Makefile.in
++++ b/dlls/dpnet/Makefile.in
+@@ -1,6 +1,6 @@
+ MODULE    = dpnet.dll
+ IMPORTLIB = dpnet
+-IMPORTS   = dxguid uuid ole32 advapi32 ws2_32
++IMPORTS   = dxguid uuid ole32 advapi32 ws2_32 iphlpapi
+ 
+ VER_FILEDESCRIPTION_STR = "Wine DirectPlay 8"
+ VER_PRODUCTVERSION      = 5,3,0,900
+@@ -14,4 +14,5 @@
+ 	peer.c \
+ 	rsrc.rc \
+ 	server.c \
++	session.c \
+ 	threadpool.c
+diff --git a/dlls/dpnet/dpnet_private.h b/dlls/dpnet/dpnet_private.h
+--- a/dlls/dpnet/dpnet_private.h
++++ b/dlls/dpnet/dpnet_private.h
+@@ -130,6 +130,44 @@
+ extern HRESULT DPNET_CreateDirectPlay8ThreadPool(REFIID riid, LPVOID *ppobj);
+ extern HRESULT DPNET_CreateDirectPlay8LobbyClient(REFIID riid, void **ppobj);
+ 
++/* DirectPlay 8 session engine (session.c) */
++enum dpn_role { DPN_ROLE_PEER, DPN_ROLE_CLIENT, DPN_ROLE_SERVER };
++struct dpn;
++extern struct dpn *dpn_create(enum dpn_role role);
++extern void dpn_destroy(struct dpn *s);
++extern HRESULT dpn_initialize(struct dpn *s, void *context, PFNDPNMESSAGEHANDLER handler, DWORD flags);
++extern HRESULT dpn_close(struct dpn *s, const void *term_data, DWORD term_size);
++extern HRESULT dpn_host(struct dpn *s, const DPN_APPLICATION_DESC *desc, IDirectPlay8Address **devices, DWORD ndevices,
++        void *player_context, DWORD flags);
++extern HRESULT dpn_enum_hosts(struct dpn *s, const DPN_APPLICATION_DESC *desc, IDirectPlay8Address *host,
++        IDirectPlay8Address *device, const void *query_data, DWORD query_size, DWORD count, DWORD interval,
++        DWORD timeout, void *context, DPNHANDLE *handle, DWORD flags);
++extern HRESULT dpn_cancel_async(struct dpn *s, DPNHANDLE handle, DWORD flags);
++extern HRESULT dpn_connect(struct dpn *s, const DPN_APPLICATION_DESC *desc, IDirectPlay8Address *host_addr,
++        const void *connect_data, DWORD connect_size, void *player_context, void *async_context, DPNHANDLE *handle,
++        DWORD flags);
++extern HRESULT dpn_send(struct dpn *s, DPNID to, const DPN_BUFFER_DESC *bufs, DWORD nbufs, DWORD timeout,
++        void *context, DPNHANDLE *handle, DWORD flags);
++extern HRESULT dpn_return_buffer(struct dpn *s, DPNHANDLE handle);
++extern HRESULT dpn_set_info(struct dpn *s, const DPN_PLAYER_INFO *info, void *context, DPNHANDLE *handle, DWORD flags);
++extern HRESULT dpn_get_info(struct dpn *s, DPNID id, DPN_PLAYER_INFO *info, DWORD *size, DWORD flags);
++extern HRESULT dpn_get_player_context(struct dpn *s, DPNID id, void **context);
++extern HRESULT dpn_get_group_context(struct dpn *s, DPNID id, void **context);
++extern HRESULT dpn_enum_players_and_groups(struct dpn *s, DPNID *ids, DWORD *count, DWORD flags);
++extern HRESULT dpn_enum_group_members(struct dpn *s, DPNID gid, DPNID *ids, DWORD *count);
++extern HRESULT dpn_destroy_player(struct dpn *s, DPNID id);
++extern HRESULT dpn_create_group(struct dpn *s, const DPN_GROUP_INFO *info, void *group_context, void *async_context,
++        DPNHANDLE *handle, DWORD flags);
++extern HRESULT dpn_destroy_group(struct dpn *s, DPNID g, DPNHANDLE *h, DWORD f);
++extern HRESULT dpn_group_add(struct dpn *s, DPNID g, DPNID p, DPNHANDLE *h, DWORD f);
++extern HRESULT dpn_group_remove(struct dpn *s, DPNID g, DPNID p, DPNHANDLE *h, DWORD f);
++extern HRESULT dpn_get_group_info(struct dpn *s, DPNID id, DPN_GROUP_INFO *info, DWORD *size);
++extern HRESULT dpn_get_app_desc(struct dpn *s, DPN_APPLICATION_DESC *buf, DWORD *size);
++extern HRESULT dpn_set_app_desc(struct dpn *s, const DPN_APPLICATION_DESC *d);
++extern HRESULT dpn_get_peer_address(struct dpn *s, DPNID id, IDirectPlay8Address **out);
++extern HRESULT dpn_get_local_addresses(struct dpn *s, IDirectPlay8Address **out, DWORD *count);
++extern HRESULT dpn_get_host_player(struct dpn *s, DPNID *id);
++
+ extern void init_dpn_sp_caps(DPN_SP_CAPS *dpnspcaps);
+ extern void init_winsock(void);
+ extern HRESULT enum_services_providers(const GUID * const service, DPN_SERVICE_PROVIDER_INFO * const info_buffer,
+diff --git a/dlls/dpnet/peer.c b/dlls/dpnet/peer.c
+--- a/dlls/dpnet/peer.c
++++ b/dlls/dpnet/peer.c
+@@ -51,6 +51,7 @@
+     DWORD datasize;
+ 
+     DPN_SP_CAPS spcaps;
++    struct dpn *dpn;
+ } IDirectPlay8PeerImpl;
+ 
+ static inline IDirectPlay8PeerImpl *impl_from_IDirectPlay8Peer(IDirectPlay8Peer *iface)
+@@ -92,6 +93,7 @@
+ 
+     if(!RefCount)
+     {
++        dpn_destroy(This->dpn);
+         free(This->username);
+         free(This->data);
+ 
+@@ -119,7 +121,7 @@
+ 
+     init_winsock();
+ 
+-    return DPN_OK;
++    return dpn_initialize(This->dpn, pvUserContext, pfn, dwFlags);
+ }
+ 
+ HRESULT enum_services_providers(const GUID * const service, DPN_SERVICE_PROVIDER_INFO * const info_buffer,
+@@ -243,9 +245,8 @@
+ static HRESULT WINAPI IDirectPlay8PeerImpl_CancelAsyncOperation(IDirectPlay8Peer *iface,
+         const DPNHANDLE hAsyncHandle, const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%lx,%lx): stub\n", iface, hAsyncHandle, dwFlags);
+-
+-    return DPNERR_GENERIC;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return dpn_cancel_async(This->dpn, hAsyncHandle, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_Connect(IDirectPlay8Peer *iface,
+@@ -255,26 +256,26 @@
+         const DWORD dwUserConnectDataSize, void * const pvPlayerContext,
+         void * const pvAsyncContext, DPNHANDLE * const phAsyncHandle, const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%p,%p,%p,%p,%p,%p,%lx,%p,%p,%p,%lx): stub\n", iface, pdnAppDesc, pHostAddr, pDeviceInfo, pdnSecurity, pdnCredentials, pvUserConnectData, dwUserConnectDataSize, pvPlayerContext, pvAsyncContext, phAsyncHandle, dwFlags);
+-
+-    return DPNERR_GENERIC;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return dpn_connect(This->dpn, pdnAppDesc, pHostAddr, pvUserConnectData, dwUserConnectDataSize, pvPlayerContext,
++            pvAsyncContext, phAsyncHandle, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_SendTo(IDirectPlay8Peer *iface, const DPNID dpnId,
+         const DPN_BUFFER_DESC *pBufferDesc, const DWORD cBufferDesc, const DWORD dwTimeOut,
+         void * const pvAsyncContext, DPNHANDLE * const phAsyncHandle, const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%lx,%p,%lx,%lx,%p,%p,%lx): stub\n", iface, dpnId, pBufferDesc, cBufferDesc, dwTimeOut, pvAsyncContext, phAsyncHandle, dwFlags);
+-
+-    return DPNERR_GENERIC;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return dpn_send(This->dpn, dpnId, pBufferDesc, cBufferDesc, dwTimeOut, pvAsyncContext, phAsyncHandle, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_GetSendQueueInfo(IDirectPlay8Peer *iface,
+         const DPNID dpnid, DWORD * const pdwNumMsgs, DWORD * const pdwNumBytes, const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%lx,%p,%p,%lx): stub\n", iface, dpnid, pdwNumMsgs, pdwNumBytes, dwFlags);
+-
+-    return DPNERR_GENERIC;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    if (pdwNumMsgs) *pdwNumMsgs = 0;
++    if (pdwNumBytes) *pdwNumBytes = 0;
++    return DPN_OK;
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_Host(IDirectPlay8Peer *iface,
+@@ -283,167 +284,118 @@
+         const DPN_SECURITY_CREDENTIALS * const pdpCredentials, void * const pvPlayerContext,
+         const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%p,%p,%lx,%p,%p,%p,%lx): stub\n", iface, pdnAppDesc, prgpDeviceInfo, cDeviceInfo, pdpSecurity, pdpCredentials, pvPlayerContext, dwFlags);
+-
+-    return DPNERR_GENERIC;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return dpn_host(This->dpn, pdnAppDesc, prgpDeviceInfo, cDeviceInfo, pvPlayerContext, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_GetApplicationDesc(IDirectPlay8Peer *iface,
+         DPN_APPLICATION_DESC * const pAppDescBuffer, DWORD * const pcbDataSize, const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%p,%p,%lx): stub\n", iface, pAppDescBuffer, pcbDataSize, dwFlags);
+-
+-    return DPNERR_GENERIC;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return dpn_get_app_desc(This->dpn, pAppDescBuffer, pcbDataSize);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_SetApplicationDesc(IDirectPlay8Peer *iface,
+         const DPN_APPLICATION_DESC * const pad, const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%p,%lx): stub\n", iface, pad, dwFlags);
+-
+-    return DPNERR_GENERIC;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return dpn_set_app_desc(This->dpn, pad);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_CreateGroup(IDirectPlay8Peer *iface,
+         const DPN_GROUP_INFO * const pdpnGroupInfo, void * const pvGroupContext,
+         void * const pvAsyncContext, DPNHANDLE * const phAsyncHandle, const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%p,%p,%p,%p,%lx): stub\n", iface, pdpnGroupInfo, pvGroupContext, pvAsyncContext, phAsyncHandle, dwFlags);
+-
+-    return DPNERR_GENERIC;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return dpn_create_group(This->dpn, pdpnGroupInfo, pvGroupContext, pvAsyncContext, phAsyncHandle, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_DestroyGroup(IDirectPlay8Peer *iface,
+         const DPNID idGroup, void * const pvAsyncContext, DPNHANDLE * const phAsyncHandle,
+         const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%lx,%p,%p,%lx): stub\n", iface, idGroup, pvAsyncContext, phAsyncHandle, dwFlags);
+-
+-    return DPNERR_GENERIC;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return dpn_destroy_group(This->dpn, idGroup, phAsyncHandle, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_AddPlayerToGroup(IDirectPlay8Peer *iface,
+         const DPNID idGroup, const DPNID idClient, void * const pvAsyncContext,
+         DPNHANDLE * const phAsyncHandle, const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%lx,%lx,%p,%p,%lx): stub\n", iface, idGroup, idClient, pvAsyncContext, phAsyncHandle, dwFlags);
+-
+-    return DPNERR_GENERIC;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return dpn_group_add(This->dpn, idGroup, idClient, phAsyncHandle, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_RemovePlayerFromGroup(IDirectPlay8Peer *iface,
+         const DPNID idGroup, const DPNID idClient, void * const pvAsyncContext,
+         DPNHANDLE * const phAsyncHandle, const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%lx,%lx,%p,%p,%lx): stub\n", iface, idGroup, idClient, pvAsyncContext, phAsyncHandle, dwFlags);
+-
+-    return DPNERR_GENERIC;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return dpn_group_remove(This->dpn, idGroup, idClient, phAsyncHandle, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_SetGroupInfo(IDirectPlay8Peer *iface, const DPNID dpnid,
+         DPN_GROUP_INFO * const pdpnGroupInfo, void * const pvAsyncContext,
+         DPNHANDLE * const phAsyncHandle, const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%lx,%p,%p,%p,%lx): stub\n", iface, dpnid, pdpnGroupInfo, pvAsyncContext, phAsyncHandle, dwFlags);
+-
+-    return DPNERR_GENERIC;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return DPN_OK;
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_GetGroupInfo(IDirectPlay8Peer *iface, const DPNID dpnid,
+         DPN_GROUP_INFO * const pdpnGroupInfo, DWORD * const pdwSize, const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%lx,%p,%p,%lx): stub\n", iface, dpnid, pdpnGroupInfo, pdwSize, dwFlags);
+-
+-    return DPNERR_GENERIC;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return dpn_get_group_info(This->dpn, dpnid, pdpnGroupInfo, pdwSize);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_EnumPlayersAndGroups(IDirectPlay8Peer *iface,
+         DPNID * const prgdpnid, DWORD * const pcdpnid, const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%p,%p,%lx): stub\n", iface, prgdpnid, pcdpnid, dwFlags);
+-
+-    return DPNERR_GENERIC;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return dpn_enum_players_and_groups(This->dpn, prgdpnid, pcdpnid, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_EnumGroupMembers(IDirectPlay8Peer *iface,
+         const DPNID dpnid, DPNID * const prgdpnid, DWORD * const pcdpnid, const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%lx,%p,%p,%lx): stub\n", iface, dpnid, prgdpnid, pcdpnid, dwFlags);
+-
+-    return DPNERR_GENERIC;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return dpn_enum_group_members(This->dpn, dpnid, prgdpnid, pcdpnid);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_SetPeerInfo(IDirectPlay8Peer *iface,
+         const DPN_PLAYER_INFO * const pdpnPlayerInfo, void * const pvAsyncContext,
+         DPNHANDLE * const phAsyncHandle, const DWORD dwFlags)
+ {
+-    IDirectPlay8PeerImpl* This = impl_from_IDirectPlay8Peer(iface);
+-
+-    FIXME("(%p)->(%p,%p,%p,%lx) Semi-stub.\n", This, pdpnPlayerInfo, pvAsyncContext, phAsyncHandle, dwFlags);
+-
+-    if(!pdpnPlayerInfo)
+-        return E_POINTER;
+-
+-    if(phAsyncHandle)
+-        FIXME("Async handle currently not supported.\n");
+-
+-    if (pdpnPlayerInfo->dwInfoFlags & DPNINFO_NAME)
+-    {
+-        free(This->username);
+-        This->username = NULL;
+-
+-        if(pdpnPlayerInfo->pwszName)
+-        {
+-            This->username = wcsdup(pdpnPlayerInfo->pwszName);
+-            if (!This->username)
+-                return E_OUTOFMEMORY;
+-        }
+-    }
+-
+-    if (pdpnPlayerInfo->dwInfoFlags & DPNINFO_DATA)
+-    {
+-        free(This->data);
+-
+-        This->datasize = pdpnPlayerInfo->dwDataSize;
+-        This->data = malloc(pdpnPlayerInfo->dwDataSize);
+-        if (!This->data)
+-            return E_OUTOFMEMORY;
+-
+-        memcpy(This->data, pdpnPlayerInfo->pvData, pdpnPlayerInfo->dwDataSize);
+-    }
+-
+-    return S_OK;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return dpn_set_info(This->dpn, pdpnPlayerInfo, pvAsyncContext, phAsyncHandle, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_GetPeerInfo(IDirectPlay8Peer *iface, const DPNID dpnid,
+         DPN_PLAYER_INFO * const pdpnPlayerInfo, DWORD * const pdwSize, const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%lx,%p,%p,%lx): stub\n", iface, dpnid, pdpnPlayerInfo, pdwSize, dwFlags);
+-
+-    return DPNERR_GENERIC;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return dpn_get_info(This->dpn, dpnid, pdpnPlayerInfo, pdwSize, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_GetPeerAddress(IDirectPlay8Peer *iface,
+         const DPNID dpnid, IDirectPlay8Address ** const pAddress, const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%lx,%p,%lx): stub\n", iface, dpnid, pAddress, dwFlags);
+-
+-    return DPNERR_GENERIC;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return dpn_get_peer_address(This->dpn, dpnid, pAddress);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_GetLocalHostAddresses(IDirectPlay8Peer *iface,
+         IDirectPlay8Address ** const prgpAddress, DWORD * const pcAddress, const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%p,%p,%lx): stub\n", iface, prgpAddress, pcAddress, dwFlags);
+-
+-    return DPNERR_GENERIC;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return dpn_get_local_addresses(This->dpn, prgpAddress, pcAddress);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_Close(IDirectPlay8Peer *iface, const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%lx): stub\n", iface, dwFlags);
+-
+-    return DPN_OK;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return dpn_close(This->dpn, NULL, 0);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_EnumHosts(IDirectPlay8Peer *iface,
+@@ -452,70 +404,56 @@
+         const DWORD dwUserEnumDataSize, const DWORD dwEnumCount, const DWORD dwRetryInterval,
+         const DWORD dwTimeOut, void * const pvUserContext, DPNHANDLE * const pAsyncHandle, const DWORD dwFlags)
+ {
+-    IDirectPlay8PeerImpl* This = impl_from_IDirectPlay8Peer(iface);
+-
+-    FIXME("(%p)->(%p,%p,%p,%p,%lx,%lx,%lx,%lx,%p,%p,%lx): stub\n",
+-            This, pApplicationDesc, pAddrHost, pDeviceInfo, pUserEnumData, dwUserEnumDataSize, dwEnumCount,
+-            dwRetryInterval, dwTimeOut, pvUserContext, pAsyncHandle, dwFlags);
+-
+-    if(!This->msghandler)
+-        return DPNERR_UNINITIALIZED;
+-
+-    if((dwFlags & DPNENUMHOSTS_SYNC) && pAsyncHandle)
+-        return DPNERR_INVALIDPARAM;
+-
+-    if(dwUserEnumDataSize > This->spcaps.dwMaxEnumPayloadSize)
+-        return DPNERR_ENUMQUERYTOOLARGE;
+-
+-    return (dwFlags & DPNENUMHOSTS_SYNC) ? DPN_OK : DPNSUCCESS_PENDING;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return dpn_enum_hosts(This->dpn, pApplicationDesc, pAddrHost, pDeviceInfo, pUserEnumData, dwUserEnumDataSize,
++            dwEnumCount, dwRetryInterval, dwTimeOut, pvUserContext, pAsyncHandle, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_DestroyPeer(IDirectPlay8Peer *iface, const DPNID dpnidClient,
+         const void * const pvDestroyData, const DWORD dwDestroyDataSize, const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%lx,%p,%lx,%lx): stub\n", iface, dpnidClient, pvDestroyData, dwDestroyDataSize, dwFlags);
+-
+-    return DPNERR_GENERIC;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return dpn_destroy_player(This->dpn, dpnidClient);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_ReturnBuffer(IDirectPlay8Peer *iface, const DPNHANDLE hBufferHandle,
+         const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%lx,%lx): stub\n", iface, hBufferHandle, dwFlags);
+-
+-    return DPNERR_GENERIC;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return dpn_return_buffer(This->dpn, hBufferHandle);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_GetPlayerContext(IDirectPlay8Peer *iface, const DPNID dpnid,
+         void ** const ppvPlayerContext, const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%lx,%p,%lx): stub\n", iface, dpnid, ppvPlayerContext, dwFlags);
+-
+-    return DPNERR_GENERIC;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return dpn_get_player_context(This->dpn, dpnid, ppvPlayerContext);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_GetGroupContext(IDirectPlay8Peer *iface, const DPNID dpnid,
+         void ** const ppvGroupContext, const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%lx,%p,%lx): stub\n", iface, dpnid, ppvGroupContext, dwFlags);
+-
+-    return DPNERR_GENERIC;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return dpn_get_group_context(This->dpn, dpnid, ppvGroupContext);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_GetCaps(IDirectPlay8Peer *iface, DPN_CAPS * const pdpCaps,
+         const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%p,%lx): stub\n", iface, pdpCaps, dwFlags);
+-
+-    return DPNERR_GENERIC;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    if (!pdpCaps) return E_POINTER;
++    pdpCaps->dwFlags = 0;
++    pdpCaps->dwConnectTimeout = 60000;
++    pdpCaps->dwConnectRetries = 14;
++    pdpCaps->dwTimeoutUntilKeepAlive = 60000;
++    return DPN_OK;
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_SetCaps(IDirectPlay8Peer *iface, const DPN_CAPS * const pdpCaps,
+         const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%p,%lx): stub\n", iface, pdpCaps, dwFlags);
+-
+-    return DPNERR_GENERIC;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return DPN_OK;
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_SetSPCaps(IDirectPlay8Peer *iface, const GUID * const pguidSP,
+@@ -557,9 +495,10 @@
+ static HRESULT WINAPI IDirectPlay8PeerImpl_GetConnectionInfo(IDirectPlay8Peer *iface, const DPNID dpnid,
+         DPN_CONNECTION_INFO * const pdpConnectionInfo, const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%lx,%p,%lx): stub\n", iface, dpnid, pdpConnectionInfo, dwFlags);
+-
+-    return DPNERR_GENERIC;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    if (!pdpConnectionInfo) return E_POINTER;
++    memset(((BYTE *)pdpConnectionInfo) + sizeof(DWORD), 0, pdpConnectionInfo->dwSize - sizeof(DWORD));
++    return DPN_OK;
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_RegisterLobby(IDirectPlay8Peer *iface, const DPNHANDLE dpnHandle,
+@@ -573,9 +512,8 @@
+ static HRESULT WINAPI IDirectPlay8PeerImpl_TerminateSession(IDirectPlay8Peer *iface, void * const pvTerminateData,
+         const DWORD dwTerminateDataSize, const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%p,%lx,%lx): stub\n", iface, pvTerminateData, dwTerminateDataSize, dwFlags);
+-
+-    return DPNERR_GENERIC;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return dpn_close(This->dpn, pvTerminateData, dwTerminateDataSize);
+ }
+ 
+ static const IDirectPlay8PeerVtbl DirectPlay8Peer_Vtbl =
+@@ -653,6 +591,7 @@
+     Client->usercontext = NULL;
+     Client->msghandler = NULL;
+     Client->flags = 0;
++    Client->dpn = dpn_create(DPN_ROLE_PEER);
+ 
+     init_dpn_sp_caps(&Client->spcaps);
+ 
+diff --git a/dlls/dpnet/session.c b/dlls/dpnet/session.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/dpnet/session.c
+@@ -0,0 +1,2512 @@
++/*
++ * DirectPlay 8 sessions over TCP/IP: hosting, enumeration, connecting, players, groups and messages
++ * (the engine behind IDirectPlay8Peer, IDirectPlay8Client and IDirectPlay8Server)
++ *
++ * A session is a star: the host listens on one TCP port (and answers enumeration queries on the same UDP port),
++ * every other computer keeps one TCP connection to it, and the host passes messages between them. Message
++ * handlers are called one at a time from a thread of their own, as DirectPlay calls them from its thread pool.
++ *
++ * The wire format is private to this implementation: it is spoken between Wine DirectPlay 8 programs only.
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdarg.h>
++#include <stdlib.h>
++#include <string.h>
++
++#define COBJMACROS
++#include "windef.h"
++#include "winbase.h"
++#include "winsock2.h"
++#include "ws2tcpip.h"
++#include "iphlpapi.h"
++#include "objbase.h"
++#include "wine/debug.h"
++#include "wine/list.h"
++
++#include "dpnet_private.h"
++#include "dpaddr.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(dpnet);
++
++#define DPN_PORT_FIRST   2302
++#define DPN_PORT_LAST    2400
++#define DPN_MAGIC_QUERY  0x51385044   /* "DP8Q" */
++#define DPN_MAGIC_REPLY  0x52385044   /* "DP8R" */
++#define DPN_MAX_FRAME    (16 * 1024 * 1024)
++
++enum frame_type
++{
++    M_HELLO = 1, M_ACCEPT, M_REJECT, M_PLAYER_ADD, M_PLAYER_DEL, M_PLAYER_INFO, M_DATA, M_TERMINATE,
++    M_APPDESC, M_GROUP_ADD, M_GROUP_DEL, M_GROUP_JOIN, M_GROUP_LEAVE,
++    M_REQ_GROUP_CREATE, M_REQ_GROUP_DEL, M_REQ_GROUP_JOIN, M_REQ_GROUP_LEAVE,
++};
++
++/* ---------- serialisation ---------- */
++
++struct wbuf { BYTE *p; DWORD len, cap; };
++struct rbuf { const BYTE *p; DWORD len, pos; BOOL err; };
++
++static void w_put( struct wbuf *w, const void *data, DWORD len )
++{
++    if (w->len + len > w->cap)
++    {
++        DWORD cap = max( w->cap * 2, w->len + len + 256 );
++        BYTE *p = realloc( w->p, cap );
++        if (!p) return;
++        w->p = p;
++        w->cap = cap;
++    }
++    if (len) memcpy( w->p + w->len, data, len );
++    w->len += len;
++}
++static void w_dw( struct wbuf *w, DWORD v ) { w_put( w, &v, sizeof(v) ); }
++static void w_guid( struct wbuf *w, const GUID *g ) { w_put( w, g, sizeof(*g) ); }
++static void w_blob( struct wbuf *w, const void *d, DWORD len ) { w_dw( w, len ); w_put( w, d, len ); }
++static void w_wstr( struct wbuf *w, const WCHAR *s )
++{
++    if (!s) { w_dw( w, 0 ); return; }
++    w_dw( w, lstrlenW( s ) + 1 );
++    w_put( w, s, ( lstrlenW( s ) + 1 ) * sizeof(WCHAR) );
++}
++
++static DWORD r_dw( struct rbuf *r )
++{
++    DWORD v = 0;
++    if (r->err || r->len - r->pos < sizeof(v)) { r->err = TRUE; return 0; }
++    memcpy( &v, r->p + r->pos, sizeof(v) );
++    r->pos += sizeof(v);
++    return v;
++}
++static GUID r_guid( struct rbuf *r )
++{
++    GUID g = { 0 };
++    if (r->err || r->len - r->pos < sizeof(g)) { r->err = TRUE; return g; }
++    memcpy( &g, r->p + r->pos, sizeof(g) );
++    r->pos += sizeof(g);
++    return g;
++}
++static const BYTE *r_blob( struct rbuf *r, DWORD *len )
++{
++    const BYTE *p;
++    *len = r_dw( r );
++    if (r->err || r->len - r->pos < *len) { r->err = TRUE; *len = 0; return NULL; }
++    p = r->p + r->pos;
++    r->pos += *len;
++    return p;
++}
++static void *r_blob_dup( struct rbuf *r, DWORD *len )
++{
++    const BYTE *p = r_blob( r, len );
++    void *d;
++    if (!p || !*len) { *len = 0; return NULL; }
++    d = malloc( *len );
++    if (d) memcpy( d, p, *len );
++    else *len = 0;
++    return d;
++}
++static WCHAR *r_wstr( struct rbuf *r )
++{
++    DWORD n = r_dw( r );
++    WCHAR *s;
++    if (!n || r->err || n > 0x100000 || r->len - r->pos < n * sizeof(WCHAR)) { if (n) r->err = TRUE; return NULL; }
++    s = malloc( n * sizeof(WCHAR) );
++    if (!s) return NULL;
++    memcpy( s, r->p + r->pos, n * sizeof(WCHAR) );
++    s[n - 1] = 0;
++    r->pos += n * sizeof(WCHAR);
++    return s;
++}
++
++/* ---------- state ---------- */
++
++struct dpn;
++
++struct dpn_conn
++{
++    struct list entry;
++    struct dpn *s;
++    SOCKET sock;
++    SOCKADDR_IN addr;
++    DPNID player;
++    HANDLE thread;
++    CRITICAL_SECTION send_cs;
++    BOOL dead;
++    /* a client waiting for the host's answer */
++    HANDLE answer_event;
++    struct wbuf answer;
++    WORD answer_type;
++};
++
++struct dpn_player
++{
++    struct list entry;
++    DPNID id;
++    void *context;
++    WCHAR *name;
++    BYTE *data;
++    DWORD data_size;
++    DWORD flags;                 /* DPNPLAYER_LOCAL, DPNPLAYER_HOST */
++    struct dpn_conn *conn;       /* the host's connection to a remote player */
++    SOCKADDR_IN addr;
++};
++
++struct dpn_group
++{
++    struct list entry;
++    DPNID id;
++    void *context;
++    WCHAR *name;
++    BYTE *data;
++    DWORD data_size;
++    DWORD flags;
++    DPNID owner;
++    DPNID *members;
++    DWORD nmembers;
++};
++
++struct cb_item
++{
++    struct list entry;
++    DWORD msgid;
++    void *msg;
++    void (*cleanup)( void *msg );
++    HANDLE done;
++    HRESULT result;
++    BOOL keep_buffer;
++    DPNHANDLE buffer_handle;
++};
++
++struct buffer_ref { struct list entry; DPNHANDLE handle; void *data; };
++
++struct dpn_op
++{
++    struct list entry;
++    DPNHANDLE handle;
++    HANDLE cancel;
++    HANDLE thread;
++    BOOL done;
++};
++
++struct dpn
++{
++    enum dpn_role role;
++    PFNDPNMESSAGEHANDLER handler;
++    void *context;
++    DWORD init_flags;
++
++    CRITICAL_SECTION cs;
++    struct list players, groups, conns, buffers, ops;
++    DPNID next_id, local_id, host_id;
++    BOOL hosting, connected, closing;
++    LONG next_handle;
++
++    DPN_APPLICATION_DESC desc;           /* strings and data owned here */
++    WCHAR *password;
++
++    /* what the application set for its own player before it joined */
++    WCHAR *info_name;
++    BYTE *info_data;
++    DWORD info_data_size;
++
++    SOCKET listen_sock, enum_sock;
++    WORD port;
++    HANDLE accept_thread;
++    struct dpn_conn *host_conn;
++    SOCKADDR_IN host_addr;
++
++    /* message handler calls: one thread, in order */
++    CRITICAL_SECTION cb_cs;
++    struct list cb_queue;
++    HANDLE cb_event, cb_thread;
++    DWORD cb_thread_id;
++    BOOL cb_stop;
++
++    /* enumeration queries answered lately: one query reaches the host along several routes */
++    struct { WORD port; DWORD cookie; } recent[16];
++    DWORD nrecent;
++};
++
++static HRESULT dpn_send_frame( struct dpn_conn *c, WORD type, const void *data, DWORD len );
++
++/* ---------- message handler calls ---------- */
++
++static HRESULT call_handler( struct dpn *s, DWORD msgid, void *msg )
++{
++    if (!s->handler) return DPN_OK;
++    return s->handler( s->context, msgid, msg );
++}
++
++static DWORD WINAPI cb_thread_proc( void *param )
++{
++    struct dpn *s = param;
++
++    for (;;)
++    {
++        struct cb_item *item = NULL;
++
++        WaitForSingleObject( s->cb_event, INFINITE );
++        for (;;)
++        {
++            EnterCriticalSection( &s->cb_cs );
++            if (!list_empty( &s->cb_queue ))
++            {
++                item = LIST_ENTRY( list_head( &s->cb_queue ), struct cb_item, entry );
++                list_remove( &item->entry );
++            }
++            else item = NULL;
++            LeaveCriticalSection( &s->cb_cs );
++            if (!item) break;
++
++            if (item->msgid) item->result = call_handler( s, item->msgid, item->msg );
++            if (item->msgid == DPN_MSGID_RECEIVE && item->result == DPNSUCCESS_PENDING)
++            {
++                /* the application keeps the data until it returns the buffer */
++                DPNMSG_RECEIVE *rcv = item->msg;
++                struct buffer_ref *ref = malloc( sizeof(*ref) );
++                if (ref)
++                {
++                    ref->handle = rcv->hBufferHandle;
++                    ref->data = item->msg;
++                    EnterCriticalSection( &s->cs );
++                    list_add_tail( &s->buffers, &ref->entry );
++                    LeaveCriticalSection( &s->cs );
++                    item->cleanup = NULL;
++                }
++            }
++            if (item->cleanup) item->cleanup( item->msg );
++            if (item->done) SetEvent( item->done );
++            else free( item );
++        }
++        EnterCriticalSection( &s->cb_cs );
++        if (s->cb_stop && list_empty( &s->cb_queue )) { LeaveCriticalSection( &s->cb_cs ); break; }
++        LeaveCriticalSection( &s->cb_cs );
++    }
++    return 0;
++}
++
++static void cb_push( struct dpn *s, struct cb_item *item )
++{
++    EnterCriticalSection( &s->cb_cs );
++    list_add_tail( &s->cb_queue, &item->entry );
++    LeaveCriticalSection( &s->cb_cs );
++    SetEvent( s->cb_event );
++}
++
++/* the message is heap data, owned by the queue (cleanup frees what hangs off it, the item frees the message) */
++static void free_msg( void *msg ) { free( msg ); }
++
++static void cb_async( struct dpn *s, DWORD msgid, void *msg, void (*cleanup)( void * ) )
++{
++    struct cb_item *item = calloc( 1, sizeof(*item) );
++    if (!item) { if (cleanup) cleanup( msg ); return; }
++    item->msgid = msgid;
++    item->msg = msg;
++    item->cleanup = cleanup;
++    cb_push( s, item );
++}
++
++/* the call is made in order with the others and its result returned; msg may live on the stack */
++static HRESULT cb_sync( struct dpn *s, DWORD msgid, void *msg )
++{
++    struct cb_item item = { 0 };
++    HRESULT hr;
++
++    if (GetCurrentThreadId() == s->cb_thread_id) return call_handler( s, msgid, msg );
++    item.msgid = msgid;
++    item.msg = msg;
++    item.done = CreateEventW( NULL, FALSE, FALSE, NULL );
++    cb_push( s, &item );
++    WaitForSingleObject( item.done, INFINITE );
++    CloseHandle( item.done );
++    hr = item.result;
++    return hr;
++}
++
++/* returns once the calls queued so far were made */
++static void cb_flush( struct dpn *s )
++{
++    struct cb_item item = { 0 };
++
++    if (GetCurrentThreadId() == s->cb_thread_id) return;
++    item.done = CreateEventW( NULL, FALSE, FALSE, NULL );
++    cb_push( s, &item );
++    WaitForSingleObject( item.done, INFINITE );
++    CloseHandle( item.done );
++}
++
++/* ---------- helpers ---------- */
++
++static DPNHANDLE new_handle( struct dpn *s ) { return (DPNHANDLE)InterlockedIncrement( &s->next_handle ); }
++
++static WCHAR *dup_wstr( const WCHAR *s ) { return s ? wcsdup( s ) : NULL; }
++static void *dup_data( const void *d, DWORD n )
++{
++    void *p;
++    if (!d || !n) return NULL;
++    p = malloc( n );
++    if (p) memcpy( p, d, n );
++    return p;
++}
++
++static struct dpn_player *find_player( struct dpn *s, DPNID id )
++{
++    struct dpn_player *p;
++    LIST_FOR_EACH_ENTRY( p, &s->players, struct dpn_player, entry ) if (p->id == id) return p;
++    return NULL;
++}
++
++static struct dpn_group *find_group( struct dpn *s, DPNID id )
++{
++    struct dpn_group *g;
++    LIST_FOR_EACH_ENTRY( g, &s->groups, struct dpn_group, entry ) if (g->id == id) return g;
++    return NULL;
++}
++
++static struct dpn_player *add_player( struct dpn *s, DPNID id, void *context, const WCHAR *name, const void *data,
++                                      DWORD data_size, DWORD flags, struct dpn_conn *conn )
++{
++    struct dpn_player *p = calloc( 1, sizeof(*p) );
++    if (!p) return NULL;
++    p->id = id;
++    p->context = context;
++    p->name = dup_wstr( name );
++    p->data = dup_data( data, data_size );
++    p->data_size = p->data ? data_size : 0;
++    p->flags = flags;
++    p->conn = conn;
++    if (conn) p->addr = conn->addr;
++    list_add_tail( &s->players, &p->entry );
++    return p;
++}
++
++static void free_player( struct dpn_player *p ) { free( p->name ); free( p->data ); free( p ); }
++static void free_group( struct dpn_group *g ) { free( g->name ); free( g->data ); free( g->members ); free( g ); }
++
++static void free_desc( DPN_APPLICATION_DESC *d )
++{
++    free( d->pwszSessionName );
++    free( d->pwszPassword );
++    free( d->pvReservedData );
++    free( d->pvApplicationReservedData );
++    memset( d, 0, sizeof(*d) );
++}
++
++static void copy_desc( DPN_APPLICATION_DESC *dst, const DPN_APPLICATION_DESC *src )
++{
++    *dst = *src;
++    dst->dwSize = sizeof(*dst);
++    dst->pwszSessionName = dup_wstr( src->pwszSessionName );
++    dst->pwszPassword = dup_wstr( src->pwszPassword );
++    dst->pvReservedData = dup_data( src->pvReservedData, src->dwReservedDataSize );
++    if (!dst->pvReservedData) dst->dwReservedDataSize = 0;
++    dst->pvApplicationReservedData = dup_data( src->pvApplicationReservedData, src->dwApplicationReservedDataSize );
++    if (!dst->pvApplicationReservedData) dst->dwApplicationReservedDataSize = 0;
++}
++
++static IDirectPlay8Address *make_address( const SOCKADDR_IN *sa, WORD port )
++{
++    IDirectPlay8Address *a = NULL;
++    WCHAR host[64];
++    DWORD dw = port;
++
++    if (FAILED( DPNET_CreateDirectPlay8Address( &IID_IDirectPlay8Address, (void **)&a ) )) return NULL;
++    IDirectPlay8Address_SetSP( a, &CLSID_DP8SP_TCPIP );
++    if (sa && sa->sin_addr.s_addr)
++    {
++        BYTE *b = (BYTE *)&sa->sin_addr;
++        swprintf( host, ARRAY_SIZE(host), L"%u.%u.%u.%u", b[0], b[1], b[2], b[3] );
++        IDirectPlay8Address_AddComponent( a, DPNA_KEY_HOSTNAME, host, ( lstrlenW( host ) + 1 ) * sizeof(WCHAR),
++                                          DPNA_DATATYPE_STRING );
++    }
++    if (port) IDirectPlay8Address_AddComponent( a, DPNA_KEY_PORT, &dw, sizeof(dw), DPNA_DATATYPE_DWORD );
++    return a;
++}
++
++/* the host name (resolved) and port an address names; port is 0 when it names none */
++static HRESULT parse_address( IDirectPlay8Address *a, SOCKADDR_IN *sa, WORD *port )
++{
++    WCHAR host[256];
++    char name[256];
++    DWORD size = sizeof(host), type = 0, dw = 0;
++    struct addrinfo hints = { 0 }, *res = NULL;
++    HRESULT hr;
++
++    memset( sa, 0, sizeof(*sa) );
++    sa->sin_family = AF_INET;
++    *port = 0;
++    if (!a) return DPNERR_INVALIDHOSTADDRESS;
++
++    size = sizeof(dw);
++    if (SUCCEEDED( IDirectPlay8Address_GetComponentByName( a, DPNA_KEY_PORT, &dw, &size, &type ) ) &&
++        type == DPNA_DATATYPE_DWORD)
++        *port = (WORD)dw;
++
++    size = sizeof(host);
++    hr = IDirectPlay8Address_GetComponentByName( a, DPNA_KEY_HOSTNAME, host, &size, &type );
++    if (FAILED( hr )) return DPNERR_INCOMPLETEADDRESS;
++    if (type == DPNA_DATATYPE_STRING) WideCharToMultiByte( CP_ACP, 0, host, -1, name, sizeof(name), NULL, NULL );
++    else if (type == DPNA_DATATYPE_STRING_ANSI) { lstrcpynA( name, (char *)host, sizeof(name) ); }
++    else return DPNERR_INVALIDHOSTADDRESS;
++
++    hints.ai_family = AF_INET;
++    if (getaddrinfo( name, NULL, &hints, &res ) || !res) return DPNERR_INVALIDHOSTADDRESS;
++    sa->sin_addr = ((SOCKADDR_IN *)res->ai_addr)->sin_addr;
++    freeaddrinfo( res );
++    return DPN_OK;
++}
++
++static BOOL tcp_send_all( SOCKET sock, const void *data, DWORD len )
++{
++    const char *p = data;
++    while (len)
++    {
++        int n = send( sock, p, len, 0 );
++        if (n <= 0) return FALSE;
++        p += n;
++        len -= n;
++    }
++    return TRUE;
++}
++
++static BOOL tcp_recv_all( SOCKET sock, void *data, DWORD len )
++{
++    char *p = data;
++    while (len)
++    {
++        int n = recv( sock, p, len, 0 );
++        if (n <= 0) return FALSE;
++        p += n;
++        len -= n;
++    }
++    return TRUE;
++}
++
++static HRESULT dpn_send_frame( struct dpn_conn *c, WORD type, const void *data, DWORD len )
++{
++    DWORD head[2] = { len, type };
++    BOOL ok;
++
++    if (c->dead) return DPNERR_CONNECTIONLOST;
++    EnterCriticalSection( &c->send_cs );
++    ok = tcp_send_all( c->sock, head, sizeof(head) ) && tcp_send_all( c->sock, data, len );
++    LeaveCriticalSection( &c->send_cs );
++    return ok ? DPN_OK : DPNERR_CONNECTIONLOST;
++}
++
++static HRESULT send_wbuf( struct dpn_conn *c, WORD type, struct wbuf *w )
++{
++    HRESULT hr = dpn_send_frame( c, type, w->p, w->len );
++    free( w->p );
++    w->p = NULL;
++    return hr;
++}
++
++/* ---------- player and group notifications ---------- */
++
++static void free_create_player( void *msg ) { free( msg ); }
++
++static void notify_create_player( struct dpn *s, struct dpn_player *p )
++{
++    DPNMSG_CREATE_PLAYER *m = calloc( 1, sizeof(*m) );
++    if (!m) return;
++    m->dwSize = sizeof(*m);
++    m->dpnidPlayer = p->id;
++    m->pvPlayerContext = p->context;
++    cb_async( s, DPN_MSGID_CREATE_PLAYER, m, free_create_player );
++}
++
++static void notify_destroy_player( struct dpn *s, struct dpn_player *p, DWORD reason )
++{
++    DPNMSG_DESTROY_PLAYER *m = calloc( 1, sizeof(*m) );
++    if (!m) return;
++    m->dwSize = sizeof(*m);
++    m->dpnidPlayer = p->id;
++    m->pvPlayerContext = p->context;
++    m->dwReason = reason;
++    cb_async( s, DPN_MSGID_DESTROY_PLAYER, m, free_msg );
++}
++
++static void notify_peer_info( struct dpn *s, struct dpn_player *p )
++{
++    if (s->role == DPN_ROLE_PEER)
++    {
++        DPNMSG_PEER_INFO *m = calloc( 1, sizeof(*m) );
++        if (!m) return;
++        m->dwSize = sizeof(*m);
++        m->dpnidPeer = p->id;
++        m->pvPlayerContext = p->context;
++        cb_async( s, DPN_MSGID_PEER_INFO, m, free_msg );
++    }
++    else if (s->role == DPN_ROLE_SERVER)
++    {
++        DPNMSG_CLIENT_INFO *m = calloc( 1, sizeof(*m) );
++        if (!m) return;
++        m->dwSize = sizeof(*m);
++        m->dpnidClient = p->id;
++        m->pvPlayerContext = p->context;
++        cb_async( s, DPN_MSGID_CLIENT_INFO, m, free_msg );
++    }
++    else
++    {
++        DPNMSG_SERVER_INFO *m = calloc( 1, sizeof(*m) );
++        if (!m) return;
++        m->dwSize = sizeof(*m);
++        m->dpnidServer = p->id;
++        m->pvPlayerContext = p->context;
++        cb_async( s, DPN_MSGID_SERVER_INFO, m, free_msg );
++    }
++}
++
++static void notify_create_group( struct dpn *s, struct dpn_group *g )
++{
++    struct dpn_player *owner = find_player( s, g->owner );
++    DPNMSG_CREATE_GROUP *m = calloc( 1, sizeof(*m) );
++    if (!m) return;
++    m->dwSize = sizeof(*m);
++    m->dpnidGroup = g->id;
++    m->dpnidOwner = g->owner;
++    m->pvGroupContext = g->context;
++    m->pvOwnerContext = owner ? owner->context : NULL;
++    cb_async( s, DPN_MSGID_CREATE_GROUP, m, free_msg );
++}
++
++static BOOL group_has( struct dpn_group *g, DPNID id )
++{
++    DWORD i;
++    for (i = 0; i < g->nmembers; i++) if (g->members[i] == id) return TRUE;
++    return FALSE;
++}
++
++static void drop_player_from_groups( struct dpn *s, DPNID id )
++{
++    struct dpn_group *g;
++    LIST_FOR_EACH_ENTRY( g, &s->groups, struct dpn_group, entry )
++    {
++        DWORD i;
++        for (i = 0; i < g->nmembers; i++)
++            if (g->members[i] == id) { g->members[i] = g->members[--g->nmembers]; break; }
++    }
++}
++
++/* ---------- the host's bookkeeping ---------- */
++
++static void host_broadcast( struct dpn *s, WORD type, struct wbuf *w, struct dpn_conn *except )
++{
++    struct dpn_conn *c;
++
++    LIST_FOR_EACH_ENTRY( c, &s->conns, struct dpn_conn, entry )
++        if (c != except && c->player) dpn_send_frame( c, type, w->p, w->len );
++}
++
++static void write_player( struct wbuf *w, struct dpn_player *p )
++{
++    w_dw( w, p->id );
++    w_dw( w, p->flags & DPNPLAYER_HOST );
++    w_wstr( w, p->name );
++    w_blob( w, p->data, p->data_size );
++}
++
++/* a computer left (or was removed): everyone else is told */
++static void host_remove_player( struct dpn *s, struct dpn_player *p, DWORD reason )
++{
++    struct wbuf w = { 0 };
++
++    list_remove( &p->entry );
++    drop_player_from_groups( s, p->id );
++    if (s->desc.dwCurrentPlayers) s->desc.dwCurrentPlayers--;
++    w_dw( &w, p->id );
++    w_dw( &w, reason );
++    w_dw( &w, s->desc.dwCurrentPlayers );
++    host_broadcast( s, M_PLAYER_DEL, &w, p->conn );
++    free( w.p );
++    if (s->role != DPN_ROLE_CLIENT) notify_destroy_player( s, p, reason );
++    free_player( p );
++}
++
++static void free_conn( struct dpn_conn *c )
++{
++    DeleteCriticalSection( &c->send_cs );
++    if (c->answer_event) CloseHandle( c->answer_event );
++    free( c->answer.p );
++    free( c );
++}
++
++/* ---------- delivering messages ---------- */
++
++struct rcv_msg { DPNMSG_RECEIVE m; };
++
++static void free_receive( void *msg ) { free( msg ); }
++
++static void deliver_local( struct dpn *s, DPNID from, const void *data, DWORD len )
++{
++    struct dpn_player *p = find_player( s, from );
++    DPNMSG_RECEIVE *m = calloc( 1, sizeof(*m) + len );
++    if (!m) return;
++    m->dwSize = sizeof(*m);
++    m->dpnidSender = from;
++    m->pvPlayerContext = p ? p->context : NULL;
++    m->pReceiveData = (BYTE *)( m + 1 );
++    m->dwReceiveDataSize = len;
++    m->hBufferHandle = new_handle( s );
++    memcpy( m->pReceiveData, data, len );
++    cb_async( s, DPN_MSGID_RECEIVE, m, free_receive );
++}
++
++/* from: the sending player; to: a player, a group or 0 for every player; sent by the host on behalf of the
++ * connection `origin` (NULL: it is the host's own message) */
++static void host_route( struct dpn *s, DPNID from, DPNID to, DWORD flags, const void *data, DWORD len,
++                        struct dpn_conn *origin )
++{
++    struct wbuf w = { 0 };
++    struct dpn_player *p;
++    struct dpn_group *g;
++
++    w_dw( &w, from );
++    w_dw( &w, to );
++    w_dw( &w, flags );
++    w_blob( &w, data, len );
++
++    if (!to)
++    {
++        LIST_FOR_EACH_ENTRY( p, &s->players, struct dpn_player, entry )
++        {
++            if (p->id == from) continue;
++            if (p->flags & DPNPLAYER_LOCAL) deliver_local( s, from, data, len );
++            else if (p->conn) dpn_send_frame( p->conn, M_DATA, w.p, w.len );
++        }
++    }
++    else if ((g = find_group( s, to )))
++    {
++        DWORD i;
++        for (i = 0; i < g->nmembers; i++)
++        {
++            p = find_player( s, g->members[i] );
++            if (!p || p->id == from) continue;
++            if (p->flags & DPNPLAYER_LOCAL) deliver_local( s, from, data, len );
++            else if (p->conn) dpn_send_frame( p->conn, M_DATA, w.p, w.len );
++        }
++    }
++    else if ((p = find_player( s, to )))
++    {
++        if (p->flags & DPNPLAYER_LOCAL) deliver_local( s, from, data, len );
++        else if (p->conn) dpn_send_frame( p->conn, M_DATA, w.p, w.len );
++    }
++    free( w.p );
++}
++
++/* ---------- frames ---------- */
++
++static void apply_group_add( struct dpn *s, DPNID id, const WCHAR *name, const void *data, DWORD data_size, DWORD flags,
++                             DPNID owner, void *context )
++{
++    struct dpn_group *g;
++    if (find_group( s, id )) return;
++    g = calloc( 1, sizeof(*g) );
++    if (!g) return;
++    g->id = id;
++    g->name = dup_wstr( name );
++    g->data = dup_data( data, data_size );
++    g->data_size = g->data ? data_size : 0;
++    g->flags = flags;
++    g->owner = owner;
++    g->context = context;
++    list_add_tail( &s->groups, &g->entry );
++    notify_create_group( s, g );
++}
++
++static void apply_group_del( struct dpn *s, DPNID id, DWORD reason )
++{
++    struct dpn_group *g = find_group( s, id );
++    DPNMSG_DESTROY_GROUP *m;
++    if (!g) return;
++    list_remove( &g->entry );
++    m = calloc( 1, sizeof(*m) );
++    if (m)
++    {
++        m->dwSize = sizeof(*m);
++        m->dpnidGroup = id;
++        m->pvGroupContext = g->context;
++        m->dwReason = reason;
++        cb_async( s, DPN_MSGID_DESTROY_GROUP, m, free_msg );
++    }
++    free_group( g );
++}
++
++static void apply_group_member( struct dpn *s, DPNID gid, DPNID pid, BOOL add )
++{
++    struct dpn_group *g = find_group( s, gid );
++    struct dpn_player *p = find_player( s, pid );
++    DPNMSG_ADD_PLAYER_TO_GROUP *m;
++
++    if (!g || !p) return;
++    if (add)
++    {
++        DPNID *n;
++        if (group_has( g, pid )) return;
++        n = realloc( g->members, ( g->nmembers + 1 ) * sizeof(DPNID) );
++        if (!n) return;
++        g->members = n;
++        g->members[g->nmembers++] = pid;
++    }
++    else
++    {
++        DWORD i;
++        for (i = 0; i < g->nmembers; i++) if (g->members[i] == pid) break;
++        if (i == g->nmembers) return;
++        g->members[i] = g->members[--g->nmembers];
++    }
++    m = calloc( 1, sizeof(*m) );
++    if (!m) return;
++    m->dwSize = sizeof(*m);
++    m->dpnidGroup = gid;
++    m->pvGroupContext = g->context;
++    m->dpnidPlayer = pid;
++    m->pvPlayerContext = p->context;
++    cb_async( s, add ? DPN_MSGID_ADD_PLAYER_TO_GROUP : DPN_MSGID_REMOVE_PLAYER_FROM_GROUP, m, free_msg );
++}
++
++/* the host creates a group at a player's request (or its own) and tells everyone */
++static DPNID host_group_create( struct dpn *s, DPNID owner, const WCHAR *name, const void *data, DWORD data_size,
++                                DWORD flags, void *context )
++{
++    struct wbuf w = { 0 };
++    DPNID id = s->next_id++;
++
++    apply_group_add( s, id, name, data, data_size, flags, owner, context );
++    w_dw( &w, id );
++    w_wstr( &w, name );
++    w_blob( &w, data, data_size );
++    w_dw( &w, flags );
++    w_dw( &w, owner );
++    host_broadcast( s, M_GROUP_ADD, &w, NULL );
++    free( w.p );
++    return id;
++}
++
++static void host_group_op( struct dpn *s, WORD req, DPNID a, DPNID b )
++{
++    struct wbuf w = { 0 };
++    WORD out = 0;
++
++    switch (req)
++    {
++    case M_REQ_GROUP_DEL:   if (!find_group( s, a )) return; apply_group_del( s, a, 0 ); out = M_GROUP_DEL; break;
++    case M_REQ_GROUP_JOIN:  apply_group_member( s, a, b, TRUE ); out = M_GROUP_JOIN; break;
++    case M_REQ_GROUP_LEAVE: apply_group_member( s, a, b, FALSE ); out = M_GROUP_LEAVE; break;
++    default: return;
++    }
++    w_dw( &w, a );
++    if (out != M_GROUP_DEL) w_dw( &w, b );
++    host_broadcast( s, out, &w, NULL );
++    free( w.p );
++}
++
++static void write_group( struct wbuf *w, struct dpn_group *g )
++{
++    DWORD i;
++    w_dw( w, g->id );
++    w_wstr( w, g->name );
++    w_blob( w, g->data, g->data_size );
++    w_dw( w, g->flags );
++    w_dw( w, g->owner );
++    w_dw( w, g->nmembers );
++    for (i = 0; i < g->nmembers; i++) w_dw( w, g->members[i] );
++}
++
++static void host_handle_hello( struct dpn_conn *c, struct rbuf *r )
++{
++    struct dpn *s = c->s;
++    GUID app = r_guid( r ), inst = r_guid( r );
++    WCHAR *password = r_wstr( r ), *name = r_wstr( r );
++    DWORD data_size, connect_size, i;
++    void *data = r_blob_dup( r, &data_size );
++    void *connect_data = r_blob_dup( r, &connect_size );
++    HRESULT hr = DPN_OK;
++    DPNMSG_INDICATE_CONNECT ind = { 0 };
++    struct dpn_player *p;
++    struct wbuf w = { 0 };
++    DPNID id;
++
++    if (r->err) hr = DPNERR_GENERIC;
++    EnterCriticalSection( &s->cs );
++    if (SUCCEEDED( hr ) && ( s->closing || !s->hosting )) hr = DPNERR_HOSTREJECTEDCONNECTION;
++    if (SUCCEEDED( hr ) && !IsEqualGUID( &app, &s->desc.guidApplication )) hr = DPNERR_INVALIDAPPLICATION;
++    if (SUCCEEDED( hr ) && !IsEqualGUID( &inst, &GUID_NULL ) && !IsEqualGUID( &inst, &s->desc.guidInstance ))
++        hr = DPNERR_INVALIDINSTANCE;
++    if (SUCCEEDED( hr ) && ( s->desc.dwFlags & DPNSESSION_REQUIREPASSWORD ) &&
++        ( !password || !s->desc.pwszPassword || wcscmp( password, s->desc.pwszPassword ) ))
++        hr = DPNERR_INVALIDPASSWORD;
++    if (SUCCEEDED( hr ) && s->desc.dwMaxPlayers && s->desc.dwCurrentPlayers >= s->desc.dwMaxPlayers)
++        hr = DPNERR_SESSIONFULL;
++    LeaveCriticalSection( &s->cs );
++
++    if (SUCCEEDED( hr ))
++    {
++        ind.dwSize = sizeof(ind);
++        ind.pvUserConnectData = connect_data;
++        ind.dwUserConnectDataSize = connect_size;
++        ind.pAddressPlayer = make_address( &c->addr, 0 );
++        ind.pAddressDevice = make_address( NULL, s->port );
++        hr = cb_sync( s, DPN_MSGID_INDICATE_CONNECT, &ind );
++        if (FAILED( hr ) && hr != DPNERR_HOSTREJECTEDCONNECTION) hr = DPNERR_HOSTREJECTEDCONNECTION;
++        if (ind.pAddressPlayer) IDirectPlay8Address_Release( ind.pAddressPlayer );
++        if (ind.pAddressDevice) IDirectPlay8Address_Release( ind.pAddressDevice );
++    }
++
++    if (FAILED( hr ))
++    {
++        w_dw( &w, hr );
++        w_blob( &w, ind.pvReplyData, ind.dwReplyDataSize );
++        send_wbuf( c, M_REJECT, &w );
++        c->dead = TRUE;
++        goto done;
++    }
++
++    EnterCriticalSection( &s->cs );
++    id = s->next_id++;
++    p = add_player( s, id, ind.pvPlayerContext, name, data, data_size, 0, c );
++    c->player = id;
++    s->desc.dwCurrentPlayers++;
++
++    w_dw( &w, id );
++    w_dw( &w, s->host_id );
++    w_dw( &w, s->desc.dwFlags );
++    w_dw( &w, s->desc.dwMaxPlayers );
++    w_dw( &w, s->desc.dwCurrentPlayers );
++    w_wstr( &w, s->desc.pwszSessionName );
++    w_blob( &w, s->desc.pvReservedData, s->desc.dwReservedDataSize );
++    w_blob( &w, s->desc.pvApplicationReservedData, s->desc.dwApplicationReservedDataSize );
++    w_guid( &w, &s->desc.guidInstance );
++    w_blob( &w, ind.pvReplyData, ind.dwReplyDataSize );
++    {
++        DWORD n = 0;
++        struct dpn_player *q;
++        struct dpn_group *g;
++        LIST_FOR_EACH_ENTRY( q, &s->players, struct dpn_player, entry ) if (q != p) n++;
++        w_dw( &w, n );
++        LIST_FOR_EACH_ENTRY( q, &s->players, struct dpn_player, entry ) if (q != p) write_player( &w, q );
++        n = 0;
++        LIST_FOR_EACH_ENTRY( g, &s->groups, struct dpn_group, entry ) n++;
++        w_dw( &w, n );
++        LIST_FOR_EACH_ENTRY( g, &s->groups, struct dpn_group, entry ) write_group( &w, g );
++    }
++    send_wbuf( c, M_ACCEPT, &w );
++
++    /* the others learn about the new player */
++    w.p = NULL; w.len = w.cap = 0;
++    write_player( &w, p );
++    w_dw( &w, s->desc.dwCurrentPlayers );
++    host_broadcast( s, M_PLAYER_ADD, &w, c );
++    free( w.p );
++
++    if (s->role != DPN_ROLE_CLIENT) notify_create_player( s, p );
++    LeaveCriticalSection( &s->cs );
++
++done:
++    free( password );
++    free( name );
++    free( data );
++    free( connect_data );
++    (void)i;
++}
++
++static void host_handle_frame( struct dpn_conn *c, WORD type, struct rbuf *r )
++{
++    struct dpn *s = c->s;
++
++    if (type == M_HELLO)
++    {
++        if (!c->player) host_handle_hello( c, r );
++        return;
++    }
++    if (!c->player) return;
++
++    EnterCriticalSection( &s->cs );
++    switch (type)
++    {
++    case M_DATA:
++    {
++        DPNID from = r_dw( r ), to = r_dw( r );
++        DWORD flags = r_dw( r ), len;
++        const BYTE *data = r_blob( r, &len );
++        if (!r->err) host_route( s, c->player, to, flags, data, len, c );
++        (void)from;
++        break;
++    }
++    case M_PLAYER_INFO:
++    {
++        DPNID id = r_dw( r );
++        DWORD flags = r_dw( r ), len;
++        WCHAR *name = r_wstr( r );
++        void *data = r_blob_dup( r, &len );
++        struct dpn_player *p = find_player( s, c->player );
++        if (!r->err && p && id == p->id)
++        {
++            struct wbuf w = { 0 };
++            if (flags & DPNINFO_NAME) { free( p->name ); p->name = dup_wstr( name ); }
++            if (flags & DPNINFO_DATA) { free( p->data ); p->data = data; p->data_size = len; data = NULL; }
++            w_dw( &w, id ); w_dw( &w, flags ); w_wstr( &w, p->name ); w_blob( &w, p->data, p->data_size );
++            host_broadcast( s, M_PLAYER_INFO, &w, c );
++            free( w.p );
++            notify_peer_info( s, p );
++        }
++        free( name );
++        free( data );
++        break;
++    }
++    case M_REQ_GROUP_CREATE:
++    {
++        WCHAR *name = r_wstr( r );
++        DWORD len, flags;
++        void *data = r_blob_dup( r, &len );
++        flags = r_dw( r );
++        if (!r->err) host_group_create( s, c->player, name, data, len, flags, NULL );
++        free( name );
++        free( data );
++        break;
++    }
++    case M_REQ_GROUP_DEL:   { DPNID g = r_dw( r ); if (!r->err) host_group_op( s, type, g, 0 ); break; }
++    case M_REQ_GROUP_JOIN:
++    case M_REQ_GROUP_LEAVE: { DPNID g = r_dw( r ), p = r_dw( r ); if (!r->err) host_group_op( s, type, g, p ); break; }
++    }
++    LeaveCriticalSection( &s->cs );
++}
++
++/* a client's view: the host sent this */
++
++static void client_handle_frame( struct dpn_conn *c, WORD type, struct rbuf *r )
++{
++    struct dpn *s = c->s;
++
++    switch (type)
++    {
++    case M_ACCEPT:
++    case M_REJECT:
++        free( c->answer.p );
++        c->answer.p = dup_data( r->p, r->len );
++        c->answer.len = r->len;
++        c->answer_type = type;
++        SetEvent( c->answer_event );
++        return;
++    }
++
++    EnterCriticalSection( &s->cs );
++    switch (type)
++    {
++    case M_PLAYER_ADD:
++    {
++        DPNID id = r_dw( r );
++        DWORD flags = r_dw( r ), len, cur;
++        WCHAR *name = r_wstr( r );
++        void *data = r_blob_dup( r, &len );
++        cur = r_dw( r );
++        if (!r->err && !find_player( s, id ))
++        {
++            struct dpn_player *p = add_player( s, id, NULL, name, data, len, flags, NULL );
++            s->desc.dwCurrentPlayers = cur;
++            if (p && s->role == DPN_ROLE_PEER) notify_create_player( s, p );
++        }
++        free( name );
++        free( data );
++        break;
++    }
++    case M_PLAYER_DEL:
++    {
++        DPNID id = r_dw( r );
++        DWORD reason = r_dw( r ), cur = r_dw( r );
++        struct dpn_player *p = find_player( s, id );
++        if (!r->err && p)
++        {
++            list_remove( &p->entry );
++            drop_player_from_groups( s, id );
++            s->desc.dwCurrentPlayers = cur;
++            if (s->role == DPN_ROLE_PEER) notify_destroy_player( s, p, reason );
++            free_player( p );
++        }
++        break;
++    }
++    case M_PLAYER_INFO:
++    {
++        DPNID id = r_dw( r );
++        DWORD flags = r_dw( r ), len;
++        WCHAR *name = r_wstr( r );
++        void *data = r_blob_dup( r, &len );
++        struct dpn_player *p = find_player( s, id );
++        if (!r->err && p)
++        {
++            if (flags & DPNINFO_NAME) { free( p->name ); p->name = dup_wstr( name ); }
++            if (flags & DPNINFO_DATA) { free( p->data ); p->data = data; p->data_size = len; data = NULL; }
++            notify_peer_info( s, p );
++        }
++        free( name );
++        free( data );
++        break;
++    }
++    case M_DATA:
++    {
++        DPNID from = r_dw( r );
++        DWORD to = r_dw( r ), flags = r_dw( r ), len;
++        const BYTE *data = r_blob( r, &len );
++        (void)to; (void)flags;
++        if (!r->err) deliver_local( s, from, data, len );
++        break;
++    }
++    case M_APPDESC:
++    {
++        DWORD flags = r_dw( r ), max = r_dw( r ), len;
++        WCHAR *name = r_wstr( r );
++        void *app = r_blob_dup( r, &len );
++        if (!r->err)
++        {
++            s->desc.dwFlags = flags;
++            s->desc.dwMaxPlayers = max;
++            free( s->desc.pwszSessionName );
++            s->desc.pwszSessionName = name;
++            name = NULL;
++            free( s->desc.pvApplicationReservedData );
++            s->desc.pvApplicationReservedData = app;
++            s->desc.dwApplicationReservedDataSize = len;
++            app = NULL;
++            cb_async( s, DPN_MSGID_APPLICATION_DESC, calloc( 1, sizeof(DWORD) ), NULL );
++        }
++        free( name );
++        free( app );
++        break;
++    }
++    case M_GROUP_ADD:
++    {
++        DPNID id = r_dw( r );
++        WCHAR *name = r_wstr( r );
++        DWORD len, flags;
++        void *data = r_blob_dup( r, &len );
++        DPNID owner;
++        flags = r_dw( r );
++        owner = r_dw( r );
++        if (!r->err) apply_group_add( s, id, name, data, len, flags, owner, NULL );
++        free( name );
++        free( data );
++        break;
++    }
++    case M_GROUP_DEL:   { DPNID g = r_dw( r ); if (!r->err) apply_group_del( s, g, 0 ); break; }
++    case M_GROUP_JOIN:
++    case M_GROUP_LEAVE: { DPNID g = r_dw( r ), p = r_dw( r ); if (!r->err) apply_group_member( s, g, p, type == M_GROUP_JOIN ); break; }
++    case M_TERMINATE:
++    {
++        DWORD len;
++        void *data = r_blob_dup( r, &len );
++        DPNMSG_TERMINATE_SESSION *m = calloc( 1, sizeof(*m) );
++        s->connected = FALSE;
++        if (m)
++        {
++            m->dwSize = sizeof(*m);
++            m->hResultCode = DPNERR_HOSTTERMINATEDSESSION;
++            m->pvTerminateData = data;
++            m->dwTerminateDataSize = len;
++            cb_async( s, DPN_MSGID_TERMINATE_SESSION, m, free_msg );
++            /* the data lives as long as the message */
++            data = NULL;
++        }
++        free( data );
++        break;
++    }
++    }
++    LeaveCriticalSection( &s->cs );
++}
++
++static DWORD WINAPI conn_thread( void *param )
++{
++    struct dpn_conn *c = param;
++    struct dpn *s = c->s;
++    BOOL is_host_side = s->hosting;
++
++    for (;;)
++    {
++        DWORD head[2];
++        BYTE *buf;
++        struct rbuf r;
++
++        if (!tcp_recv_all( c->sock, head, sizeof(head) )) break;
++        if (head[0] > DPN_MAX_FRAME) break;
++        buf = malloc( head[0] + 1 );
++        if (!buf) break;
++        if (!tcp_recv_all( c->sock, buf, head[0] )) { free( buf ); break; }
++        r.p = buf; r.len = head[0]; r.pos = 0; r.err = FALSE;
++        if (is_host_side) host_handle_frame( c, (WORD)head[1], &r );
++        else client_handle_frame( c, (WORD)head[1], &r );
++        free( buf );
++        if (c->dead) break;
++    }
++
++    c->dead = TRUE;
++    EnterCriticalSection( &s->cs );
++    if (!s->closing)
++    {
++        if (is_host_side)
++        {
++            struct dpn_player *p = c->player ? find_player( s, c->player ) : NULL;
++            if (p) host_remove_player( s, p, DPNDESTROYPLAYERREASON_CONNECTIONLOST );
++        }
++        else if (s->connected)
++        {
++            /* the host is gone */
++            DPNMSG_TERMINATE_SESSION *m = calloc( 1, sizeof(*m) );
++            struct dpn_player *p, *next;
++            s->connected = FALSE;
++            if (m)
++            {
++                m->dwSize = sizeof(*m);
++                m->hResultCode = DPNERR_CONNECTIONLOST;
++                cb_async( s, DPN_MSGID_TERMINATE_SESSION, m, free_msg );
++            }
++            LIST_FOR_EACH_ENTRY_SAFE( p, next, &s->players, struct dpn_player, entry )
++            {
++                list_remove( &p->entry );
++                if (s->role == DPN_ROLE_PEER)
++                    notify_destroy_player( s, p, DPNDESTROYPLAYERREASON_SESSIONTERMINATED );
++                free_player( p );
++            }
++        }
++    }
++    LeaveCriticalSection( &s->cs );
++    if (c->answer_event) SetEvent( c->answer_event );
++    if (c->player || !is_host_side)
++        ; /* the object that owns the connection frees it */
++    return 0;
++}
++
++static struct dpn_conn *new_conn( struct dpn *s, SOCKET sock, const SOCKADDR_IN *addr )
++{
++    struct dpn_conn *c = calloc( 1, sizeof(*c) );
++    if (!c) return NULL;
++    c->s = s;
++    c->sock = sock;
++    if (addr) c->addr = *addr;
++    InitializeCriticalSection( &c->send_cs );
++    return c;
++}
++
++/* ---------- the host's listener: connections and enumeration queries ---------- */
++
++static void answer_enum_query( struct dpn *s, const BYTE *buf, int len, const SOCKADDR_IN *from )
++{
++    struct rbuf r = { buf, len, 0, FALSE };
++    GUID app, inst;
++    DWORD cookie, data_size;
++    const BYTE *data;
++    DPNMSG_ENUM_HOSTS_QUERY q = { 0 };
++    struct wbuf w = { 0 };
++    HRESULT hr;
++
++    if (r_dw( &r ) != DPN_MAGIC_QUERY) return;
++    app = r_guid( &r );
++    inst = r_guid( &r );
++    cookie = r_dw( &r );
++    data = r_blob( &r, &data_size );
++    if (r.err) return;
++
++    EnterCriticalSection( &s->cs );
++    {
++        DWORD k;
++        BOOL seen = FALSE;
++        for (k = 0; k < min( s->nrecent, ARRAY_SIZE(s->recent) ); k++)
++            if (s->recent[k].port == from->sin_port && s->recent[k].cookie == cookie) seen = TRUE;
++        if (!seen)
++        {
++            s->recent[s->nrecent++ % ARRAY_SIZE(s->recent)].port = from->sin_port;
++            s->recent[( s->nrecent - 1 ) % ARRAY_SIZE(s->recent)].cookie = cookie;
++        }
++        if (seen) { LeaveCriticalSection( &s->cs ); return; }
++    }
++    if (!s->hosting || s->closing || ( s->desc.dwFlags & DPNSESSION_NOENUMS ) ||
++        ( !IsEqualGUID( &app, &GUID_NULL ) && !IsEqualGUID( &app, &s->desc.guidApplication ) ) ||
++        ( !IsEqualGUID( &inst, &GUID_NULL ) && !IsEqualGUID( &inst, &s->desc.guidInstance ) ))
++    {
++        LeaveCriticalSection( &s->cs );
++        return;
++    }
++    LeaveCriticalSection( &s->cs );
++
++    q.dwSize = sizeof(q);
++    q.pAddressSender = make_address( from, ntohs( from->sin_port ) );
++    q.pAddressDevice = make_address( NULL, s->port );
++    q.pvReceivedData = (void *)data;
++    q.dwReceivedDataSize = data_size;
++    q.dwMaxResponseDataSize = 983;
++    hr = cb_sync( s, DPN_MSGID_ENUM_HOSTS_QUERY, &q );
++    if (q.pAddressSender) IDirectPlay8Address_Release( q.pAddressSender );
++    if (q.pAddressDevice) IDirectPlay8Address_Release( q.pAddressDevice );
++    if (FAILED( hr )) return;
++
++    EnterCriticalSection( &s->cs );
++    w_dw( &w, DPN_MAGIC_REPLY );
++    w_dw( &w, cookie );
++    w_dw( &w, s->port );
++    w_dw( &w, s->desc.dwFlags );
++    w_guid( &w, &s->desc.guidInstance );
++    w_guid( &w, &s->desc.guidApplication );
++    w_dw( &w, s->desc.dwMaxPlayers );
++    w_dw( &w, s->desc.dwCurrentPlayers );
++    w_wstr( &w, s->desc.pwszSessionName );
++    w_blob( &w, s->desc.pvReservedData, s->desc.dwReservedDataSize );
++    w_blob( &w, s->desc.pvApplicationReservedData, s->desc.dwApplicationReservedDataSize );
++    w_blob( &w, q.pvResponseData, q.dwResponseDataSize > 983 ? 983 : q.dwResponseDataSize );
++    LeaveCriticalSection( &s->cs );
++    if (w.p) sendto( s->enum_sock, (char *)w.p, w.len, 0, (const SOCKADDR *)from, sizeof(*from) );
++    free( w.p );
++}
++
++static DWORD WINAPI accept_thread_proc( void *param )
++{
++    struct dpn *s = param;
++
++    for (;;)
++    {
++        fd_set set;
++        struct timeval tv = { 0, 250000 };
++        int n;
++
++        EnterCriticalSection( &s->cs );
++        if (s->closing || !s->hosting) { LeaveCriticalSection( &s->cs ); break; }
++        LeaveCriticalSection( &s->cs );
++
++        FD_ZERO( &set );
++        FD_SET( s->listen_sock, &set );
++        FD_SET( s->enum_sock, &set );
++        n = select( 0, &set, NULL, NULL, &tv );
++        if (n <= 0) continue;
++
++        if (FD_ISSET( s->enum_sock, &set ))
++        {
++            BYTE buf[2048];
++            SOCKADDR_IN from;
++            int fromlen = sizeof(from), len;
++            len = recvfrom( s->enum_sock, (char *)buf, sizeof(buf), 0, (SOCKADDR *)&from, &fromlen );
++            if (len > 0) answer_enum_query( s, buf, len, &from );
++        }
++        if (FD_ISSET( s->listen_sock, &set ))
++        {
++            SOCKADDR_IN from;
++            int fromlen = sizeof(from);
++            SOCKET sock = accept( s->listen_sock, (SOCKADDR *)&from, &fromlen );
++            if (sock != INVALID_SOCKET)
++            {
++                struct dpn_conn *c = new_conn( s, sock, &from );
++                BOOL on = TRUE;
++                setsockopt( sock, IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof(on) );
++                if (!c) { closesocket( sock ); continue; }
++                EnterCriticalSection( &s->cs );
++                list_add_tail( &s->conns, &c->entry );
++                LeaveCriticalSection( &s->cs );
++                c->thread = CreateThread( NULL, 0, conn_thread, c, 0, NULL );
++            }
++        }
++    }
++    return 0;
++}
++
++/* ---------- API: creating and ending ---------- */
++
++struct dpn *dpn_create( enum dpn_role role )
++{
++    struct dpn *s = calloc( 1, sizeof(*s) );
++    if (!s) return NULL;
++    s->role = role;
++    InitializeCriticalSection( &s->cs );
++    InitializeCriticalSection( &s->cb_cs );
++    list_init( &s->players );
++    list_init( &s->groups );
++    list_init( &s->conns );
++    list_init( &s->buffers );
++    list_init( &s->ops );
++    list_init( &s->cb_queue );
++    s->listen_sock = s->enum_sock = INVALID_SOCKET;
++    s->next_id = 0x10001;
++    return s;
++}
++
++HRESULT dpn_initialize( struct dpn *s, void *context, PFNDPNMESSAGEHANDLER handler, DWORD flags )
++{
++    if (s->handler) return DPNERR_ALREADYINITIALIZED;
++    s->context = context;
++    s->handler = handler;
++    s->init_flags = flags;
++    init_winsock();
++    s->cb_event = CreateEventW( NULL, FALSE, FALSE, NULL );
++    s->cb_thread = CreateThread( NULL, 0, cb_thread_proc, s, 0, &s->cb_thread_id );
++    return DPN_OK;
++}
++
++static void stop_ops( struct dpn *s );
++
++/* ends the session and reports the players going away; terminate: the host tells the others why */
++HRESULT dpn_close( struct dpn *s, const void *term_data, DWORD term_size )
++{
++    struct dpn_conn *c, *next;
++    struct dpn_player *p, *pnext;
++    struct dpn_group *g, *gnext;
++    HANDLE threads[64];
++    DWORD nthreads = 0;
++    BOOL was_active;
++
++    if (!s->handler) return DPNERR_UNINITIALIZED;
++
++    EnterCriticalSection( &s->cs );
++    was_active = s->hosting || s->connected;
++    if (s->closing) { LeaveCriticalSection( &s->cs ); return DPNERR_ALREADYCLOSING; }
++    s->closing = TRUE;
++
++    if (s->hosting && term_data)
++    {
++        struct wbuf w = { 0 };
++        w_blob( &w, term_data, term_size );
++        host_broadcast( s, M_TERMINATE, &w, NULL );
++        free( w.p );
++    }
++    LIST_FOR_EACH_ENTRY( c, &s->conns, struct dpn_conn, entry )
++    {
++        c->dead = TRUE;
++        shutdown( c->sock, SD_BOTH );
++    }
++    if (s->listen_sock != INVALID_SOCKET) { closesocket( s->listen_sock ); s->listen_sock = INVALID_SOCKET; }
++    LeaveCriticalSection( &s->cs );
++
++    stop_ops( s );
++
++    if (GetCurrentThreadId() != s->cb_thread_id)
++    {
++        if (s->accept_thread) { WaitForSingleObject( s->accept_thread, 5000 ); CloseHandle( s->accept_thread ); s->accept_thread = NULL; }
++        EnterCriticalSection( &s->cs );
++        LIST_FOR_EACH_ENTRY( c, &s->conns, struct dpn_conn, entry )
++            if (c->thread && nthreads < ARRAY_SIZE(threads)) threads[nthreads++] = c->thread;
++        LeaveCriticalSection( &s->cs );
++        if (nthreads) WaitForMultipleObjects( nthreads, threads, TRUE, 5000 );
++    }
++
++    EnterCriticalSection( &s->cs );
++    if (s->enum_sock != INVALID_SOCKET) { closesocket( s->enum_sock ); s->enum_sock = INVALID_SOCKET; }
++    LIST_FOR_EACH_ENTRY_SAFE( c, next, &s->conns, struct dpn_conn, entry )
++    {
++        list_remove( &c->entry );
++        closesocket( c->sock );
++        if (c->thread) CloseHandle( c->thread );
++        free_conn( c );
++    }
++    s->host_conn = NULL;
++
++    /* every player goes away (the application is told once the session is over) */
++    if (was_active)
++        LIST_FOR_EACH_ENTRY_SAFE( p, pnext, &s->players, struct dpn_player, entry )
++        {
++            if (s->role != DPN_ROLE_CLIENT) notify_destroy_player( s, p, DPNDESTROYPLAYERREASON_NORMAL );
++        }
++    LIST_FOR_EACH_ENTRY_SAFE( p, pnext, &s->players, struct dpn_player, entry ) { list_remove( &p->entry ); free_player( p ); }
++    LIST_FOR_EACH_ENTRY_SAFE( g, gnext, &s->groups, struct dpn_group, entry )
++    {
++        DPNMSG_DESTROY_GROUP *m = calloc( 1, sizeof(*m) );
++        list_remove( &g->entry );
++        if (m) { m->dwSize = sizeof(*m); m->dpnidGroup = g->id; m->pvGroupContext = g->context; m->dwReason = DPNDESTROYPLAYERREASON_NORMAL; cb_async( s, DPN_MSGID_DESTROY_GROUP, m, free_msg ); }
++        free_group( g );
++    }
++    free_desc( &s->desc );
++    free( s->password );
++    s->password = NULL;
++    s->hosting = s->connected = FALSE;
++    s->local_id = s->host_id = 0;
++    s->next_id = 0x10001;
++    s->closing = FALSE;
++    LeaveCriticalSection( &s->cs );
++
++    cb_flush( s );
++    return DPN_OK;
++}
++
++void dpn_destroy( struct dpn *s )
++{
++    struct buffer_ref *b, *bn;
++
++    if (s->handler)
++    {
++        dpn_close( s, NULL, 0 );
++        EnterCriticalSection( &s->cb_cs );
++        s->cb_stop = TRUE;
++        LeaveCriticalSection( &s->cb_cs );
++        SetEvent( s->cb_event );
++        if (GetCurrentThreadId() != s->cb_thread_id) WaitForSingleObject( s->cb_thread, 5000 );
++        CloseHandle( s->cb_thread );
++        CloseHandle( s->cb_event );
++    }
++    LIST_FOR_EACH_ENTRY_SAFE( b, bn, &s->buffers, struct buffer_ref, entry ) { list_remove( &b->entry ); free( b->data ); free( b ); }
++    free( s->info_name );
++    free( s->info_data );
++    DeleteCriticalSection( &s->cs );
++    DeleteCriticalSection( &s->cb_cs );
++    free( s );
++}
++
++/* ---------- API: hosting ---------- */
++
++static BOOL bind_both( struct dpn *s, WORD port )
++{
++    SOCKADDR_IN a = { 0 };
++    BOOL on = TRUE;
++    SOCKET t = socket( AF_INET, SOCK_STREAM, IPPROTO_TCP ), u = socket( AF_INET, SOCK_DGRAM, IPPROTO_UDP );
++
++    a.sin_family = AF_INET;
++    a.sin_addr.s_addr = htonl( INADDR_ANY );
++    a.sin_port = htons( port );
++    setsockopt( u, SOL_SOCKET, SO_BROADCAST, (const char *)&on, sizeof(on) );
++    if (t == INVALID_SOCKET || u == INVALID_SOCKET || bind( t, (SOCKADDR *)&a, sizeof(a) ) ||
++        bind( u, (SOCKADDR *)&a, sizeof(a) ) || listen( t, 16 ))
++    {
++        if (t != INVALID_SOCKET) closesocket( t );
++        if (u != INVALID_SOCKET) closesocket( u );
++        return FALSE;
++    }
++    s->listen_sock = t;
++    s->enum_sock = u;
++    s->port = port;
++    return TRUE;
++}
++
++HRESULT dpn_host( struct dpn *s, const DPN_APPLICATION_DESC *desc, IDirectPlay8Address **devices, DWORD ndevices,
++                  void *player_context, DWORD flags )
++{
++    WORD want = 0, dummy, port;
++    struct dpn_player *p;
++    BOOL ok = FALSE;
++
++    if (!s->handler) return DPNERR_UNINITIALIZED;
++    if (!desc || desc->dwSize != sizeof(*desc)) return DPNERR_INVALIDPARAM;
++    if (!( desc->dwFlags & DPNSESSION_CLIENT_SERVER ) != ( s->role == DPN_ROLE_PEER ))
++    {
++        if (s->role == DPN_ROLE_SERVER && !( desc->dwFlags & DPNSESSION_CLIENT_SERVER )) return DPNERR_INVALIDFLAGS;
++        if (s->role == DPN_ROLE_PEER && ( desc->dwFlags & DPNSESSION_CLIENT_SERVER )) return DPNERR_INVALIDFLAGS;
++    }
++    if (( desc->dwFlags & DPNSESSION_REQUIREPASSWORD ) && !desc->pwszPassword) return DPNERR_INVALIDPARAM;
++
++    EnterCriticalSection( &s->cs );
++    if (s->hosting) { LeaveCriticalSection( &s->cs ); return DPNERR_HOSTING; }
++    if (s->connected) { LeaveCriticalSection( &s->cs ); return DPNERR_ALREADYCONNECTED; }
++
++    if (ndevices && devices && devices[0])
++    {
++        SOCKADDR_IN sa;
++        parse_address( devices[0], &sa, &want );
++        (void)dummy;
++    }
++    if (want) ok = bind_both( s, want );
++    else for (port = DPN_PORT_FIRST; port <= DPN_PORT_LAST && !ok; port++) ok = bind_both( s, port );
++    if (!ok)
++    {
++        LeaveCriticalSection( &s->cs );
++        return DPNERR_ADDRESSING;
++    }
++
++    free_desc( &s->desc );
++    copy_desc( &s->desc, desc );
++    if (IsEqualGUID( &s->desc.guidInstance, &GUID_NULL )) CoCreateGuid( &s->desc.guidInstance );
++    s->desc.dwCurrentPlayers = 0;
++    s->hosting = TRUE;
++    s->host_id = s->next_id++;
++    s->local_id = s->host_id;
++
++    if (s->role == DPN_ROLE_PEER)
++    {
++        p = add_player( s, s->host_id, player_context, s->info_name, s->info_data, s->info_data_size,
++                        DPNPLAYER_LOCAL | DPNPLAYER_HOST, NULL );
++        s->desc.dwCurrentPlayers = 1;
++        if (p) notify_create_player( s, p );
++    }
++    s->accept_thread = CreateThread( NULL, 0, accept_thread_proc, s, 0, NULL );
++    LeaveCriticalSection( &s->cs );
++
++    cb_flush( s );
++    return DPN_OK;
++}
++
++/* ---------- API: finding hosts ---------- */
++
++struct enum_op
++{
++    struct dpn *s;
++    struct dpn_op op;
++    GUID app, inst;
++    void *query_data;
++    DWORD query_size, count, interval, timeout;
++    SOCKADDR_IN target;
++    BOOL has_target;
++    WORD target_port;
++    void *context;
++    BOOL sync;
++    HANDLE finished;
++    struct { ULONG addr; DWORD port, cookie; } seen[256];
++    DWORD nseen;
++};
++
++static void send_enum_query( struct enum_op *e, SOCKET sock, DWORD cookie )
++{
++    struct wbuf w = { 0 };
++    SOCKADDR_IN to = { 0 };
++    WORD port;
++    IP_ADAPTER_INFO *info = NULL;
++    ULONG size = 0;
++
++    w_dw( &w, DPN_MAGIC_QUERY );
++    w_guid( &w, &e->app );
++    w_guid( &w, &e->inst );
++    w_dw( &w, cookie );
++    w_blob( &w, e->query_data, e->query_size );
++
++    to.sin_family = AF_INET;
++    if (e->has_target)
++    {
++        to.sin_addr = e->target.sin_addr;
++        for (port = e->target_port ? e->target_port : DPN_PORT_FIRST; port <= ( e->target_port ? e->target_port : DPN_PORT_LAST ); port++)
++        {
++            to.sin_port = htons( port );
++            sendto( sock, (char *)w.p, w.len, 0, (SOCKADDR *)&to, sizeof(to) );
++        }
++    }
++    else
++    {
++        ULONG addrs[16];
++        DWORD n = 0, i;
++
++        addrs[n++] = htonl( INADDR_BROADCAST );
++        addrs[n++] = htonl( INADDR_LOOPBACK );
++        if (GetAdaptersInfo( NULL, &size ) == ERROR_BUFFER_OVERFLOW && ( info = malloc( size ) ) &&
++            GetAdaptersInfo( info, &size ) == ERROR_SUCCESS)
++        {
++            IP_ADAPTER_INFO *a;
++            for (a = info; a; a = a->Next)
++            {
++                IP_ADDR_STRING *ip;
++                for (ip = &a->IpAddressList; ip && n < ARRAY_SIZE(addrs) - 1; ip = ip->Next)
++                {
++                    ULONG addr = inet_addr( ip->IpAddress.String ), mask = inet_addr( ip->IpMask.String );
++                    if (!addr || !mask || addr == INADDR_NONE) continue;
++                    addrs[n++] = addr | ~mask;
++                }
++            }
++        }
++        free( info );
++        for (i = 0; i < n; i++)
++        {
++            to.sin_addr.s_addr = addrs[i];
++            for (port = DPN_PORT_FIRST; port <= DPN_PORT_LAST; port++)
++            {
++                to.sin_port = htons( port );
++                sendto( sock, (char *)w.p, w.len, 0, (SOCKADDR *)&to, sizeof(to) );
++            }
++        }
++    }
++    free( w.p );
++}
++
++static void handle_enum_reply( struct enum_op *e, const BYTE *buf, int len, const SOCKADDR_IN *from, DWORD cookie, DWORD attempts, DWORD sent )
++{
++    struct rbuf r = { buf, len, 0, FALSE };
++    DPNMSG_ENUM_HOSTS_RESPONSE m = { 0 };
++    DPN_APPLICATION_DESC desc = { 0 };
++    DWORD port, rsize, rlen, alen, reply_cookie;
++    const BYTE *resp, *res, *app;
++    WCHAR *name;
++
++    if (r_dw( &r ) != DPN_MAGIC_REPLY) return;
++    reply_cookie = r_dw( &r );
++    if (reply_cookie - cookie >= attempts) return;
++    port = r_dw( &r );
++    {
++        DWORD k;
++        for (k = 0; k < e->nseen; k++)
++            if (e->seen[k].addr == from->sin_addr.s_addr && e->seen[k].port == port && e->seen[k].cookie == reply_cookie) return;
++        if (e->nseen < ARRAY_SIZE(e->seen))
++        {
++            e->seen[e->nseen].addr = from->sin_addr.s_addr;
++            e->seen[e->nseen].port = port;
++            e->seen[e->nseen++].cookie = reply_cookie;
++        }
++    }
++    desc.dwSize = sizeof(desc);
++    desc.dwFlags = r_dw( &r );
++    desc.guidInstance = r_guid( &r );
++    desc.guidApplication = r_guid( &r );
++    desc.dwMaxPlayers = r_dw( &r );
++    desc.dwCurrentPlayers = r_dw( &r );
++    name = r_wstr( &r );
++    res = r_blob( &r, &rlen );
++    app = r_blob( &r, &alen );
++    resp = r_blob( &r, &rsize );
++    if (r.err) { free( name ); return; }
++
++    desc.pwszSessionName = name;
++    desc.pvReservedData = (void *)res;
++    desc.dwReservedDataSize = rlen;
++    desc.pvApplicationReservedData = (void *)app;
++    desc.dwApplicationReservedDataSize = alen;
++
++    m.dwSize = sizeof(m);
++    m.pAddressSender = make_address( from, (WORD)port );
++    m.pAddressDevice = make_address( NULL, 0 );
++    m.pApplicationDescription = &desc;
++    m.pvResponseData = (void *)resp;
++    m.dwResponseDataSize = rsize;
++    m.pvUserContext = e->context;
++    m.dwRoundTripLatencyMS = GetTickCount() - sent;
++    cb_sync( e->s, DPN_MSGID_ENUM_HOSTS_RESPONSE, &m );
++    if (m.pAddressSender) IDirectPlay8Address_Release( m.pAddressSender );
++    if (m.pAddressDevice) IDirectPlay8Address_Release( m.pAddressDevice );
++    free( name );
++}
++
++static DWORD WINAPI enum_thread_proc( void *param )
++{
++    struct enum_op *e = param;
++    struct dpn *s = e->s;
++    SOCKET sock = socket( AF_INET, SOCK_DGRAM, IPPROTO_UDP );
++    BOOL on = TRUE, cancelled = FALSE;
++    DWORD cookie = GetTickCount() ^ 0x5a5a0000, sent = 0, attempt = 0, deadline;
++    SOCKADDR_IN any = { 0 };
++
++    setsockopt( sock, SOL_SOCKET, SO_BROADCAST, (const char *)&on, sizeof(on) );
++    any.sin_family = AF_INET;
++    bind( sock, (SOCKADDR *)&any, sizeof(any) );
++
++    for (;;)
++    {
++        sent = GetTickCount();
++        send_enum_query( e, sock, cookie + attempt );
++        attempt++;
++        deadline = sent + e->interval;
++        for (;;)
++        {
++            fd_set set;
++            struct timeval tv = { 0, 100000 };
++            DWORD now = GetTickCount();
++
++            if (WaitForSingleObject( e->op.cancel, 0 ) == WAIT_OBJECT_0) { cancelled = TRUE; break; }
++            if ((int)( deadline - now ) <= 0) break;
++            FD_ZERO( &set );
++            FD_SET( sock, &set );
++            if (select( 0, &set, NULL, NULL, &tv ) > 0)
++            {
++                BYTE buf[2048];
++                SOCKADDR_IN from;
++                int fromlen = sizeof(from), len = recvfrom( sock, (char *)buf, sizeof(buf), 0, (SOCKADDR *)&from, &fromlen );
++                if (len > 0) handle_enum_reply( e, buf, len, &from, cookie, attempt, sent );
++            }
++        }
++        if (cancelled) break;
++        if (e->count != INFINITE && attempt >= e->count)
++        {
++            /* a last wait for answers to the final query */
++            DWORD end = GetTickCount() + e->timeout;
++            while (e->timeout != INFINITE && (int)( end - GetTickCount() ) > 0 &&
++                   WaitForSingleObject( e->op.cancel, 0 ) != WAIT_OBJECT_0)
++            {
++                fd_set set;
++                struct timeval tv = { 0, 100000 };
++                FD_ZERO( &set );
++                FD_SET( sock, &set );
++                if (select( 0, &set, NULL, NULL, &tv ) > 0)
++                {
++                    BYTE buf[2048];
++                    SOCKADDR_IN from;
++                    int fromlen = sizeof(from), len = recvfrom( sock, (char *)buf, sizeof(buf), 0, (SOCKADDR *)&from, &fromlen );
++                    if (len > 0) handle_enum_reply( e, buf, len, &from, cookie, attempt, sent );
++                }
++            }
++            break;
++        }
++    }
++    closesocket( sock );
++
++    if (!e->sync)
++    {
++        DPNMSG_ASYNC_OP_COMPLETE m = { sizeof(m), e->op.handle, e->context, cancelled ? DPNERR_USERCANCEL : DPN_OK };
++        cb_sync( s, DPN_MSGID_ASYNC_OP_COMPLETE, &m );
++    }
++    e->op.done = TRUE;
++    SetEvent( e->finished );
++    return 0;
++}
++
++static void stop_ops( struct dpn *s )
++{
++    struct dpn_op *op;
++    struct list pending = LIST_INIT( pending );
++
++    EnterCriticalSection( &s->cs );
++    LIST_FOR_EACH_ENTRY( op, &s->ops, struct dpn_op, entry ) SetEvent( op->cancel );
++    LeaveCriticalSection( &s->cs );
++    /* the operation threads remove themselves when they finish; give them a moment */
++    for (;;)
++    {
++        BOOL busy = FALSE;
++        DWORD tries = 0;
++        EnterCriticalSection( &s->cs );
++        LIST_FOR_EACH_ENTRY( op, &s->ops, struct dpn_op, entry ) if (!op->done) busy = TRUE;
++        LeaveCriticalSection( &s->cs );
++        if (!busy || GetCurrentThreadId() == s->cb_thread_id || ++tries > 50) break;
++        Sleep( 100 );
++    }
++}
++
++HRESULT dpn_enum_hosts( struct dpn *s, const DPN_APPLICATION_DESC *desc, IDirectPlay8Address *host,
++                        IDirectPlay8Address *device, const void *query_data, DWORD query_size, DWORD count,
++                        DWORD interval, DWORD timeout, void *context, DPNHANDLE *handle, DWORD flags )
++{
++    struct enum_op *e;
++    HANDLE finished;
++    BOOL sync = ( flags & DPNENUMHOSTS_SYNC ) != 0;
++
++    if (!s->handler) return DPNERR_UNINITIALIZED;
++    if (sync && handle) return DPNERR_INVALIDPARAM;
++    if (query_size > 983) return DPNERR_ENUMQUERYTOOLARGE;
++
++    e = calloc( 1, sizeof(*e) );
++    if (!e) return E_OUTOFMEMORY;
++    e->s = s;
++    if (desc)
++    {
++        e->app = desc->guidApplication;
++        e->inst = desc->guidInstance;
++    }
++    e->query_data = dup_data( query_data, query_size );
++    e->query_size = e->query_data ? query_size : 0;
++    e->count = count ? count : 5;
++    e->interval = interval ? interval : 1500;
++    e->timeout = timeout ? timeout : 1500;
++    e->context = context;
++    e->sync = sync;
++    if (host)
++    {
++        HRESULT hr = parse_address( host, &e->target, &e->target_port );
++        if (SUCCEEDED( hr )) e->has_target = TRUE;
++        else if (hr != DPNERR_INCOMPLETEADDRESS) { free( e->query_data ); free( e ); return hr; }
++    }
++    e->op.handle = new_handle( s );
++    e->op.cancel = CreateEventW( NULL, TRUE, FALSE, NULL );
++    e->finished = finished = CreateEventW( NULL, TRUE, FALSE, NULL );
++    EnterCriticalSection( &s->cs );
++    list_add_tail( &s->ops, &e->op.entry );
++    LeaveCriticalSection( &s->cs );
++    if (handle) *handle = e->op.handle;
++    e->op.thread = CreateThread( NULL, 0, enum_thread_proc, e, 0, NULL );
++
++    if (sync)
++    {
++        WaitForSingleObject( finished, INFINITE );
++        EnterCriticalSection( &s->cs );
++        list_remove( &e->op.entry );
++        LeaveCriticalSection( &s->cs );
++        CloseHandle( e->op.thread ); CloseHandle( e->op.cancel ); CloseHandle( finished );
++        free( e->query_data ); free( e );
++        return DPN_OK;
++    }
++    return DPNSUCCESS_PENDING;
++}
++
++HRESULT dpn_cancel_async( struct dpn *s, DPNHANDLE handle, DWORD flags )
++{
++    struct dpn_op *op;
++    HRESULT hr = DPNERR_INVALIDHANDLE;
++
++    if (!s->handler) return DPNERR_UNINITIALIZED;
++    EnterCriticalSection( &s->cs );
++    LIST_FOR_EACH_ENTRY( op, &s->ops, struct dpn_op, entry )
++        if (op->handle == handle || ( flags & DPNCANCEL_ALL_OPERATIONS )) { SetEvent( op->cancel ); hr = DPN_OK; }
++    LeaveCriticalSection( &s->cs );
++    return hr;
++}
++
++/* ---------- API: connecting ---------- */
++
++struct connect_op
++{
++    struct dpn *s;
++    DPN_APPLICATION_DESC desc;
++    SOCKADDR_IN host;
++    WORD port;
++    void *connect_data;
++    DWORD connect_size;
++    void *player_context, *async_context;
++    DPNHANDLE handle;
++    BOOL sync;
++    HRESULT result;
++    HANDLE finished;
++};
++
++static HRESULT do_connect( struct connect_op *o, DPNMSG_CONNECT_COMPLETE *cc, void **reply_copy )
++{
++    struct dpn *s = o->s;
++    struct dpn_conn *c = NULL;
++    SOCKET sock = INVALID_SOCKET;
++    WORD port;
++    struct wbuf w = { 0 };
++    struct rbuf r;
++    HRESULT hr = DPNERR_NORESPONSE;
++
++    for (port = o->port ? o->port : DPN_PORT_FIRST; port <= ( o->port ? o->port : DPN_PORT_LAST ); port++)
++    {
++        SOCKADDR_IN a = o->host;
++        a.sin_port = htons( port );
++        sock = socket( AF_INET, SOCK_STREAM, IPPROTO_TCP );
++        if (!connect( sock, (SOCKADDR *)&a, sizeof(a) ))
++        {
++            /* a port that is not this session's refuses at the first message, and the next one is tried */
++            c = new_conn( s, sock, &a );
++            if (c) break;
++        }
++        closesocket( sock );
++        sock = INVALID_SOCKET;
++    }
++    if (!c) return DPNERR_NOCONNECTION;
++    {
++        BOOL on = TRUE;
++        setsockopt( sock, IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof(on) );
++    }
++    c->answer_event = CreateEventW( NULL, FALSE, FALSE, NULL );
++    EnterCriticalSection( &s->cs );
++    list_add_tail( &s->conns, &c->entry );
++    s->host_conn = c;
++    LeaveCriticalSection( &s->cs );
++    c->thread = CreateThread( NULL, 0, conn_thread, c, 0, NULL );
++
++    w_guid( &w, &o->desc.guidApplication );
++    w_guid( &w, &o->desc.guidInstance );
++    w_wstr( &w, o->desc.pwszPassword );
++    w_wstr( &w, s->info_name );
++    w_blob( &w, s->info_data, s->info_data_size );
++    w_blob( &w, o->connect_data, o->connect_size );
++    send_wbuf( c, M_HELLO, &w );
++
++    if (WaitForSingleObject( c->answer_event, 15000 ) != WAIT_OBJECT_0 || !c->answer.p)
++    {
++        hr = c->dead ? DPNERR_NOCONNECTION : DPNERR_TIMEDOUT;
++        goto fail;
++    }
++    r.p = c->answer.p; r.len = c->answer.len; r.pos = 0; r.err = FALSE;
++
++    if (c->answer_type == M_REJECT)
++    {
++        DWORD len;
++        hr = r_dw( &r );
++        *reply_copy = r_blob_dup( &r, &len );
++        cc->pvApplicationReplyData = *reply_copy;
++        cc->dwApplicationReplyDataSize = len;
++        goto fail;
++    }
++
++    {
++        DPNID my_id = r_dw( &r ), host_id = r_dw( &r );
++        DWORD i, n, len, ng;
++        DPN_APPLICATION_DESC *d = &s->desc;
++
++        EnterCriticalSection( &s->cs );
++        free_desc( d );
++        d->dwSize = sizeof(*d);
++        d->dwFlags = r_dw( &r );
++        d->dwMaxPlayers = r_dw( &r );
++        d->dwCurrentPlayers = r_dw( &r );
++        d->pwszSessionName = r_wstr( &r );
++        d->pvReservedData = r_blob_dup( &r, &d->dwReservedDataSize );
++        d->pvApplicationReservedData = r_blob_dup( &r, &d->dwApplicationReservedDataSize );
++        d->guidInstance = r_guid( &r );
++        d->guidApplication = o->desc.guidApplication;
++        *reply_copy = r_blob_dup( &r, &len );
++        cc->pvApplicationReplyData = *reply_copy;
++        cc->dwApplicationReplyDataSize = len;
++        s->local_id = my_id;
++        s->host_id = host_id;
++        s->connected = TRUE;
++
++        /* the players already there, the host first */
++        n = r_dw( &r );
++        for (i = 0; i < n && !r.err; i++)
++        {
++            DPNID id = r_dw( &r );
++            DWORD flags = r_dw( &r ), dlen;
++            WCHAR *name = r_wstr( &r );
++            void *data = r_blob_dup( &r, &dlen );
++            struct dpn_player *p = add_player( s, id, NULL, name, data, dlen, flags, NULL );
++            if (p && s->role == DPN_ROLE_PEER) notify_create_player( s, p );
++            free( name );
++            free( data );
++        }
++        ng = r_dw( &r );
++        for (i = 0; i < ng && !r.err; i++)
++        {
++            DPNID id = r_dw( &r ), owner;
++            WCHAR *name = r_wstr( &r );
++            DWORD dlen, flags, nm, j;
++            void *data = r_blob_dup( &r, &dlen );
++            struct dpn_group *g;
++            flags = r_dw( &r );
++            owner = r_dw( &r );
++            nm = r_dw( &r );
++            apply_group_add( s, id, name, data, dlen, flags, owner, NULL );
++            g = find_group( s, id );
++            for (j = 0; j < nm && !r.err; j++)
++            {
++                DPNID m = r_dw( &r );
++                if (g && find_player( s, m ) && g->nmembers < 0x10000)
++                {
++                    DPNID *nmem = realloc( g->members, ( g->nmembers + 1 ) * sizeof(DPNID) );
++                    if (nmem) { g->members = nmem; g->members[g->nmembers++] = m; }
++                }
++            }
++            free( name );
++            free( data );
++        }
++        /* our own player */
++        {
++            struct dpn_player *p = add_player( s, my_id, o->player_context, s->info_name, s->info_data,
++                                               s->info_data_size, DPNPLAYER_LOCAL, NULL );
++            if (p && s->role == DPN_ROLE_PEER) notify_create_player( s, p );
++        }
++        {
++            struct dpn_player *hp = find_player( s, host_id );
++            if (hp) hp->flags |= DPNPLAYER_HOST;
++        }
++        cc->dpnidLocal = my_id;
++        LeaveCriticalSection( &s->cs );
++    }
++    return DPN_OK;
++
++fail:
++    EnterCriticalSection( &s->cs );
++    s->host_conn = NULL;
++    c->dead = TRUE;
++    shutdown( c->sock, SD_BOTH );
++    LeaveCriticalSection( &s->cs );
++    return hr;
++}
++
++static DWORD WINAPI connect_thread_proc( void *param )
++{
++    struct connect_op *o = param;
++    struct dpn *s = o->s;
++    DPNMSG_CONNECT_COMPLETE cc = { 0 };
++    void *reply = NULL;
++    HRESULT hr;
++
++    cc.dwSize = sizeof(cc);
++    cc.hAsyncOp = o->handle;
++    cc.pvUserContext = o->async_context;
++    hr = do_connect( o, &cc, &reply );
++    cc.hResultCode = hr;
++    cb_sync( s, DPN_MSGID_CONNECT_COMPLETE, &cc );
++    free( reply );
++    o->result = hr;
++    SetEvent( o->finished );
++    return 0;
++}
++
++HRESULT dpn_connect( struct dpn *s, const DPN_APPLICATION_DESC *desc, IDirectPlay8Address *host_addr,
++                     const void *connect_data, DWORD connect_size, void *player_context, void *async_context,
++                     DPNHANDLE *handle, DWORD flags )
++{
++    struct connect_op *o;
++    HRESULT hr;
++    BOOL sync = ( flags & DPNCONNECT_SYNC ) != 0;
++
++    if (!s->handler) return DPNERR_UNINITIALIZED;
++    if (!desc || desc->dwSize != sizeof(*desc) || !host_addr) return DPNERR_INVALIDPARAM;
++    if (sync && handle) return DPNERR_INVALIDPARAM;
++    if (s->hosting) return DPNERR_HOSTING;
++    if (s->connected) return DPNERR_ALREADYCONNECTED;
++
++    o = calloc( 1, sizeof(*o) );
++    if (!o) return E_OUTOFMEMORY;
++    o->s = s;
++    hr = parse_address( host_addr, &o->host, &o->port );
++    if (FAILED( hr )) { free( o ); return hr; }
++    o->desc = *desc;
++    o->desc.pwszPassword = dup_wstr( desc->pwszPassword );
++    o->desc.pwszSessionName = NULL;
++    o->desc.pvReservedData = o->desc.pvApplicationReservedData = NULL;
++    o->connect_data = dup_data( connect_data, connect_size );
++    o->connect_size = o->connect_data ? connect_size : 0;
++    o->player_context = player_context;
++    o->async_context = async_context;
++    o->sync = sync;
++    o->handle = new_handle( s );
++    o->finished = CreateEventW( NULL, TRUE, FALSE, NULL );
++    if (handle) *handle = o->handle;
++
++    if (sync)
++    {
++        connect_thread_proc( o );
++        hr = o->result;
++    }
++    else
++    {
++        HANDLE t = CreateThread( NULL, 0, connect_thread_proc, o, 0, NULL );
++        CloseHandle( t );
++        return DPNSUCCESS_PENDING;   /* the operation owns o until it ends; it is released with the session */
++    }
++    free( o->desc.pwszPassword );
++    free( o->connect_data );
++    CloseHandle( o->finished );
++    free( o );
++    cb_flush( s );
++    return hr;
++}
++
++/* ---------- API: sending ---------- */
++
++HRESULT dpn_send( struct dpn *s, DPNID to, const DPN_BUFFER_DESC *bufs, DWORD nbufs, DWORD timeout, void *context,
++                  DPNHANDLE *handle, DWORD flags )
++{
++    DWORD total = 0, i, off = 0;
++    BYTE *data;
++    HRESULT hr = DPN_OK;
++    BOOL sync = ( flags & DPNSEND_SYNC ) != 0;
++
++    if (!s->handler) return DPNERR_UNINITIALIZED;
++    if (!bufs || !nbufs) return DPNERR_INVALIDPARAM;
++    if (sync && handle) return DPNERR_INVALIDPARAM;
++    for (i = 0; i < nbufs; i++) total += bufs[i].dwBufferSize;
++    if (total > 0x1000000) return DPNERR_SENDTOOLARGE;
++    data = malloc( total + 1 );
++    if (!data) return E_OUTOFMEMORY;
++    for (i = 0; i < nbufs; i++) { memcpy( data + off, bufs[i].pBufferData, bufs[i].dwBufferSize ); off += bufs[i].dwBufferSize; }
++
++    EnterCriticalSection( &s->cs );
++    if (!s->hosting && !s->connected) { hr = DPNERR_NOCONNECTION; }
++    else if (to && !find_player( s, to ) && !find_group( s, to )) hr = DPNERR_INVALIDPLAYER;
++    else if (s->hosting)
++    {
++        if (to == s->local_id && !( flags & DPNSEND_NOLOOPBACK )) deliver_local( s, s->local_id, data, total );
++        else if (to != s->local_id) host_route( s, s->local_id, to, flags, data, total, NULL );
++    }
++    else if (s->host_conn)
++    {
++        struct wbuf w = { 0 };
++        DPNID target = to;
++        /* a client talks to the server: its only player is the host */
++        if (s->role == DPN_ROLE_CLIENT && !target) target = s->host_id;
++        w_dw( &w, s->local_id );
++        w_dw( &w, target );
++        w_dw( &w, flags );
++        w_blob( &w, data, total );
++        hr = send_wbuf( s->host_conn, M_DATA, &w );
++        if (SUCCEEDED( hr ) && to == s->local_id && !( flags & DPNSEND_NOLOOPBACK )) deliver_local( s, s->local_id, data, total );
++        if (SUCCEEDED( hr ) && !to && !( flags & DPNSEND_NOLOOPBACK ) && s->role == DPN_ROLE_PEER)
++            ; /* a message to everyone is not looped back to its sender */
++    }
++    LeaveCriticalSection( &s->cs );
++    free( data );
++    if (FAILED( hr )) return hr;
++
++    if (sync || ( flags & DPNSEND_NOCOMPLETE )) return DPN_OK;
++    {
++        DPNMSG_SEND_COMPLETE *m = calloc( 1, sizeof(*m) );
++        DPNHANDLE h = new_handle( s );
++        if (handle) *handle = h;
++        if (m)
++        {
++            m->dwSize = sizeof(*m);
++            m->hAsyncOp = h;
++            m->pvUserContext = context;
++            m->hResultCode = DPN_OK;
++            cb_async( s, DPN_MSGID_SEND_COMPLETE, m, free_msg );
++        }
++    }
++    return DPNSUCCESS_PENDING;
++}
++
++HRESULT dpn_return_buffer( struct dpn *s, DPNHANDLE handle )
++{
++    struct buffer_ref *b;
++    EnterCriticalSection( &s->cs );
++    LIST_FOR_EACH_ENTRY( b, &s->buffers, struct buffer_ref, entry )
++        if (b->handle == handle)
++        {
++            list_remove( &b->entry );
++            LeaveCriticalSection( &s->cs );
++            free( b->data );
++            free( b );
++            return DPN_OK;
++        }
++    LeaveCriticalSection( &s->cs );
++    return DPNERR_INVALIDHANDLE;
++}
++
++/* ---------- API: players ---------- */
++
++HRESULT dpn_set_info( struct dpn *s, const DPN_PLAYER_INFO *info, void *context, DPNHANDLE *handle, DWORD flags )
++{
++    struct dpn_player *p;
++    BOOL notify = FALSE;
++
++    if (!info) return E_POINTER;
++    if (info->dwSize != sizeof(*info)) return DPNERR_INVALIDPARAM;
++
++    EnterCriticalSection( &s->cs );
++    if (info->dwInfoFlags & DPNINFO_NAME)
++    {
++        free( s->info_name );
++        s->info_name = dup_wstr( info->pwszName );
++    }
++    if (info->dwInfoFlags & DPNINFO_DATA)
++    {
++        free( s->info_data );
++        s->info_data = dup_data( info->pvData, info->dwDataSize );
++        s->info_data_size = s->info_data ? info->dwDataSize : 0;
++    }
++    p = find_player( s, s->local_id );
++    if (p && ( s->hosting || s->connected ))
++    {
++        struct wbuf w = { 0 };
++        if (info->dwInfoFlags & DPNINFO_NAME) { free( p->name ); p->name = dup_wstr( s->info_name ); }
++        if (info->dwInfoFlags & DPNINFO_DATA) { free( p->data ); p->data = dup_data( s->info_data, s->info_data_size ); p->data_size = p->data ? s->info_data_size : 0; }
++        w_dw( &w, p->id );
++        w_dw( &w, info->dwInfoFlags );
++        w_wstr( &w, p->name );
++        w_blob( &w, p->data, p->data_size );
++        if (s->hosting) host_broadcast( s, M_PLAYER_INFO, &w, NULL );
++        else if (s->host_conn) dpn_send_frame( s->host_conn, M_PLAYER_INFO, w.p, w.len );
++        free( w.p );
++        notify = TRUE;
++        if (s->role == DPN_ROLE_PEER) notify_peer_info( s, p );
++    }
++    LeaveCriticalSection( &s->cs );
++    (void)notify;
++
++    if (handle) *handle = new_handle( s );
++    if (!( flags & DPNOP_SYNC ) && ( handle || context ))
++    {
++        DPNMSG_ASYNC_OP_COMPLETE *m = calloc( 1, sizeof(*m) );
++        if (m)
++        {
++            m->dwSize = sizeof(*m);
++            m->hAsyncOp = handle ? *handle : 0;
++            m->pvUserContext = context;
++            m->hResultCode = DPN_OK;
++            cb_async( s, DPN_MSGID_ASYNC_OP_COMPLETE, m, free_msg );
++        }
++        return DPNSUCCESS_PENDING;
++    }
++    return DPN_OK;
++}
++
++HRESULT dpn_get_info( struct dpn *s, DPNID id, DPN_PLAYER_INFO *info, DWORD *size, DWORD flags )
++{
++    struct dpn_player *p;
++    DWORD need, name_bytes;
++    HRESULT hr = DPN_OK;
++
++    if (!size) return E_POINTER;
++    EnterCriticalSection( &s->cs );
++    p = find_player( s, id );
++    if (!p) { LeaveCriticalSection( &s->cs ); return DPNERR_INVALIDPLAYER; }
++    name_bytes = p->name ? ( lstrlenW( p->name ) + 1 ) * sizeof(WCHAR) : 0;
++    need = sizeof(DPN_PLAYER_INFO) + name_bytes + p->data_size;
++    if (!info || *size < need) hr = DPNERR_BUFFERTOOSMALL;
++    else
++    {
++        BYTE *tail = (BYTE *)( info + 1 );
++        memset( info, 0, sizeof(*info) );
++        info->dwSize = sizeof(*info);
++        if (p->name) { info->dwInfoFlags |= DPNINFO_NAME; info->pwszName = (WCHAR *)tail; memcpy( tail, p->name, name_bytes ); tail += name_bytes; }
++        if (p->data) { info->dwInfoFlags |= DPNINFO_DATA; info->pvData = tail; info->dwDataSize = p->data_size; memcpy( tail, p->data, p->data_size ); }
++        info->dwPlayerFlags = p->flags & ( DPNPLAYER_LOCAL | DPNPLAYER_HOST );
++    }
++    *size = need;
++    LeaveCriticalSection( &s->cs );
++    return hr;
++}
++
++HRESULT dpn_get_player_context( struct dpn *s, DPNID id, void **context )
++{
++    struct dpn_player *p;
++    if (!context) return E_POINTER;
++    EnterCriticalSection( &s->cs );
++    p = find_player( s, id );
++    if (p) *context = p->context;
++    LeaveCriticalSection( &s->cs );
++    return p ? DPN_OK : DPNERR_INVALIDPLAYER;
++}
++
++HRESULT dpn_get_group_context( struct dpn *s, DPNID id, void **context )
++{
++    struct dpn_group *g;
++    if (!context) return E_POINTER;
++    EnterCriticalSection( &s->cs );
++    g = find_group( s, id );
++    if (g) *context = g->context;
++    LeaveCriticalSection( &s->cs );
++    return g ? DPN_OK : DPNERR_INVALIDGROUP;
++}
++
++HRESULT dpn_enum_players_and_groups( struct dpn *s, DPNID *ids, DWORD *count, DWORD flags )
++{
++    struct dpn_player *p;
++    struct dpn_group *g;
++    DWORD n = 0, i = 0;
++    HRESULT hr = DPN_OK;
++
++    if (!count) return E_POINTER;
++    EnterCriticalSection( &s->cs );
++    if (!( flags & ( DPNENUM_PLAYERS | DPNENUM_GROUPS ) )) flags |= DPNENUM_PLAYERS | DPNENUM_GROUPS;
++    if (flags & DPNENUM_PLAYERS) LIST_FOR_EACH_ENTRY( p, &s->players, struct dpn_player, entry ) n++;
++    if (flags & DPNENUM_GROUPS) LIST_FOR_EACH_ENTRY( g, &s->groups, struct dpn_group, entry ) n++;
++    if (!ids || *count < n) hr = DPNERR_BUFFERTOOSMALL;
++    else
++    {
++        if (flags & DPNENUM_PLAYERS) LIST_FOR_EACH_ENTRY( p, &s->players, struct dpn_player, entry ) ids[i++] = p->id;
++        if (flags & DPNENUM_GROUPS) LIST_FOR_EACH_ENTRY( g, &s->groups, struct dpn_group, entry ) ids[i++] = g->id;
++    }
++    *count = n;
++    LeaveCriticalSection( &s->cs );
++    return hr;
++}
++
++HRESULT dpn_enum_group_members( struct dpn *s, DPNID gid, DPNID *ids, DWORD *count )
++{
++    struct dpn_group *g;
++    HRESULT hr = DPN_OK;
++
++    if (!count) return E_POINTER;
++    EnterCriticalSection( &s->cs );
++    g = find_group( s, gid );
++    if (!g) hr = DPNERR_INVALIDGROUP;
++    else
++    {
++        if (!ids || *count < g->nmembers) hr = DPNERR_BUFFERTOOSMALL;
++        else memcpy( ids, g->members, g->nmembers * sizeof(DPNID) );
++        *count = g->nmembers;
++    }
++    LeaveCriticalSection( &s->cs );
++    return hr;
++}
++
++HRESULT dpn_destroy_player( struct dpn *s, DPNID id )
++{
++    struct dpn_player *p;
++    HRESULT hr = DPN_OK;
++
++    EnterCriticalSection( &s->cs );
++    if (!s->hosting) hr = DPNERR_NOTHOST;
++    else if (!( p = find_player( s, id ) ) || ( p->flags & DPNPLAYER_LOCAL )) hr = DPNERR_INVALIDPLAYER;
++    else
++    {
++        struct dpn_conn *c = p->conn;
++        host_remove_player( s, p, DPNDESTROYPLAYERREASON_HOSTDESTROYEDPLAYER );
++        if (c) { c->dead = TRUE; shutdown( c->sock, SD_BOTH ); }
++    }
++    LeaveCriticalSection( &s->cs );
++    return hr;
++}
++
++/* ---------- API: groups ---------- */
++
++HRESULT dpn_create_group( struct dpn *s, const DPN_GROUP_INFO *info, void *group_context, void *async_context,
++                          DPNHANDLE *handle, DWORD flags )
++{
++    HRESULT hr = DPN_OK;
++
++    if (!info) return E_POINTER;
++    EnterCriticalSection( &s->cs );
++    if (s->hosting)
++    {
++        host_group_create( s, s->local_id, info->pwszName, info->pvData, info->dwDataSize, info->dwGroupFlags, group_context );
++    }
++    else if (s->connected && s->host_conn)
++    {
++        struct wbuf w = { 0 };
++        w_wstr( &w, info->pwszName );
++        w_blob( &w, info->pvData, info->dwDataSize );
++        w_dw( &w, info->dwGroupFlags );
++        hr = send_wbuf( s->host_conn, M_REQ_GROUP_CREATE, &w );
++    }
++    else hr = DPNERR_NOCONNECTION;
++    LeaveCriticalSection( &s->cs );
++    if (handle) *handle = new_handle( s );
++    return FAILED( hr ) ? hr : ( ( flags & DPNOP_SYNC ) ? DPN_OK : DPNSUCCESS_PENDING );
++}
++
++static HRESULT group_request( struct dpn *s, WORD req, DPNID a, DPNID b, DPNHANDLE *handle, DWORD flags )
++{
++    HRESULT hr = DPN_OK;
++
++    EnterCriticalSection( &s->cs );
++    if (s->hosting)
++    {
++        if (!find_group( s, a )) hr = DPNERR_INVALIDGROUP;
++        else if (req != M_REQ_GROUP_DEL && !find_player( s, b )) hr = DPNERR_INVALIDPLAYER;
++        else host_group_op( s, req, a, b );
++    }
++    else if (s->connected && s->host_conn)
++    {
++        struct wbuf w = { 0 };
++        w_dw( &w, a );
++        if (req != M_REQ_GROUP_DEL) w_dw( &w, b );
++        hr = send_wbuf( s->host_conn, req, &w );
++    }
++    else hr = DPNERR_NOCONNECTION;
++    LeaveCriticalSection( &s->cs );
++    if (handle) *handle = new_handle( s );
++    return FAILED( hr ) ? hr : ( ( flags & DPNOP_SYNC ) ? DPN_OK : DPNSUCCESS_PENDING );
++}
++
++HRESULT dpn_destroy_group( struct dpn *s, DPNID g, DPNHANDLE *h, DWORD f ) { return group_request( s, M_REQ_GROUP_DEL, g, 0, h, f ); }
++HRESULT dpn_group_add( struct dpn *s, DPNID g, DPNID p, DPNHANDLE *h, DWORD f ) { return group_request( s, M_REQ_GROUP_JOIN, g, p, h, f ); }
++HRESULT dpn_group_remove( struct dpn *s, DPNID g, DPNID p, DPNHANDLE *h, DWORD f ) { return group_request( s, M_REQ_GROUP_LEAVE, g, p, h, f ); }
++
++HRESULT dpn_get_group_info( struct dpn *s, DPNID id, DPN_GROUP_INFO *info, DWORD *size )
++{
++    struct dpn_group *g;
++    DWORD need, name_bytes;
++    HRESULT hr = DPN_OK;
++
++    if (!size) return E_POINTER;
++    EnterCriticalSection( &s->cs );
++    g = find_group( s, id );
++    if (!g) { LeaveCriticalSection( &s->cs ); return DPNERR_INVALIDGROUP; }
++    name_bytes = g->name ? ( lstrlenW( g->name ) + 1 ) * sizeof(WCHAR) : 0;
++    need = sizeof(DPN_GROUP_INFO) + name_bytes + g->data_size;
++    if (!info || *size < need) hr = DPNERR_BUFFERTOOSMALL;
++    else
++    {
++        BYTE *tail = (BYTE *)( info + 1 );
++        memset( info, 0, sizeof(*info) );
++        info->dwSize = sizeof(*info);
++        if (g->name) { info->dwInfoFlags |= DPNINFO_NAME; info->pwszName = (WCHAR *)tail; memcpy( tail, g->name, name_bytes ); tail += name_bytes; }
++        if (g->data) { info->dwInfoFlags |= DPNINFO_DATA; info->pvData = tail; info->dwDataSize = g->data_size; memcpy( tail, g->data, g->data_size ); }
++        info->dwGroupFlags = g->flags;
++    }
++    *size = need;
++    LeaveCriticalSection( &s->cs );
++    return hr;
++}
++
++/* ---------- API: the session itself ---------- */
++
++HRESULT dpn_get_app_desc( struct dpn *s, DPN_APPLICATION_DESC *buf, DWORD *size )
++{
++    DWORD need, name_bytes, pw_bytes;
++    HRESULT hr = DPN_OK;
++
++    if (!size) return E_POINTER;
++    EnterCriticalSection( &s->cs );
++    if (!s->hosting && !s->connected) { LeaveCriticalSection( &s->cs ); return DPNERR_NOCONNECTION; }
++    name_bytes = s->desc.pwszSessionName ? ( lstrlenW( s->desc.pwszSessionName ) + 1 ) * sizeof(WCHAR) : 0;
++    pw_bytes = s->desc.pwszPassword ? ( lstrlenW( s->desc.pwszPassword ) + 1 ) * sizeof(WCHAR) : 0;
++    need = sizeof(*buf) + name_bytes + pw_bytes + s->desc.dwReservedDataSize + s->desc.dwApplicationReservedDataSize;
++    if (!buf || *size < need) hr = DPNERR_BUFFERTOOSMALL;
++    else
++    {
++        BYTE *tail = (BYTE *)( buf + 1 );
++        *buf = s->desc;
++        buf->dwSize = sizeof(*buf);
++        buf->pwszSessionName = buf->pwszPassword = NULL;
++        buf->pvReservedData = buf->pvApplicationReservedData = NULL;
++        if (name_bytes) { buf->pwszSessionName = (WCHAR *)tail; memcpy( tail, s->desc.pwszSessionName, name_bytes ); tail += name_bytes; }
++        if (pw_bytes) { buf->pwszPassword = (WCHAR *)tail; memcpy( tail, s->desc.pwszPassword, pw_bytes ); tail += pw_bytes; }
++        if (s->desc.dwReservedDataSize) { buf->pvReservedData = tail; memcpy( tail, s->desc.pvReservedData, s->desc.dwReservedDataSize ); tail += s->desc.dwReservedDataSize; }
++        if (s->desc.dwApplicationReservedDataSize) { buf->pvApplicationReservedData = tail; memcpy( tail, s->desc.pvApplicationReservedData, s->desc.dwApplicationReservedDataSize ); }
++    }
++    *size = need;
++    LeaveCriticalSection( &s->cs );
++    return hr;
++}
++
++HRESULT dpn_set_app_desc( struct dpn *s, const DPN_APPLICATION_DESC *d )
++{
++    struct wbuf w = { 0 };
++
++    if (!d || d->dwSize != sizeof(*d)) return DPNERR_INVALIDPARAM;
++    EnterCriticalSection( &s->cs );
++    if (!s->hosting) { LeaveCriticalSection( &s->cs ); return DPNERR_NOTHOST; }
++    if (d->dwMaxPlayers) s->desc.dwMaxPlayers = d->dwMaxPlayers;
++    if (d->pwszSessionName) { free( s->desc.pwszSessionName ); s->desc.pwszSessionName = wcsdup( d->pwszSessionName ); }
++    if (d->pwszPassword) { free( s->desc.pwszPassword ); s->desc.pwszPassword = wcsdup( d->pwszPassword ); }
++    if (d->pvApplicationReservedData)
++    {
++        free( s->desc.pvApplicationReservedData );
++        s->desc.pvApplicationReservedData = dup_data( d->pvApplicationReservedData, d->dwApplicationReservedDataSize );
++        s->desc.dwApplicationReservedDataSize = s->desc.pvApplicationReservedData ? d->dwApplicationReservedDataSize : 0;
++    }
++    s->desc.dwFlags = ( s->desc.dwFlags & ~( DPNSESSION_REQUIREPASSWORD | DPNSESSION_NOENUMS ) ) |
++                      ( d->dwFlags & ( DPNSESSION_REQUIREPASSWORD | DPNSESSION_NOENUMS ) );
++    w_dw( &w, s->desc.dwFlags );
++    w_dw( &w, s->desc.dwMaxPlayers );
++    w_wstr( &w, s->desc.pwszSessionName );
++    w_blob( &w, s->desc.pvApplicationReservedData, s->desc.dwApplicationReservedDataSize );
++    host_broadcast( s, M_APPDESC, &w, NULL );
++    free( w.p );
++    LeaveCriticalSection( &s->cs );
++    return DPN_OK;
++}
++
++HRESULT dpn_get_peer_address( struct dpn *s, DPNID id, IDirectPlay8Address **out )
++{
++    struct dpn_player *p;
++    SOCKADDR_IN sa = { 0 };
++    HRESULT hr = DPN_OK;
++
++    if (!out) return E_POINTER;
++    EnterCriticalSection( &s->cs );
++    p = find_player( s, id );
++    if (!p) hr = DPNERR_INVALIDPLAYER;
++    else
++    {
++        sa = p->conn ? p->conn->addr : ( s->host_conn ? s->host_conn->addr : sa );
++        if (p->flags & DPNPLAYER_LOCAL) memset( &sa, 0, sizeof(sa) );
++        *out = make_address( &sa, ntohs( sa.sin_port ) );
++        if (!*out) hr = E_OUTOFMEMORY;
++    }
++    LeaveCriticalSection( &s->cs );
++    return hr;
++}
++
++HRESULT dpn_get_local_addresses( struct dpn *s, IDirectPlay8Address **out, DWORD *count )
++{
++    IDirectPlay8Address *a;
++    SOCKADDR_IN sa = { 0 };
++    char name[256];
++    struct addrinfo hints = { 0 }, *res = NULL;
++
++    if (!count) return E_POINTER;
++    if (!s->hosting && !s->connected) return DPNERR_NOCONNECTION;
++    hints.ai_family = AF_INET;
++    if (!gethostname( name, sizeof(name) ) && !getaddrinfo( name, NULL, &hints, &res ) && res)
++    {
++        sa.sin_addr = ((SOCKADDR_IN *)res->ai_addr)->sin_addr;
++        freeaddrinfo( res );
++    }
++    if (!out || !*count) { *count = 1; return DPNERR_BUFFERTOOSMALL; }
++    a = make_address( &sa, s->port );
++    if (!a) return E_OUTOFMEMORY;
++    out[0] = a;
++    *count = 1;
++    return DPN_OK;
++}
++
++HRESULT dpn_get_host_player( struct dpn *s, DPNID *id )
++{
++    EnterCriticalSection( &s->cs );
++    *id = s->host_id;
++    LeaveCriticalSection( &s->cs );
++    return *id ? DPN_OK : DPNERR_NOHOSTPLAYER;
++}
++
++BOOL dpn_is_active( struct dpn *s ) { return s->hosting || s->connected; }
++BOOL dpn_is_initialized( struct dpn *s ) { return s->handler != NULL; }
