@@ -1,0 +1,16 @@
+Subject: windows.ui.xaml: a dictionary looked up before the Application has resources also finds the framework's theme resources
+
+Asphalt 8 reads Application.Current.Resources["ApplicationPageBackgroundThemeBrush"] from a dictionary it gets before the
+application has its own resources; the lookup failed, the game's page setup threw and its engine never started.
+diff --git a/dlls/windows.ui.xaml/resources.c b/dlls/windows.ui.xaml/resources.c
+--- a/dlls/windows.ui.xaml/resources.c
++++ b/dlls/windows.ui.xaml/resources.c
+@@ -373,7 +373,7 @@
+     else *value = resource_dictionary_lookup( (IInspectable *)&impl->IResourceDictionary_iface, WindowsGetStringRawBuffer( str, NULL ) );
+     /* and Application.Current.Resources[key] also finds the framework's own theme resources
+      * (SystemControlForegroundBaseHighBrush ...), which apps read from code */
+-    if (!entry && !*value && application_resources() && dictionary_from_object( application_resources() ) == impl)
++    if (!entry && !*value && (!application_resources() || dictionary_from_object( application_resources() ) == impl))
+     {
+         if (!(*value = generic_resource_lookup( WindowsGetStringRawBuffer( str, NULL ) )))
+             *value = theme_resource_lookup( WindowsGetStringRawBuffer( str, NULL ) );

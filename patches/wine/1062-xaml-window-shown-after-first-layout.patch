@@ -1,0 +1,74 @@
+Subject: windows.ui.xaml: the window's Activated, SizeChanged and VisibilityChanged come after its first layout
+
+The XAML window raised its Activated (both the XAML window's and the CoreWindow's) from the messages of its creation, and
+its first SizeChanged and VisibilityChanged from a short timer after Activate(), which is before the first layout now that
+the application's Activated waits for it. Games add their handlers for these in their page's Loaded handler (Asphalt 8
+starts its game from them), so they were raised with no handler and the game never started. They wait for the first
+frame, in the same order as before.
+diff --git a/dlls/windows.ui.xaml/window.c b/dlls/windows.ui.xaml/window.c
+--- a/dlls/windows.ui.xaml/window.c
++++ b/dlls/windows.ui.xaml/window.c
+@@ -813,6 +813,7 @@
+ /* Window.Activated: WindowActivatedEventArgs */
+ 
+ #define WM_XAML_ACTIVATED (WM_APP + 0x5ea)   /* raise Activated after Activate() has returned */
++#define ACTIVATE_TIMER_ID 0x5ea8             /* Activated, held back until the first layout */
+ #define SHOWN_TIMER_ID 0x5ea5                /* then SizeChanged and VisibilityChanged, a little later (see WM_XAML_ACTIVATED) */
+ #define SHOWN_DELAY 100
+ 
+@@ -1159,6 +1160,7 @@
+     HRESULT hr;
+ 
+     if (!window->hwnd) return;
++    if (GetPropW( window->hwnd, L"WineXamlFirstFrame" )) return;   /* the timer comes again after the first layout */
+     GetClientRect( window->hwnd, &client );
+     w = client.right / scale;
+     h = client.bottom / scale;
+@@ -1323,6 +1325,14 @@
+         focus_raise_pending();
+         return 0;
+     case WM_XAML_ACTIVATED:
++        /* Windows raises Activated once the first layout is done too: games add their handlers in their pages' Loaded
++         * handlers, and start from it (Asphalt 8) */
++        if (GetPropW( hwnd, L"WineXamlFirstFrame" ))
++        {
++            SetPropW( hwnd, L"WineXamlPendingXamlActivated", (HANDLE)1 );
++            SetTimer( hwnd, ACTIVATE_TIMER_ID, 10, NULL );
++            return 0;
++        }
+         /* Activate() showed and activated the window, even if the desktop (a locked screen, say) didn't bring it
+          * forward */
+         /* On Windows the window's first size and its visibility arrive a moment after Activate() has returned, once it
+@@ -1332,14 +1342,32 @@
+         window_raise_activated( window, CoreWindowActivationState_CodeActivated );
+         return 0;
+     case WM_ACTIVATE:
++        if (GetPropW( hwnd, L"WineXamlFirstFrame" ))
++        {
++            SetPropW( hwnd, L"WineXamlPendingActivate", (HANDLE)(ULONG_PTR)(wparam + 1) );
++            SetTimer( hwnd, ACTIVATE_TIMER_ID, 10, NULL );
++            return 0;
++        }
+         window_raise_activated( window, LOWORD( wparam ) == WA_INACTIVE ? CoreWindowActivationState_Deactivated :
+                                 LOWORD( wparam ) == WA_CLICKACTIVE ? CoreWindowActivationState_PointerActivated :
+                                 CoreWindowActivationState_CodeActivated );
+         break;
+     case WM_TIMER:
+         if (tooltip_timer( hwnd, wparam )) break;
++        if (wparam == ACTIVATE_TIMER_ID)
++        {
++            ULONG_PTR pending;
++            if (GetPropW( hwnd, L"WineXamlFirstFrame" )) return 0;
++            KillTimer( hwnd, ACTIVATE_TIMER_ID );
++            if (RemovePropW( hwnd, L"WineXamlPendingXamlActivated" )) SendMessageW( hwnd, WM_XAML_ACTIVATED, 0, 0 );
++            if ((pending = (ULONG_PTR)RemovePropW( hwnd, L"WineXamlPendingActivate" ))) SendMessageW( hwnd, WM_ACTIVATE, pending - 1, 0 );
++            return 0;
++        }
+         if (wparam == SHOWN_TIMER_ID)
+         {
++            /* after the first layout, whose Loaded handlers are where games add theirs (Asphalt 8 starts its game
++             * from the first SizeChanged it gets) */
++            if (GetPropW( hwnd, L"WineXamlFirstFrame" )) return 0;
+             KillTimer( hwnd, SHOWN_TIMER_ID );
+             window_raise_size_changed( window );
+             window_raise_visibility( window, TRUE );
