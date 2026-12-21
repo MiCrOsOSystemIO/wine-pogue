@@ -1,0 +1,52 @@
+Subject: win32u: A failed host swap chain creation is logged with every size and setting, and the image is never larger than the host's largest
+
+Forza Horizon 3 stays black with NVIDIA's proprietary driver in an X11 session: vkd3d-proton's
+swap chain creation for the game's window fails every frame with VK_ERROR_INITIALIZATION_FAILED from the host driver
+and nothing says why. The host's creation failure is now logged (the first few times) with the requested and host
+sizes, the host surface's current, smallest and largest extents, the client rect and the swap chain's settings, and
+the creation is traced. The image size is also limited to the host surface's largest extent, as the minimum already
+was: NVIDIA on X11 limits it to the X window's size, and a larger image is refused.
+diff --git a/dlls/win32u/vulkan.c b/dlls/win32u/vulkan.c
+--- a/dlls/win32u/vulkan.c
++++ b/dlls/win32u/vulkan.c
+@@ -1936,6 +1936,17 @@
+ 
+     create_info_host.imageExtent.width = max( create_info_host.imageExtent.width, capabilities.minImageExtent.width );
+     create_info_host.imageExtent.height = max( create_info_host.imageExtent.height, capabilities.minImageExtent.height );
++    TRACE( "hwnd %p requested %ux%u, host surface current %ux%u min %ux%u max %ux%u\n", surface->hwnd,
++           create_info->imageExtent.width, create_info->imageExtent.height,
++           capabilities.currentExtent.width, capabilities.currentExtent.height,
++           capabilities.minImageExtent.width, capabilities.minImageExtent.height,
++           capabilities.maxImageExtent.width, capabilities.maxImageExtent.height );
++    /* a host that reports a largest size (NVIDIA on X11 reports the window's size) fails the creation with
++     * VK_ERROR_INITIALIZATION_FAILED for a larger image */
++    if (capabilities.maxImageExtent.width && capabilities.maxImageExtent.width >= capabilities.minImageExtent.width)
++        create_info_host.imageExtent.width = min( create_info_host.imageExtent.width, capabilities.maxImageExtent.width );
++    if (capabilities.maxImageExtent.height && capabilities.maxImageExtent.height >= capabilities.minImageExtent.height)
++        create_info_host.imageExtent.height = min( create_info_host.imageExtent.height, capabilities.maxImageExtent.height );
+ 
+     if (!is_color_space_supported( physical_device, surface, create_info->imageFormat, VK_COLOR_SPACE_PASS_THROUGH_EXT ))
+         client_surface_set_color_space( surface->client, -1 );
+@@ -1959,6 +1970,22 @@
+ 
+     if ((res = device->p_vkCreateSwapchainKHR( device->host.device, &create_info_host, NULL, &host_swapchain )))
+     {
++        static LONG reported;
++        if (InterlockedIncrement( &reported ) <= 4)
++            ERR( "host vkCreateSwapchainKHR failed with %d: hwnd %p, requested %ux%u (host %ux%u), surface current %ux%u "
++                 "min %ux%u max %ux%u, client rect %s, format %u, color space %u, min images %u, usage %#x, "
++                 "present mode %u, composite alpha %#x, pre-transform %#x, flags %#x, old swapchain %p, "
++                 "image count range %u-%u, supported transforms %#x, supported usage %#x\n",
++                 res, surface->hwnd, create_info->imageExtent.width, create_info->imageExtent.height,
++                 create_info_host.imageExtent.width, create_info_host.imageExtent.height,
++                 capabilities.currentExtent.width, capabilities.currentExtent.height,
++                 capabilities.minImageExtent.width, capabilities.minImageExtent.height,
++                 capabilities.maxImageExtent.width, capabilities.maxImageExtent.height,
++                 wine_dbgstr_rect( &client_rect ), create_info->imageFormat, create_info->imageColorSpace,
++                 create_info->minImageCount, create_info->imageUsage, create_info->presentMode,
++                 create_info->compositeAlpha, create_info->preTransform, create_info->flags, old_swapchain,
++                 capabilities.minImageCount, capabilities.maxImageCount, capabilities.supportedTransforms,
++                 capabilities.supportedUsageFlags );
+         free( swapchain );
+         return res;
+     }
