@@ -1,0 +1,105 @@
+Subject: gameinput, windows.gaming.input, xinput1_3: controllers and background input stop while the in-game menu is over the game
+
+The menu names the game's window in __wine_pogue_menu_over for as long as it is open, paused game or not (the earlier
+__wine_pogue_keep_game_active only named it for a game left running, so a paused one with background input read the
+mouse, keyboard and controllers again). GameInput, the Windows.Gaming.Input gamepad and XInput now see everything at
+rest while it is.
+diff --git a/dlls/gameinput/gameinput.c b/dlls/gameinput/gameinput.c
+--- a/dlls/gameinput/gameinput.c
++++ b/dlls/gameinput/gameinput.c
+@@ -1525,11 +1525,11 @@
+ static POINT last_cursor;
+ static INT64 mouse_x, mouse_y, wheel_x, wheel_y;
+ 
+-/* wine-pogue's in-game menu is in front of the game, which it leaves running (WINE_OVERLAY_PAUSE=0) without telling
+- * it it lost the focus: the menu names the game's window in __wine_pogue_keep_game_active */
++/* wine-pogue's in-game menu is over the game (while it is open it names the game's window in its own window's
++ * __wine_pogue_menu_over): the menu has the input, whether the game was left running or paused */
+ static BOOL menu_over_game( HWND window )
+ {
+-    HWND game = GetPropW( window, L"__wine_pogue_keep_game_active" );
++    HWND game = GetPropW( window, L"__wine_pogue_menu_over" );
+     DWORD pid = 0;
+ 
+     if (game) GetWindowThreadProcessId( game, &pid );
+@@ -1543,7 +1543,7 @@
+ 
+     if (window) GetWindowThreadProcessId( window, &pid );
+     if (pid == GetCurrentProcessId()) return TRUE;
+-    /* background input (Minecraft asks for it) still stops while the menu is over the game: the menu has the input */
++    /* background input (Minecraft asks for it) still stops while the menu is over the game */
+     if (focus_policy & GameInputEnableBackgroundInput) return !window || !menu_over_game( window );
+     return FALSE;
+ }
+diff --git a/dlls/windows.gaming.input/gamepad.c b/dlls/windows.gaming.input/gamepad.c
+--- a/dlls/windows.gaming.input/gamepad.c
++++ b/dlls/windows.gaming.input/gamepad.c
+@@ -265,8 +265,7 @@
+     return IWineGameControllerProvider_put_Vibration( impl->wine_provider, vibration );
+ }
+ 
+-/* wine-pogue's in-game menu is in front of the app, which it leaves running (WINE_OVERLAY_PAUSE=0) without telling it
+- * it lost the focus (the menu names the app's window in __wine_pogue_keep_game_active): the controller works the menu,
++/* wine-pogue's in-game menu is over the app (the menu names the app's window in __wine_pogue_menu_over): the controller works the menu,
+  * and the app sees it at rest, as Windows gives a controller only to the app in front */
+ static BOOL menu_over_app(void)
+ {
+@@ -275,7 +274,7 @@
+ 
+     if (!window) return FALSE;
+     GetWindowThreadProcessId( window, &pid );
+-    if (pid == GetCurrentProcessId() || !(app = GetPropW( window, L"__wine_pogue_keep_game_active" ))) return FALSE;
++    if (pid == GetCurrentProcessId() || !(app = GetPropW( window, L"__wine_pogue_menu_over" ))) return FALSE;
+     pid = 0;
+     GetWindowThreadProcessId( app, &pid );
+     return pid == GetCurrentProcessId();
+diff --git a/dlls/xinput1_3/main.c b/dlls/xinput1_3/main.c
+--- a/dlls/xinput1_3/main.c
++++ b/dlls/xinput1_3/main.c
+@@ -906,6 +906,21 @@
+ 
+ /* Some versions of SteamOverlayRenderer hot-patch XInputGetStateEx() and call
+  * XInputGetState() in the hook, so we need a wrapper. */
++/* wine-pogue's in-game menu is over this app (its window, which names the app's own in __wine_pogue_menu_over, is
++ * in front): the controller works the menu, and the app sees it at rest */
++static BOOL menu_over_app(void)
++{
++    HWND window = GetForegroundWindow(), app;
++    DWORD pid = 0;
++
++    if (!window) return FALSE;
++    GetWindowThreadProcessId( window, &pid );
++    if (pid == GetCurrentProcessId() || !(app = GetPropW( window, L"__wine_pogue_menu_over" ))) return FALSE;
++    pid = 0;
++    GetWindowThreadProcessId( app, &pid );
++    return pid == GetCurrentProcessId();
++}
++
+ static DWORD xinput_get_state(DWORD index, XINPUT_STATE *state)
+ {
+     DWORD ret;
+@@ -915,13 +930,23 @@
+     start_update_thread();
+ 
+     if (index >= XUSER_MAX_COUNT) return ERROR_BAD_ARGUMENTS;
+-    if (get_current_state(index, state)) return ERROR_SUCCESS;
++    if (get_current_state(index, state))
++    {
++        if (menu_over_app())
++        {
++            DWORD packet = state->dwPacketNumber;
++            memset(&state->Gamepad, 0, sizeof(state->Gamepad));
++            state->dwPacketNumber = packet;
++        }
++        return ERROR_SUCCESS;
++    }
+     if (async_state_poll) return ERROR_DEVICE_NOT_CONNECTED;
+ 
+     EnterCriticalSection(&xinput_cs);
+     update_controller_list();
+     ret = get_current_state(index, state) ? ERROR_SUCCESS : ERROR_DEVICE_NOT_CONNECTED;
+     LeaveCriticalSection(&xinput_cs);
++    if (ret == ERROR_SUCCESS && menu_over_app()) memset(&state->Gamepad, 0, sizeof(state->Gamepad));
+ 
+     return ret;
+ }

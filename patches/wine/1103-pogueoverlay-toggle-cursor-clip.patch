@@ -1,0 +1,164 @@
+Subject: pogueoverlay: Shift+Esc and View+B toggle the menu, the pointer shows, the game's clip is lifted
+
+Shift+Esc is recognised by the keyboard hook itself, from the keys' own events with the Shift state kept there and once
+per press (repeats and the release are swallowed with it), before the Steam layout key filter that could drop or delay
+the Esc while a controller was connected, so it closes the menu as it opens it. View and B together (Create and circle,
+- and A) close it the same way. The game's cursor clip is lifted as the menu opens and put back as it closes (a game that
+looks with the mouse clips the pointer to a point, so the menu's pointer couldn't move), the pointer motion goes on to
+Wine so the menu's own window is under it with its arrow, and the window answers WM_SETCURSOR with the arrow. The menu
+names the game in __wine_pogue_menu_over while open (see the win32u patch).
+diff --git a/programs/pogueoverlay/main.c b/programs/pogueoverlay/main.c
+--- a/programs/pogueoverlay/main.c
++++ b/programs/pogueoverlay/main.c
+@@ -161,6 +161,10 @@
+ static UINT type_message;
+ /* the game is left running under the menu (WINE_OVERLAY_PAUSE=0): the keyboard types each key into it at once */
+ static BOOL keep_game_active;
++/* the game's cursor clip as the menu opened (a game that looks with the mouse clips the pointer, often to a point),
++ * lifted while the menu is open so the pointer moves, and put back as it closes */
++static RECT game_clip;
++static BOOL game_clip_saved;
+ 
+ static HWND overlay_hwnd;
+ static HHOOK key_hook, mouse_hook;
+@@ -1348,6 +1352,27 @@
+     }
+ }
+ 
++/* the game's cursor clip is lifted while the menu is open (win32u ignores the game's own calls meanwhile) */
++static void lift_clip(void)
++{
++    RECT clip, screen;
++
++    game_clip_saved = FALSE;
++    screen.left = GetSystemMetrics( SM_XVIRTUALSCREEN );
++    screen.top = GetSystemMetrics( SM_YVIRTUALSCREEN );
++    screen.right = screen.left + GetSystemMetrics( SM_CXVIRTUALSCREEN );
++    screen.bottom = screen.top + GetSystemMetrics( SM_CYVIRTUALSCREEN );
++    if (GetClipCursor( &clip ) && !EqualRect( &clip, &screen ))
++    {
++        game_clip = clip;
++        game_clip_saved = TRUE;
++        TRACE( "clip %s lifted\n", wine_dbgstr_rect( &clip ) );
++    }
++    ClipCursor( NULL );
++    /* the menu's own pointer shows whatever the game did with its own */
++    while (ShowCursor( TRUE ) < 0) {}
++}
++
+ static void open_menu(void)
+ {
+     HWND game = GetForegroundWindow();
+@@ -1422,6 +1447,11 @@
+     /* transient for the game while shown (winex11): its window manager keeps the game, and the menu, above the
+      * taskbar */
+     SetPropW( overlay_hwnd, L"__wine_x11_overlay_over", game );
++    /* the menu has all the input while it is open, whether the game runs behind it or not: win32u drops what the game
++     * is sent (keyboard, mouse, touch, raw input, and its own SetCursorPos and ClipCursor), as do GameInput, the
++     * Windows.Gaming.Input gamepad and XInput */
++    SetPropW( overlay_hwnd, L"__wine_pogue_menu_over", game );
++    lift_clip();
+     /* a game left running (WINE_OVERLAY_PAUSE=0: Minecraft, so LAN and online games go on) isn't told it lost the
+      * focus as the menu takes the input (win32u's set_foreground_window), or it would pause itself */
+     keep_game_active = !pause_wanted( pid );
+@@ -1478,6 +1508,7 @@
+ {
+     if (!menu_open) return;
+     menu_open = FALSE;
++    RemovePropW( overlay_hwnd, L"__wine_pogue_menu_over" );
+     KillTimer( overlay_hwnd, TIMER_FADE );
+     KillTimer( overlay_hwnd, TIMER_DRIFT );
+     KillTimer( overlay_hwnd, TIMER_CLOCK );
+@@ -1493,6 +1524,9 @@
+         SetCursorPos( menu_cursor.x, menu_cursor.y );
+     }
+     menu_cursor_saved = FALSE;
++    /* the game's clip as it was (its capture and relative mode go on from there) */
++    if (game_clip_saved) ClipCursor( &game_clip );
++    game_clip_saved = FALSE;
+     thaw_target();
+     if ((target_self_paused || target_suspending) && IsWindow( target_hwnd ))
+         PostMessageW( target_hwnd, pause_message, 0, 0 );
+@@ -2433,18 +2467,40 @@
+     return TRUE;
+ }
+ 
++/* Shift+Esc opens and closes the menu: seen here, by the hook, whatever the menu's state, from the keys' own events
++ * (Shift's state kept here, as the asynchronous state may not show it yet), once per press (the key's repeats and its
++ * release are swallowed with it) and before Steam's controller layout keys are told apart */
++static BOOL shift_held, esc_held, esc_toggled;
++
+ static LRESULT CALLBACK menu_key_proc( int code, WPARAM wparam, LPARAM lparam )
+ {
+     const KBDLLHOOKSTRUCT *info = (const KBDLLHOOKSTRUCT *)lparam;
+     BOOL down = !(info->flags & LLKHF_UP);
+ 
+     if (code != HC_ACTION) return CallNextHookEx( 0, code, wparam, lparam );
+-    if (!menu_open)
++    if (info->vkCode == VK_SHIFT || info->vkCode == VK_LSHIFT || info->vkCode == VK_RSHIFT) shift_held = down;
++    if (info->vkCode == VK_ESCAPE)
+     {
+-        if (!is_toggle_key( info->vkCode )) return CallNextHookEx( 0, code, wparam, lparam );
+-        if (down) PostMessageW( overlay_hwnd, WM_OVERLAY_TOGGLE, 0, 0 );
+-        return 1;
++        if (!down)
++        {
++            BOOL swallow = esc_toggled;
++
++            esc_held = esc_toggled = FALSE;
++            if (swallow) return 1;
++        }
++        else if (!esc_held)
++        {
++            esc_held = TRUE;
++            if (shift_held || is_toggle_key( VK_ESCAPE ))
++            {
++                esc_toggled = TRUE;
++                PostMessageW( overlay_hwnd, WM_OVERLAY_TOGGLE, 0, 0 );
++                return 1;
++            }
++        }
++        else if (esc_toggled) return 1;
+     }
++    if (!menu_open) return CallNextHookEx( 0, code, wparam, lparam );
+     /* the modifiers' state stays right for the game when it comes back */
+     if (info->vkCode == VK_SHIFT || info->vkCode == VK_LSHIFT || info->vkCode == VK_RSHIFT ||
+         info->vkCode == VK_CONTROL || info->vkCode == VK_LCONTROL || info->vkCode == VK_RCONTROL ||
+@@ -2461,7 +2517,10 @@
+     if (code != HC_ACTION || !menu_open) return CallNextHookEx( 0, code, wparam, lparam );
+     if (wparam != WM_MOUSEMOVE) menu_clicked = TRUE;
+     PostMessageW( overlay_hwnd, WM_OVERLAY_MOUSE, wparam, MAKELPARAM( info->pt.x, info->pt.y ) );
+-    /* nothing reaches the game (nor its own hooks, which a frozen game would make wait) */
++    /* motion goes on to Wine, so the pointer moves and the menu's window (not the game's) is the one under it, with
++     * the menu's cursor; win32u keeps all mouse input from the game while the menu is open. The rest stops here (and
++     * doesn't reach the game's own hooks, which a frozen game would make wait) */
++    if (wparam == WM_MOUSEMOVE) return CallNextHookEx( 0, code, wparam, lparam );
+     return 1;
+ }
+ 
+@@ -2584,6 +2643,14 @@
+         pad_last = buttons;
+         return;
+     }
++    /* View and B again closes the menu, as Shift+Esc does */
++    if (PAD_IS_CHORD( buttons ) && !PAD_IS_CHORD( pad_last ))
++    {
++        pad_last = buttons;
++        pad_armed = 0;
++        close_menu( TRUE );
++        return;
++    }
+     /* a held direction repeats */
+     if ((buttons & PAD_DIRECTIONS) && !(pressed & PAD_DIRECTIONS) && now >= pad_repeat_at)
+         pressed |= buttons & PAD_DIRECTIONS;
+@@ -2887,6 +2954,10 @@
+         return 0;
+     case WM_MOUSEACTIVATE:
+         return MA_NOACTIVATE;
++    case WM_SETCURSOR:
++        /* always the arrow while the menu is open, whatever the game did with its pointer */
++        if (menu_open) { SetCursor( LoadCursorW( NULL, (const WCHAR *)IDC_ARROW ) ); return TRUE; }
++        break;
+     case WM_DISPLAYCHANGE:
+         /* a full screen game often puts the desktop's mode back as it loses the focus: the menu follows */
+         if (menu_open && prepare_frame( target_hwnd ))

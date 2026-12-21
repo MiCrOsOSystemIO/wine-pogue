@@ -1,0 +1,100 @@
+Subject: win32u: the in-game menu has all the input while it is over a game
+
+The in-game menu took the keyboard and mouse with low-level hooks, which Wine calls after raw input has been queued, so
+a game that asks for raw input as a sink (Minecraft's GameInput does), or that recentres and clips the pointer every
+frame, still got the mouse while the menu was open. The menu now names the game's window in __wine_pogue_menu_over on
+its own (foreground) window while it is open; the game's process drops the keyboard (key releases pass, so a held key
+isn't left down), mouse, touch and raw input it is sent, and its own SetCursorPos and ClipCursor do nothing. The check
+asks the server only when the foreground window is another process's.
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -2879,6 +2879,14 @@
+     return !eat_msg;
+ }
+ 
++/* the menu has the keyboard, mouse, touch and raw input while it is over this process's game: the game's process drops
++ * what it is sent (key releases pass, so a key held as the menu opened isn't left down) */
++static BOOL pogue_menu_blocks_input( const MSG *msg )
++{
++    if (msg->message == WM_KEYUP || msg->message == WM_SYSKEYUP) return FALSE;
++    return pogue_menu_over_process();
++}
++
+ /***********************************************************************
+  *           process_hardware_message
+  *
+@@ -2894,6 +2902,12 @@
+     BOOL ret = FALSE;
+ 
+     if (!thread_info->client_info) return FALSE;
++    if ((is_keyboard_message( msg->message ) || is_mouse_message( msg->message ) || msg->message == WM_INPUT ||
++         (msg->message >= WM_POINTERUPDATE && msg->message <= WM_POINTERLEAVE)) && pogue_menu_blocks_input( msg ))
++    {
++        accept_hardware_message( hw_id );
++        return FALSE;
++    }
+     prev_source = thread_info->client_info->msg_source;
+     thread_info->client_info->msg_source.deviceType = msg_data->source.device;
+     thread_info->client_info->msg_source.originId   = msg_data->source.origin;
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -804,6 +804,30 @@
+     return i;
+ }
+ 
++/* wine-pogue's in-game menu is over a game: the menu names the game's window in __wine_pogue_menu_over on its own
++ * window, which is the foreground one while it is open. The menu has all the input then, whatever the game asked for
++ * (raw input sinks, a capture, a clip) and however quick the menu's own hooks are: a game's process drops what it is
++ * sent, and its own SetCursorPos and ClipCursor (a game looking with the mouse recentres and clips every frame) do
++ * nothing. The game's own windows are never asked (no server call while the game is in front). */
++BOOL pogue_menu_over_process(void)
++{
++    static const WCHAR propW[] = {'_','_','w','i','n','e','_','p','o','g','u','e','_','m','e','n','u','_','o','v','e','r',0};
++    HWND foreground, game;
++    WND *win;
++    DWORD pid = 0;
++
++    if (!(foreground = NtUserGetForegroundWindow())) return FALSE;
++    if (!(win = get_win_ptr( foreground ))) return FALSE;
++    if (win != WND_OTHER_PROCESS)
++    {
++        if (win != WND_DESKTOP) release_win_ptr( win );
++        return FALSE;
++    }
++    if (!(game = NtUserGetProp( foreground, propW ))) return FALSE;
++    NtUserGetWindowThread( game, &pid );
++    return pid == HandleToUlong( NtCurrentTeb()->ClientId.UniqueProcess );
++}
++
+ /***********************************************************************
+  *	     NtUserSetCursorPos (win32u.@)
+  */
+@@ -813,6 +837,7 @@
+     BOOL ret;
+     INT prev_x, prev_y, new_x, new_y;
+ 
++    if (pogue_menu_over_process()) return TRUE;
+     rect = map_rect_virt_to_raw( rect, get_thread_dpi() );
+     SERVER_START_REQ( set_cursor )
+     {
+@@ -2927,6 +2952,7 @@
+     BOOL ret;
+ 
+     TRACE( "Clipping to %s\n", wine_dbgstr_rect(rect) );
++    if (pogue_menu_over_process()) return TRUE;
+ 
+     if (rect)
+     {
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -112,6 +112,7 @@
+ extern BOOL clip_fullscreen_window( HWND hwnd, BOOL reset );
+ extern USHORT map_scan_to_kbd_vkey( USHORT scan, HKL layout, UINT *mapped );
+ extern void destroy_thread_pointers(void);
++extern BOOL pogue_menu_over_process(void);
+ extern BOOL process_pointer_message( MSG *msg, UINT hw_id, const struct hardware_msg_data *msg_data );
+ extern void update_pointer_from_msg( POINTER_INPUT_TYPE type, const MSG *msg );
+ extern NTSTATUS send_hardware_input( HWND hwnd, UINT flags, const INPUT *input, LPARAM lparam );

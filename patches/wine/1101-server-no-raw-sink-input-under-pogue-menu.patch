@@ -1,0 +1,65 @@
+Subject: server: no raw input sink copies for a game the in-game menu is over
+
+A game that was frozen while the menu was open (the default) was still sent raw input as a sink, and read all of it
+as it was thawed. While the foreground window names a window of the process in __wine_pogue_menu_over, it gets none.
+diff --git a/server/window.c b/server/window.c
+--- a/server/window.c
++++ b/server/window.c
+@@ -627,6 +627,28 @@
+     return 0;
+ }
+ 
++/* wine-pogue's in-game menu is over a game: the menu's window (the foreground one) names the game's window in its
++ * __wine_pogue_menu_over property. Whether this window is such a menu, over a window of this process. */
++int is_pogue_menu_over_process( user_handle_t handle, struct process *process )
++{
++    static const WCHAR name[] = {'_','_','w','i','n','e','_','p','o','g','u','e','_','m','e','n','u','_','o','v','e','r'};
++    struct unicode_str str = { name, sizeof(name) };
++    struct window *win = get_user_object( handle, NTUSER_OBJ_WINDOW );
++    struct thread *thread;
++    atom_t atom;
++    lparam_t game;
++    int ret = 0;
++
++    if (!win || !(atom = find_atom( get_global_atom_table(), str ))) return 0;
++    if (!(game = get_property( win, atom ))) return 0;
++    if ((thread = get_window_thread( (user_handle_t)game )))
++    {
++        ret = thread->process == process;
++        release_object( thread );
++    }
++    return ret;
++}
++
+ /* destroy all properties of a window */
+ static inline void destroy_properties( struct window *win )
+ {
+diff --git a/server/user.h b/server/user.h
+--- a/server/user.h
++++ b/server/user.h
+@@ -180,6 +180,7 @@
+ extern int is_window_transparent( struct window *win );
+ extern int make_window_active( user_handle_t window );
+ extern struct thread *get_window_thread( user_handle_t handle );
++extern int is_pogue_menu_over_process( user_handle_t handle, struct process *process );
+ extern user_handle_t shallow_window_from_point( struct desktop *desktop, int x, int y );
+ extern struct thread *window_thread_from_point( user_handle_t scope, int x, int y );
+ extern user_handle_t find_window_to_repaint( user_handle_t parent, struct thread *thread );
+diff --git a/server/queue.c b/server/queue.c
+--- a/server/queue.c
++++ b/server/queue.c
+@@ -2131,6 +2131,14 @@
+     if (process != raw_msg->foreground->process)
+     {
+         if (raw_msg->message == WM_INPUT && !(device->flags & RIDEV_INPUTSINK)) return;
++        /* wine-pogue's in-game menu is over this process's game: it has the input, games get no sink copy of it
++         * (what a frozen game was sent meanwhile would reach it as it runs again) */
++        if (raw_msg->message == WM_INPUT && desktop->foreground_input)
++        {
++            input_shm_t *input_shm = desktop->foreground_input->shared;
++            user_handle_t front = input_shm->focus ? input_shm->focus : input_shm->active;
++            if (front && is_pogue_menu_over_process( front, process )) return;
++        }
+         wparam = RIM_INPUTSINK;
+     }
+ 
