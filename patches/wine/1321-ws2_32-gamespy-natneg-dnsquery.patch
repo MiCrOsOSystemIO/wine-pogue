@@ -1,0 +1,292 @@
+Subject: ws2_32, dnsapi: the fake GameSpy also answers DnsQuery and NAT negotiation
+
+Games that look names up with DnsQuery rather than getaddrinfo (dnsapi) now find the fake GameSpy too: dnsapi asks ws2_32
+(a new private export, which also starts the fake) and answers a GameSpy name with 127.0.0.1. The fake now also serves
+GameSpy's NAT negotiation on UDP 27901: when two players send the same cookie they are each sent a CONNECT with the
+other's address on the network, which needs no hole punching; a player on another computer is learned from the same
+broadcast the server lists use, so the two copies of wine-pogue tell their own player about the other.
+diff --git a/dlls/ws2_32/gamespy.c b/dlls/ws2_32/gamespy.c
+--- a/dlls/ws2_32/gamespy.c
++++ b/dlls/ws2_32/gamespy.c
+@@ -7,6 +7,7 @@
+  *   udp 27900  availability checks, and the games' heartbeats (QR1: "\heartbeat\<port>\gamename\x", QR2: 0xFEFD)
+  *   tcp 28900  server lists, "\list\" in plain text, as "\ip\a.b.c.d:port" or, with "cmp", as 6-byte entries
+  *   tcp 29900  the profile (GP) login, answering as a signed-in player named WINE_UWP_GAMERTAG
++ *   udp 27901  NAT negotiation: two players' copies are told each other's address (a LAN needs no hole punching)
+  *   udp 47592  a broadcast of the servers hosted on this computer, which other computers' copies list in turn
+  *
+  * Whichever process asks for a GameSpy name first answers on the ports; the processes that can't take them try again
+@@ -33,6 +34,7 @@
+ #define PORT_AVAIL    27900
+ #define PORT_LIST     28900
+ #define PORT_GP       29900
++#define PORT_NATNEG   27901
+ #define PORT_BEACON   47592
+ #define MAX_SERVERS   512
+ #define MAX_CLIENTS   24
+@@ -63,7 +65,25 @@
+ static struct server servers[MAX_SERVERS];
+ static unsigned int server_count;
+ static struct client clients[MAX_CLIENTS];
++
++/* a player waiting in NAT negotiation, here or on another computer */
++struct nn_peer
++{
++    DWORD    cookie;
++    BYTE     index, port_type;
++    BOOL     local;
++    DWORD    ip;       /* where the other player is to send to (network order) */
++    WORD     port;     /* host order */
++    struct sockaddr_in from;   /* a local one's own address, to answer it at */
++    ULONGLONG seen;
++    char     owner[17];
++};
++#define MAX_NN 128
++#define NN_EXPIRY 60000
++static struct nn_peer nn_peers[MAX_NN];
++static SOCKET nn_socket = INVALID_SOCKET;
+ static unsigned int port_base;
++static BOOL beacon_now;   /* announce at once: a NAT negotiation is waiting for the other computer */
+ static volatile LONG ready;   /* the first attempt to take the ports is over */
+ static DWORD nonce[2];
+ 
+@@ -308,6 +328,108 @@
+     }
+ }
+ 
++
++/* ---- NAT negotiation (udp 27901) ----
++ * 12 bytes: 6 magic, the version, the type, the cookie (network order) both players of a session share.  INIT (0) says
++ * the sender's port type, which of the two players it is (0 or 1), whether it uses its game port, and its address;
++ * the answer is the same packet as INITACK (1).  When both players of a cookie have said so they are each sent a
++ * CONNECT (5) with the other's address and port: on a network without a NAT, their own. */
++
++static const unsigned char nn_magic[6] = { 0xfd, 0xfc, 0x1e, 0x66, 0x6a, 0xb2 };
++
++static void nn_connect( const struct nn_peer *to, const struct nn_peer *other )
++{
++    unsigned char pkt[20];
++    DWORD ip = other->ip ? other->ip : lan_ip();
++
++    if (!to->local || nn_socket == INVALID_SOCKET) return;
++    memcpy( pkt, nn_magic, 6 );
++    pkt[6] = 2;      /* version */
++    pkt[7] = 5;      /* CONNECT */
++    pkt[8] = to->cookie >> 24, pkt[9] = to->cookie >> 16, pkt[10] = to->cookie >> 8, pkt[11] = to->cookie;
++    memcpy( pkt + 12, &ip, 4 );
++    pkt[16] = other->port >> 8, pkt[17] = other->port;
++    pkt[18] = 1;     /* got your data */
++    pkt[19] = 1;     /* finished */
++    sendto( nn_socket, (char *)pkt, 20, 0, (const struct sockaddr *)&to->from, sizeof(to->from) );
++    TRACE( "natneg %08lx: told %u of %s:%u\n", (long)to->cookie, to->port, inet_ntoa( *(struct in_addr *)&ip ), other->port );
++}
++
++/* a player was heard (a local one's INIT, or a copy on another computer's announcement of one) */
++static void nn_heard( struct nn_peer *p )
++{
++    unsigned int i, slot = MAX_NN;
++    ULONGLONG now = GetTickCount64();
++
++    for (i = 0; i < MAX_NN; i++)
++    {
++        struct nn_peer *q = &nn_peers[i];
++        if (q->seen && now - q->seen > NN_EXPIRY) q->seen = 0;
++        if (!q->seen) { if (slot == MAX_NN) slot = i; continue; }
++        if (q->cookie == p->cookie && q->index == p->index && q->port_type == p->port_type &&
++            q->local == p->local && (p->local ? q->port == p->port : !strcmp( q->owner, p->owner )))
++            { slot = i; break; }
++    }
++    if (slot == MAX_NN) return;
++    if (!p->local && nn_peers[slot].seen && nn_peers[slot].cookie == p->cookie) p->ip = nn_peers[slot].ip;   /* heard on several interfaces: the first address stays */
++    nn_peers[slot] = *p;
++    nn_peers[slot].seen = now;
++    TRACE( "natneg heard %08lx index %u type %u %s port %u\n", (long)p->cookie, p->index, p->port_type, p->local ? "here" : "away", p->port );
++    for (i = 0; i < MAX_NN; i++)
++    {
++        struct nn_peer *q = &nn_peers[i];
++        if (i == slot || !q->seen || q->cookie != p->cookie || q->index == p->index || q->port_type != p->port_type) continue;
++        nn_connect( &nn_peers[slot], q );   /* does nothing unless the new one is a local player */
++        nn_connect( q, &nn_peers[slot] );
++    }
++}
++
++static void nn_packet( SOCKET s )
++{
++    unsigned char pkt[512];
++    struct sockaddr_in from;
++    int from_len = sizeof(from), len;
++
++    if ((len = recvfrom( s, (char *)pkt, sizeof(pkt), 0, (struct sockaddr *)&from, &from_len )) < 12) return;
++    if (memcmp( pkt, nn_magic, 6 )) return;
++
++    switch (pkt[7])
++    {
++    case 0:   /* INIT: porttype, client index, use game port, local address (4 and 2) */
++        if (len < 15) return;
++        pkt[7] = 1;
++        sendto( s, (char *)pkt, len, 0, (struct sockaddr *)&from, from_len );
++        {
++            struct nn_peer p = { 0 };
++            p.cookie = (pkt[8] << 24) | (pkt[9] << 16) | (pkt[10] << 8) | pkt[11];
++            p.port_type = pkt[12];
++            p.index = pkt[13] & 1;
++            p.local = TRUE;
++            p.ip = 0;
++            p.port = ntohs( from.sin_port );
++            p.from = from;
++            nn_heard( &p );
++        }
++        beacon_now = TRUE;
++        break;
++    case 2:   /* ERTTEST: the answer is the same packet as ERTACK */
++        pkt[7] = 3;
++        sendto( s, (char *)pkt, len, 0, (struct sockaddr *)&from, from_len );
++        break;
++    case 10:  /* ADDRESS_CHECK: the sender's address, as the network sees it */
++        {
++            DWORD ip = lan_ip();
++            unsigned char reply[18];
++            memcpy( reply, pkt, 12 );
++            reply[7] = 11;
++            memcpy( reply + 12, &ip, 4 );
++            reply[16] = ntohs( from.sin_port ) >> 8, reply[17] = ntohs( from.sin_port );
++            sendto( s, (char *)reply, 18, 0, (struct sockaddr *)&from, from_len );
++        }
++        break;
++    }
++}
++
+ /* ---- the broadcasts between computers ---- */
+ 
+ static void beacon_send( SOCKET s )
+@@ -322,6 +444,10 @@
+     for (i = 0; i < server_count && len < (int)sizeof(servers_text) - 64; i++)
+         if (servers[i].port && !servers[i].ip)
+             len += sprintf( servers_text + len, "%s %u\n", servers[i].game[0] ? servers[i].game : "-", servers[i].port ), n++;
++    for (i = 0; i < MAX_NN && len < (int)sizeof(servers_text) - 64; i++)
++        if (nn_peers[i].seen && nn_peers[i].local && GetTickCount64() - nn_peers[i].seen < NN_EXPIRY)
++            len += sprintf( servers_text + len, "@ %lu %u %u %u\n", (unsigned long)nn_peers[i].cookie, nn_peers[i].index,
++                            nn_peers[i].port_type, nn_peers[i].port ), n++;
+     if (!n) return;
+ 
+     to.sin_family = AF_INET;
+@@ -364,6 +490,22 @@
+         unsigned int port;
+ 
+         if ((next = strchr( line, '\n' ))) *next++ = 0; else next = line + strlen( line );
++        if (line[0] == '@' && line[1] == ' ')
++        {
++            unsigned long cookie;
++            unsigned int index, ptype;
++            struct nn_peer p = { 0 };
++            if (sscanf( line + 2, "%lu %u %u %u", &cookie, &index, &ptype, &port ) != 4 || !port || port > 65535) continue;
++            p.cookie = cookie;
++            p.index = index & 1;
++            p.port_type = ptype;
++            p.ip = ip;
++            p.port = port;
++            lstrcpynA( p.owner, owner, sizeof(p.owner) );
++            TRACE( "natneg %lu: player %u at %s:%u on another computer\n", cookie, index, inet_ntoa( *(struct in_addr *)&ip ), port );
++            nn_heard( &p );
++            continue;
++        }
+         if (sscanf( line, "%31s %u", game, &port ) != 2 || !port || port > 65535) continue;
+         server_seen( !strcmp( game, "-" ) ? "" : game, ip, port, owner );
+     }
+@@ -531,6 +673,15 @@
+     list = listen_on( PORT_LIST );
+     gp = listen_on( PORT_GP );
+     ready = 1;
++    nn_socket = socket( AF_INET, SOCK_DGRAM, 0 );
++    addr.sin_addr.s_addr = htonl( INADDR_LOOPBACK );
++    addr.sin_port = htons( PORT_NATNEG + port_base );
++    if (nn_socket != INVALID_SOCKET && bind( nn_socket, (struct sockaddr *)&addr, sizeof(addr) ))
++    {
++        WARN( "can't listen on udp %u: %d\n", PORT_NATNEG + port_base, WSAGetLastError() );
++        closesocket( nn_socket );
++        nn_socket = INVALID_SOCKET;
++    }
+     if ((beacon = socket( AF_INET, SOCK_DGRAM, 0 )) != INVALID_SOCKET)
+     {
+         setsockopt( beacon, SOL_SOCKET, SO_REUSEADDR, (char *)&on, sizeof(on) );
+@@ -556,19 +707,22 @@
+         if (list != INVALID_SOCKET) FD_SET( list, &set );
+         if (gp != INVALID_SOCKET) FD_SET( gp, &set );
+         if (beacon != INVALID_SOCKET) FD_SET( beacon, &set );
++        if (nn_socket != INVALID_SOCKET) FD_SET( nn_socket, &set );
+         for (i = 0; i < MAX_CLIENTS; i++) if (clients[i].s != INVALID_SOCKET) FD_SET( clients[i].s, &set );
+ 
+-        if (now >= next_beacon)
++        if (now >= next_beacon || beacon_now)
+         {
+             servers_expire();
+             if (beacon != INVALID_SOCKET) beacon_send( beacon );
+             next_beacon = now + BEACON_EVERY;
++            beacon_now = FALSE;
+         }
+         if (select( 0, &set, NULL, NULL, &timeout ) <= 0) continue;
+         if (FD_ISSET( avail, &set )) udp_master( avail );
+         if (list != INVALID_SOCKET && FD_ISSET( list, &set )) client_accept( list, 1 );
+         if (gp != INVALID_SOCKET && FD_ISSET( gp, &set )) client_accept( gp, 2 );
+         if (beacon != INVALID_SOCKET && FD_ISSET( beacon, &set )) beacon_recv( beacon );
++        if (nn_socket != INVALID_SOCKET && FD_ISSET( nn_socket, &set )) nn_packet( nn_socket );
+         for (i = 0; i < MAX_CLIENTS; i++)
+             if (clients[i].s != INVALID_SOCKET && FD_ISSET( clients[i].s, &set )) client_read( &clients[i] );
+     }
+diff --git a/dlls/ws2_32/ws2_32.spec b/dlls/ws2_32/ws2_32.spec
+--- a/dlls/ws2_32/ws2_32.spec
++++ b/dlls/ws2_32/ws2_32.spec
+@@ -138,3 +138,6 @@
+ @ stdcall getnameinfo(ptr long ptr long ptr long long)
+ @ stdcall inet_ntop(long ptr ptr long)
+ @ stdcall inet_pton(long str ptr)
++
++# wine-pogue: whether a name is GameSpy's (the fake in gamespy.c); dnsapi asks it
++@ cdecl wine_pogue_gamespy_host(str) gamespy_fake_host
+diff --git a/dlls/dnsapi/query.c b/dlls/dnsapi/query.c
+--- a/dlls/dnsapi/query.c
++++ b/dlls/dnsapi/query.c
+@@ -859,6 +859,19 @@
+     return ERROR_SUCCESS;
+ }
+ 
++static BOOL is_gamespy_name( const char *name )
++{
++    static BOOL (CDECL *host)( const char * );
++    HMODULE ws2;
++
++    if (!host)
++    {
++        if (!(ws2 = LoadLibraryW( L"ws2_32.dll" ))) return FALSE;
++        if (!(host = (void *)GetProcAddress( ws2, "wine_pogue_gamespy_host" ))) return FALSE;
++    }
++    return host( name );
++}
++
+ /******************************************************************************
+  * DnsQuery_UTF8              [DNSAPI.@]
+  *
+@@ -874,6 +887,23 @@
+ 
+     if (!name || !result) return ERROR_INVALID_PARAMETER;
+ 
++    if ((type == DNS_TYPE_A || type == DNS_TYPE_AAAA) && is_gamespy_name( name ))
++    {
++        /* the fake GameSpy (ws2_32's gamespy.c) answers on this computer */
++        DNS_RECORDA *r;
++        if (type == DNS_TYPE_AAAA) return DNS_INFO_NO_RECORDS;
++        if (!(r = calloc(1, sizeof(*r)))) return ERROR_NOT_ENOUGH_MEMORY;
++        r->pName = strdup(name);
++        r->wType = DNS_TYPE_A;
++        r->wDataLength = sizeof(r->Data.A);
++        r->dwTtl = 300;
++        r->Flags.S.Reserved = 0x20;
++        r->Flags.S.CharSet = DnsCharSetUtf8;
++        r->Data.A.IpAddress = 0x0100007f;   /* 127.0.0.1, in network order on a little-endian host */
++        *result = r;
++        return ERROR_SUCCESS;
++    }
++
+     if (type == DNS_TYPE_A)
+     {
+         struct in_addr addr;
