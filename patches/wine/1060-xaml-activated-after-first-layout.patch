@@ -1,0 +1,75 @@
+Subject: twinapi.appcore, windows.ui.xaml: a XAML app's Activated comes after its first layout
+
+CoreWindow's Activated was raised from the first message the app's window got, before the XAML window had laid out
+and raised Loaded. Asphalt 8 (9.3.9.0) starts its game thread from the page's Loaded handler, and its Activated
+handler waits for that thread, so the UI thread waited for a thread that could never start (the game stayed on the
+splash screen). The XAML window now marks its window until its first layout and Loaded events are done
+(WineXamlFirstFrame), and twinapi.appcore keeps the second Activated back until then (retried every 10 ms, for at
+most 3 seconds).
+diff --git a/dlls/twinapi.appcore/core_gen.c b/dlls/twinapi.appcore/core_gen.c
+--- a/dlls/twinapi.appcore/core_gen.c
++++ b/dlls/twinapi.appcore/core_gen.c
+@@ -3361,6 +3361,8 @@
+ static BOOL overlay_open;
+ static int overlay_height;
+ static HWND created_hwnd, overlay_hwnd;
++#define ACTIVATED_RETRY_TIMER  0x7c5   /* Activated waits for a XAML app's first layout */
++static int activated_retries;
+ #define SPLASH_TIMER           0x7c4   /* the app activated its window: the splash screen goes once it has drawn */
+ static void splash_hide(void);
+ static void bar_paint(HWND hwnd);
+@@ -3730,6 +3732,14 @@
+         /* Activate() showed and focused the window at once, raising Activated before the app had subscribed (it
+          * subscribes after calling Activate, as activation is asynchronous on Windows); raise it again now. Unity,
+          * for one, ignores input until it has been told its window is active, which lost the first click. */
++        /* A XAML app's Activated comes after its first layout (Loaded), as on Windows: Gameloft's Activated
++         * handler waits for the game thread, which its page's Loaded handler starts. */
++        if (GetPropW(hwnd, L"WineXamlFirstFrame") && activated_retries < 300)
++        {
++            activated_retries++;
++            SetTimer(hwnd, ACTIVATED_RETRY_TIMER, 10, NULL);
++            return 0;
++        }
+         if (window && GetActiveWindow() == hwnd)
+             core_input_raise_activated(&window->ICoreWindow_iface, CoreWindowActivationState_CodeActivated);
+         return 0;
+@@ -3771,6 +3781,12 @@
+     case WM_TIMER:
+         if (wparam == OVERLAY_TIMER) { overlay_tick(hwnd); return 0; }
+         if (wparam == PHONE_CLOCK_TIMER) { bar_paint(hwnd); return 0; }
++        if (wparam == ACTIVATED_RETRY_TIMER)
++        {
++            KillTimer(hwnd, ACTIVATED_RETRY_TIMER);
++            PostMessageW(hwnd, WM_CORE_RAISE_ACTIVATED, 0, 0);
++            return 0;
++        }
+         if (wparam == SPLASH_TIMER)
+         {
+             KillTimer(hwnd, SPLASH_TIMER);
+diff --git a/dlls/windows.ui.xaml/window.c b/dlls/windows.ui.xaml/window.c
+--- a/dlls/windows.ui.xaml/window.c
++++ b/dlls/windows.ui.xaml/window.c
+@@ -569,6 +569,7 @@
+         webview_update_windows( ctx.scale );
+         swapchain_update_windows( ctx.scale );
+         if (window->content) element_raise_layout_events();   /* may run app code, which may change the tree */
++        RemovePropW( window->hwnd, L"WineXamlFirstFrame" );
+         maybe_dump_tree( window );
+         return;
+     }
+@@ -581,6 +582,7 @@
+     window_layout( window, &ctx, mem );
+     window_title_bar_drag( window );
+     if (window->content) element_raise_layout_events();   /* may run app code, which may change the tree */
++    RemovePropW( window->hwnd, L"WineXamlFirstFrame" );
+     maybe_dump_tree( window );
+     background = CreateSolidBrush( ctx.dark ? RGB(0, 0, 0) : RGB(255, 255, 255) );
+     FillRect( mem, &client, background );
+@@ -1853,6 +1855,7 @@
+         title_bar_init();
+         if (core_title_bar_paint) core_title_bar_paint( NULL, 1, FALSE );
+         dragdrop_register( impl->hwnd );
++        SetPropW( impl->hwnd, L"WineXamlFirstFrame", (HANDLE)1 );   /* twinapi.appcore raises Activated after it */
+         SetTimer( impl->hwnd, GAMEPAD_TIMER_ID, 33, NULL );
+         if (frame_timer_wanted) SetTimer( impl->hwnd, FRAME_TIMER_ID, 16, NULL );
+     }
