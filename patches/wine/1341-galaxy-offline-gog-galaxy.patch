@@ -60,7 +60,7 @@ diff --git a/dlls/galaxy/galaxy.c b/dlls/galaxy/galaxy.c
 new file mode 100644
 --- /dev/null
 +++ b/dlls/galaxy/galaxy.c
-@@ -0,0 +1,1218 @@
+@@ -0,0 +1,1313 @@
 +/*
 + * An offline GOG Galaxy for games that use the Galaxy SDK. GOG games ship their own Galaxy.dll / Galaxy64.dll, which talks
 + * to the Galaxy client and its service; wine-pogue loads this builtin instead (the load order of galaxy and galaxy64 is
@@ -253,7 +253,8 @@ new file mode 100644
 +        wcscat(path, L"\\.local\\share\\wine-pogue\\gog");
 +    }
 +    else wcscpy(path, L"\\\\?\\unix\\tmp\\wine-pogue-gog");
-+    MultiByteToWideChar(CP_UTF8, 0, client_id[0] ? client_id : "game", -1, cid, ARRAY_SIZE(cid));
++    if (client_id[0]) MultiByteToWideChar(CP_UTF8, 0, client_id, -1, cid, ARRAY_SIZE(cid));
++    else swprintf(cid, ARRAY_SIZE(cid), L"game%08x", gx_client_hash);   /* a game that gave no client ID: one folder per game folder */
 +    for (i = 0; cid[i]; i++) if (!iswalnum(cid[i])) cid[i] = '_';
 +    swprintf(path + wcslen(path), ARRAY_SIZE(path) - wcslen(path), L"\\%s", cid);
 +    wcscpy(data_root, path);
@@ -369,6 +370,7 @@ new file mode 100644
 +void gx_event(int ltype, void *spec, int slot, const char *pattern, UINT64 a, UINT64 b, UINT64 c, UINT64 d, const char *s)
 +{
 +    struct event *e = xalloc(sizeof(*e));
++    TRACE("event: listener type %#x slot %d%s\n", ltype, slot, spec ? " (for the call's listener)" : "");
 +    e->ltype = ltype;
 +    e->spec = spec;
 +    e->slot = slot;
@@ -585,13 +587,90 @@ new file mode 100644
 +#define M(n, f, a, b, c, d, e) { n, (void *)(f), { a, b, c, d, e } }
 +#define SAME(n, f, s) M(n, f, s, s, s, s, s)
 +
-+static INT_PTR GCALL stub0(void *self) { return 0; }
 +static INT_PTR GCALL stub1(void *self, INT_PTR a) { return 0; }
++
++/* a method nothing here answers: logged (+galaxy) with its place in its table, and 0 */
++static const char *obj_name(void *self);
++#define SLOT1(k) static INT_PTR GCALL slot##k(void *self) { TRACE("%s: method %d is not implemented\n", obj_name(self), k); return 0; }
++SLOT1(0)
++SLOT1(1)
++SLOT1(2)
++SLOT1(3)
++SLOT1(4)
++SLOT1(5)
++SLOT1(6)
++SLOT1(7)
++SLOT1(8)
++SLOT1(9)
++SLOT1(10)
++SLOT1(11)
++SLOT1(12)
++SLOT1(13)
++SLOT1(14)
++SLOT1(15)
++SLOT1(16)
++SLOT1(17)
++SLOT1(18)
++SLOT1(19)
++SLOT1(20)
++SLOT1(21)
++SLOT1(22)
++SLOT1(23)
++SLOT1(24)
++SLOT1(25)
++SLOT1(26)
++SLOT1(27)
++SLOT1(28)
++SLOT1(29)
++SLOT1(30)
++SLOT1(31)
++SLOT1(32)
++SLOT1(33)
++SLOT1(34)
++SLOT1(35)
++SLOT1(36)
++SLOT1(37)
++SLOT1(38)
++SLOT1(39)
++SLOT1(40)
++SLOT1(41)
++SLOT1(42)
++SLOT1(43)
++SLOT1(44)
++SLOT1(45)
++SLOT1(46)
++SLOT1(47)
++SLOT1(48)
++SLOT1(49)
++SLOT1(50)
++SLOT1(51)
++SLOT1(52)
++SLOT1(53)
++SLOT1(54)
++SLOT1(55)
++SLOT1(56)
++SLOT1(57)
++SLOT1(58)
++SLOT1(59)
++SLOT1(60)
++SLOT1(61)
++SLOT1(62)
++SLOT1(63)
++static void *const slot_stubs[NSLOTS] = {
++    slot0, slot1, slot2, slot3, slot4, slot5, slot6, slot7,
++    slot8, slot9, slot10, slot11, slot12, slot13, slot14, slot15,
++    slot16, slot17, slot18, slot19, slot20, slot21, slot22, slot23,
++    slot24, slot25, slot26, slot27, slot28, slot29, slot30, slot31,
++    slot32, slot33, slot34, slot35, slot36, slot37, slot38, slot39,
++    slot40, slot41, slot42, slot43, slot44, slot45, slot46, slot47,
++    slot48, slot49, slot50, slot51, slot52, slot53, slot54, slot55,
++    slot56, slot57, slot58, slot59, slot60, slot61, slot62, slot63
++};
 +
 +static void fill(struct obj *o, void **vt, const struct row *rows, int count, int col)
 +{
 +    int i;
-+    for (i = 0; i < NSLOTS; i++) vt[i] = stub0;
++    for (i = 0; i < NSLOTS; i++) vt[i] = slot_stubs[i];
 +    for (i = 0; i < count; i++) if (rows[i].slot[col] >= 0) vt[(int)rows[i].slot[col]] = rows[i].fn;
 +    o->vt = vt;
 +}
@@ -1195,6 +1274,22 @@ new file mode 100644
 +
 +/* chat, custom networking and telemetry do nothing */
 +INTERFACE(misc);
++
++static const char *obj_name(void *self)
++{
++    if (self == &reg_obj) return "ListenerRegistrar";
++    if (self == &logger_obj) return "Logger";
++    if (self == &user_obj) return "User";
++    if (self == &friends_obj) return "Friends";
++    if (self == &stats_obj) return "Stats";
++    if (self == &utils_obj) return "Utils";
++    if (self == &apps_obj) return "Apps";
++    if (self == &storage_obj) return "Storage";
++    if (self == &cloud_obj) return "CloudStorage";
++    if (self == &mm_obj) return "Matchmaking";
++    if (self == &net_obj) return "Networking";
++    return "Chat, CustomNetworking or Telemetry";
++}
 +
 +/* ---- setup ---- */
 +
