@@ -1,0 +1,169 @@
+Subject: dplayx: the DirectPlay lobby can register and unregister applications, and RunApplication of an unknown one fails cleanly
+
+IDirectPlayLobby::RegisterApplication and UnregisterApplication did nothing, so a launcher could not list or start a game, and RunApplication of an application that is not registered crashed on a missing registry entry. Applications are now kept under Software\Microsoft\DirectPlay\Applications (name, Guid, File, Path, CommandLine, CurrentDirectory, description) where EnumLocalApplications and RunApplication already look, and RunApplication returns DPERR_UNKNOWNAPPLICATION when the entry is missing.
+
+diff --git a/dlls/dplayx/dplobby.c b/dlls/dplayx/dplobby.c
+--- a/dlls/dplayx/dplobby.c
++++ b/dlls/dplayx/dplobby.c
+@@ -888,6 +888,18 @@
+   IDirectPlayLobby_EnumLocalApplications( iface, RunApplicationA_EnumLocalApplications,
+                                           (&enumData), 0 );
+ 
++  if( !enumData.lpszPath || !enumData.lpszFileName )
++  {
++    /* the application is not registered (or its entry is incomplete) */
++    free( enumData.lpszPath );
++    free( enumData.lpszFileName );
++    free( enumData.lpszCommandLine );
++    free( enumData.lpszCurrentDirectory );
++    LeaveCriticalSection( &This->lock );
++    return DPERR_UNKNOWNAPPLICATION;
++  }
++  if( !enumData.lpszCommandLine ) enumData.lpszCommandLine = strdup( "" );
++
+   /* First the application name */
+   strcpy( temp, enumData.lpszPath );
+   strcat( temp, "\\" );
+@@ -1288,32 +1300,134 @@
+   return DPL_ConnectEx( This, dwFlags, riid, lplpDP, pUnk );
+ }
+ 
++/* writes a program to the applications a lobby can start (HKLM\Software\Microsoft\DirectPlay\Applications) */
++static HRESULT DPL_RegisterApplication( DWORD flags, const DPAPPLICATIONDESC *desc, BOOL ansi )
++{
++  const char *key_path = "SOFTWARE\\Microsoft\\DirectPlay\\Applications";
++  HKEY apps, key;
++  char *name = NULL, *file = NULL, *cmd = NULL, *path = NULL, *dir = NULL, *text = NULL;
++  WCHAR guidW[64];
++  char guid[64];
++  HRESULT hr = DP_OK;
++
++  TRACE( "(0x%08lx,%p,%d)\n", flags, desc, ansi );
++
++  if( flags || !desc || desc->dwSize < sizeof( *desc ) )
++    return DPERR_INVALIDPARAMS;
++
++#define CONVERT(var, a, w) do { \
++    if( ansi ) var = (a) ? strdup( a ) : NULL; \
++    else if( w ) { int l = WideCharToMultiByte( CP_ACP, 0, w, -1, NULL, 0, NULL, NULL ); \
++                   var = malloc( l ); WideCharToMultiByte( CP_ACP, 0, w, -1, var, l, NULL, NULL ); } } while (0)
++  CONVERT( name, desc->lpszApplicationNameA, desc->lpszApplicationName );
++  CONVERT( file, desc->lpszFilenameA, desc->lpszFilename );
++  CONVERT( cmd, desc->lpszCommandLineA, desc->lpszCommandLine );
++  CONVERT( path, desc->lpszPathA, desc->lpszPath );
++  CONVERT( dir, desc->lpszCurrentDirectoryA, desc->lpszCurrentDirectory );
++#undef CONVERT
++  text = desc->lpszDescriptionA ? strdup( desc->lpszDescriptionA ) : NULL;
++
++  if( !name || !name[0] || !file || !path )
++  {
++    hr = DPERR_INVALIDPARAMS;
++    goto done;
++  }
++
++  if( RegCreateKeyExA( HKEY_LOCAL_MACHINE, key_path, 0, NULL, 0, KEY_WRITE, NULL, &apps, NULL ) )
++  {
++    hr = DPERR_GENERIC;
++    goto done;
++  }
++  if( RegCreateKeyExA( apps, name, 0, NULL, 0, KEY_WRITE, NULL, &key, NULL ) )
++  {
++    RegCloseKey( apps );
++    hr = DPERR_GENERIC;
++    goto done;
++  }
++  RegCloseKey( apps );
++
++  StringFromGUID2( &desc->guidApplication, guidW, ARRAY_SIZE( guidW ) );
++  WideCharToMultiByte( CP_ACP, 0, guidW, -1, guid, sizeof( guid ), NULL, NULL );
++#define SET(n, v) do { if( v ) RegSetValueExA( key, n, 0, REG_SZ, (const BYTE *)(v), strlen( v ) + 1 ); } while (0)
++  SET( "Guid", guid );
++  SET( "File", file );
++  SET( "Path", path );
++  SET( "CommandLine", cmd ? cmd : "" );
++  SET( "CurrentDirectory", dir ? dir : path );
++  SET( "DescriptionA", text );
++#undef SET
++  RegCloseKey( key );
++
++done:
++  free( name ); free( file ); free( cmd ); free( path ); free( dir ); free( text );
++  return hr;
++}
++
++static HRESULT DPL_UnregisterApplication( DWORD flags, const GUID *guid )
++{
++  const char *key_path = "SOFTWARE\\Microsoft\\DirectPlay\\Applications";
++  HKEY apps;
++  char name[256];
++  DWORD i;
++  HRESULT hr = DPERR_UNKNOWNAPPLICATION;
++
++  TRACE( "(0x%08lx,%s)\n", flags, debugstr_guid( guid ) );
++
++  if( flags || !guid )
++    return DPERR_INVALIDPARAMS;
++
++  if( RegOpenKeyExA( HKEY_LOCAL_MACHINE, key_path, 0, KEY_READ | KEY_WRITE, &apps ) )
++    return DPERR_UNKNOWNAPPLICATION;
++
++  for( i = 0; !RegEnumKeyA( apps, i, name, sizeof( name ) ); i++ )
++  {
++    HKEY key;
++    char value[64];
++    DWORD size = sizeof( value );
++    WCHAR valueW[64];
++    GUID found;
++
++    if( RegOpenKeyExA( apps, name, 0, KEY_READ, &key ) )
++      continue;
++    if( !RegQueryValueExA( key, "Guid", NULL, NULL, (BYTE *)value, &size ) )
++    {
++      MultiByteToWideChar( CP_ACP, 0, value, -1, valueW, ARRAY_SIZE( valueW ) );
++      if( SUCCEEDED( CLSIDFromString( valueW, &found ) ) && IsEqualGUID( &found, guid ) )
++      {
++        RegCloseKey( key );
++        if( !RegDeleteTreeA( apps, name ) )
++          hr = DP_OK;
++        break;
++      }
++    }
++    RegCloseKey( key );
++  }
++  RegCloseKey( apps );
++  return hr;
++}
++
+ static HRESULT WINAPI IDirectPlayLobby3Impl_RegisterApplication( IDirectPlayLobby3 *iface,
+         DWORD flags, DPAPPLICATIONDESC *appdesc )
+ {
+-  FIXME(":stub\n");
+-  return DP_OK;
++  return DPL_RegisterApplication( flags, appdesc, FALSE );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayLobby3AImpl_RegisterApplication( IDirectPlayLobby3A *iface,
+         DWORD flags, DPAPPLICATIONDESC *appdesc )
+ {
+-  FIXME(":stub\n");
+-  return DP_OK;
++  return DPL_RegisterApplication( flags, appdesc, TRUE );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayLobby3Impl_UnregisterApplication( IDirectPlayLobby3 *iface,
+         DWORD flags, REFGUID appdesc )
+ {
+-  FIXME(":stub\n");
+-  return DP_OK;
++  return DPL_UnregisterApplication( flags, appdesc );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayLobby3AImpl_UnregisterApplication( IDirectPlayLobby3A *iface,
+         DWORD flags, REFGUID appdesc )
+ {
+-  FIXME(":stub\n");
+-  return DP_OK;
++  return DPL_UnregisterApplication( flags, appdesc );
+ }
+ 
+ static HRESULT WINAPI IDirectPlayLobby3Impl_WaitForConnectionSettings( IDirectPlayLobby3 *iface,
