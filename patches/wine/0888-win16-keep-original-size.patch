@@ -1,6 +1,6 @@
 Subject: user.exe16: Windows 3.x games that draw at their original size in a maximised window keep their size and are scaled
 
-Chip's Challenge, JezzBall, Tetravex, TriPeaks and Tut's Tomb let their main window be maximised, then go on
+Chip's Challenge, JezzBall, Maxwell's Maniac, Tetravex, TriPeaks and Tut's Tomb let their main window be maximised, then go on
 drawing at their original size in its top left corner. Their main window is now made fixed-size (no sizing border or
 maximise box), so it is scaled up as a whole when enlarged or full screen, like other fixed-size windows, and a
 maximised start shows it at its own size. WINE_WIN16_SCALE=1 does this for every Windows 3.x program, =0 for none.
@@ -27,7 +27,7 @@ diff --git a/dlls/user.exe16/window.c b/dlls/user.exe16/window.c
 + * WINE_WIN16_SCALE=1 does it for every program, =0 for none; otherwise these games get it. */
 +static BOOL keep_original_size( HINSTANCE16 instance )
 +{
-+    static const char *games[] = { "CHIPS", "JEZZBALL", "TETRAVEX", "TRIPEAKS", "TUTSTOMB" };
++    static const char *games[] = { "CHIPS", "JEZZBALL", "MAXWELL", "TETRAVEX", "TRIPEAKS", "TUTSTOMB" };
 +    const char *env = getenv( "WINE_WIN16_SCALE" );
 +    char path[MAX_PATH], *name, *dot;
 +    unsigned int i;
