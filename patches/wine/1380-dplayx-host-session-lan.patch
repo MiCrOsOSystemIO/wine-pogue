@@ -1,0 +1,1142 @@
+Subject: dpwsockx, dplayx: a DirectPlay session can be hosted over TCP/IP and found, joined and played on a LAN
+
+Wine's TCP/IP service provider could only join a session that a Windows host had created: Open with
+DPOPEN_CREATE failed, nothing answered enumeration requests, a reply had nowhere to go, and the name server side
+of the protocol (the join request that carries a new system player, the list of players and groups that
+answers it) did not exist. Two wine-pogue players could therefore not play a DirectPlay game together.
+
+The service provider now listens for enumeration requests (broadcast or direct, on port 47624, shared between hosts
+on one computer) when it hosts, and answers them, and the other computers' requests go out as a limited broadcast
+and as each network's directed broadcast, or straight to the address the game gave (DPAID_INet). Its UDP receive
+keeps running after an error and tells dplay who sent a datagram. Replies go back over UDP or over a connection to
+the sender's listening port.
+
+dplay answers a join request on the host: it checks the session accepts new players, adds the system player,
+tells the other computers about it and replies with every player and group. The enumeration reply no longer
+answers requests for another game, full or closed sessions or a wrong password, and works for sessions created
+with Unicode names. Every session gets an instance GUID. The host's own system player is a system player, so it
+is no longer listed or sent game messages. The reply buffers are freed.
+
+diff --git a/dlls/dpwsockx/dpwsockx_main.c b/dlls/dpwsockx/dpwsockx_main.c
+--- a/dlls/dpwsockx/dpwsockx_main.c
++++ b/dlls/dpwsockx/dpwsockx_main.c
+@@ -24,6 +24,9 @@
+ #include "winbase.h"
+ #include "winsock2.h"
+ #include "dpwsockx_dll.h"
++#include "ws2tcpip.h"
++#include "iphlpapi.h"
++#include "dplobby.h"
+ #include "wine/debug.h"
+ #include "dplay.h"
+ #include "wine/dplaysp.h"
+@@ -37,6 +40,8 @@
+ #define DPWS_END_UDP_PORT   2400
+ 
+ static void DPWS_MessageBodyReceiveCompleted( DPWS_IN_CONNECTION *connection );
++static HRESULT DPWS_GetConnection( DPWS_DATA *dpwsData, SOCKADDR_IN *addr, BOOL guaranteed, DPWS_OUT_CONNECTION **connection );
++static void WINAPI DPWS_UdpReceiveCompleted( DWORD error, DWORD transferred, WSAOVERLAPPED *overlapped, DWORD flags );
+ 
+ static int DPWS_CompareConnections( const void *key, const struct rb_entry *entry )
+ {
+@@ -231,80 +236,100 @@
+     }
+ }
+ 
++static void DPWS_ArmUdpReceive( DPWS_UDP_RECV *recv )
++{
++    DWORD transferred;
++    DWORD flags = 0;
++
++    if ( recv->sock == INVALID_SOCKET )
++        return;
++
++    memset( &recv->overlapped, 0, sizeof( recv->overlapped ) );
++    recv->wsaBuffer.len = sizeof( recv->buffer );
++    recv->wsaBuffer.buf = recv->buffer;
++    recv->fromLen = sizeof( recv->from );
++
++    if ( SOCKET_ERROR == WSARecvFrom( recv->sock, &recv->wsaBuffer, 1, &transferred, &flags,
++                                      (SOCKADDR *)&recv->from, &recv->fromLen, &recv->overlapped,
++                                      DPWS_UdpReceiveCompleted ) )
++    {
++        if ( WSAGetLastError() != WSA_IO_PENDING )
++            ERR( "WSARecvFrom() failed: %d\n", WSAGetLastError() );
++    }
++}
++
+ static void WINAPI DPWS_UdpReceiveCompleted( DWORD error, DWORD transferred,
+                                              WSAOVERLAPPED *overlapped, DWORD flags )
+ {
+-    DPWS_DATA *dpwsData = (DPWS_DATA *)overlapped->hEvent;
++    DPWS_UDP_RECV *recv = (DPWS_UDP_RECV *)overlapped;
++    DPWS_DATA *dpwsData = recv->data;
+     DPSP_MSG_HEADER *header;
+     int messageBodySize;
+     char *messageBody;
+ 
++    if ( error == WSA_OPERATION_ABORTED || error == WSAENOTSOCK || error == WSAEINTR )
++        return;
++
+     if ( error != ERROR_SUCCESS )
+     {
+-        ERR( "WSARecv() failed\n" );
++        /* e.g. an ICMP port unreachable for an earlier datagram: keep listening */
++        WARN( "WSARecvFrom() failed: %ld\n", error );
++        DPWS_ArmUdpReceive( recv );
+         return;
+     }
+ 
+-    messageBody = dpwsData->buffer;
++    messageBody = recv->buffer;
+     messageBodySize = transferred;
+     header = NULL;
+ 
+     if ( transferred >= sizeof( DPSP_MSG_HEADER ) + sizeof( DWORD ) )
+     {
+-        DWORD signature = *(DWORD *)&dpwsData->buffer[ sizeof( DPSP_MSG_HEADER ) ];
++        DWORD signature = *(DWORD *)&recv->buffer[ sizeof( DPSP_MSG_HEADER ) ];
+         if ( signature == 0x79616c70 )
+         {
+             int messageSize;
+ 
+-            header = (DPSP_MSG_HEADER *)dpwsData->buffer;
++            header = (DPSP_MSG_HEADER *)recv->buffer;
+             messageSize = DPSP_MSG_SIZE( header->mixed );
+ 
+-            if ( messageSize < sizeof( DPSP_MSG_HEADER ))
++            if ( messageSize < sizeof( DPSP_MSG_HEADER ) || messageSize > transferred )
+             {
+-                ERR( "message is too short: %d\n", messageSize );
+-                return;
++                WARN( "bad message size %d of %ld\n", messageSize, transferred );
++                header = NULL;
++                messageBodySize = 0;
+             }
+-            if ( messageSize > transferred )
++            else
+             {
+-                ERR( "truncated message\n" );
+-                return;
+-            }
++                messageBody = recv->buffer + sizeof( DPSP_MSG_HEADER );
++                messageBodySize = messageSize - sizeof( DPSP_MSG_HEADER );
+ 
+-            messageBody = dpwsData->buffer + sizeof( DPSP_MSG_HEADER );
+-            messageBodySize = messageSize - sizeof( DPSP_MSG_HEADER );
++                /* who sent it: a reply to this message goes to this address (and was sent by UDP) */
++                if ( header->SockAddr.sin_addr.s_addr == INADDR_ANY )
++                    header->SockAddr.sin_addr = recv->from.sin_addr;
++                header->SockAddr.sin_zero[ 0 ] = 1;
++                if ( recv->from.sin_addr.s_addr == htonl( INADDR_LOOPBACK ) )
++                    TRACE( "datagram from this computer\n" );
++            }
+         }
+     }
+ 
+-    IDirectPlaySP_HandleMessage( dpwsData->lpISP, messageBody, messageBodySize, header );
++    if ( messageBodySize > 0 )
++        IDirectPlaySP_HandleMessage( dpwsData->lpISP, messageBody, messageBodySize, header );
+ 
+-    if ( SOCKET_ERROR == WSARecv( dpwsData->udpSock, &dpwsData->wsaBuffer, 1, &transferred, &flags,
+-                                  &dpwsData->overlapped, DPWS_UdpReceiveCompleted ) )
+-    {
+-        if ( WSAGetLastError() != WSA_IO_PENDING )
+-        {
+-            ERR( "WSARecv() failed\n" );
+-            return;
+-        }
+-    }
++    DPWS_ArmUdpReceive( recv );
++}
++
++static void WINAPI DPWS_ArmApc( ULONG_PTR param )
++{
++    DPWS_ArmUdpReceive( (DPWS_UDP_RECV *)param );
+ }
+ 
+ static DWORD WINAPI DPWS_ThreadProc( void *param )
+ {
+     DPWS_DATA *dpwsData = (DPWS_DATA *)param;
+-    DWORD transferred;
+-    DWORD flags = 0;
+-
+     SetThreadDescription( GetCurrentThread(), L"dpwsockx" );
+ 
+-    if ( SOCKET_ERROR == WSARecv( dpwsData->udpSock, &dpwsData->wsaBuffer, 1, &transferred, &flags,
+-                                  &dpwsData->overlapped, DPWS_UdpReceiveCompleted ) )
+-    {
+-        if ( WSAGetLastError() != WSA_IO_PENDING )
+-        {
+-            ERR( "WSARecv() failed\n" );
+-            return 0;
+-        }
+-    }
++    DPWS_ArmUdpReceive( &dpwsData->udpRecv );
+ 
+     for ( ;; )
+     {
+@@ -439,9 +464,16 @@
+         return hr;
+     }
+ 
+-    dpwsData->overlapped.hEvent = (HANDLE)dpwsData;
+-    dpwsData->wsaBuffer.len = sizeof( dpwsData->buffer );
+-    dpwsData->wsaBuffer.buf = dpwsData->buffer;
++    {
++        BOOL on = TRUE;
++        setsockopt( dpwsData->udpSock, SOL_SOCKET, SO_BROADCAST, (const char *)&on, sizeof( on ) );
++    }
++
++    dpwsData->udpRecv.data = dpwsData;
++    dpwsData->udpRecv.sock = dpwsData->udpSock;
++    dpwsData->enumSock = INVALID_SOCKET;
++    dpwsData->enumRecv.sock = INVALID_SOCKET;
++    dpwsData->enumRecv.data = dpwsData;
+ 
+     rb_init( &dpwsData->connections, DPWS_CompareConnections );
+ 
+@@ -505,19 +537,68 @@
+ 
+     DeleteCriticalSection( &dpwsData->sendCs );
+     WSACloseEvent( dpwsData->stopEvent );
++    if ( dpwsData->enumSock != INVALID_SOCKET )
++        closesocket( dpwsData->enumSock );
++    dpwsData->enumSock = INVALID_SOCKET;
++    dpwsData->enumRecv.sock = INVALID_SOCKET;
+     closesocket( dpwsData->udpSock );
+     WSACloseEvent( dpwsData->acceptEvent );
+     closesocket( dpwsData->tcpSock );
+ }
+ 
++static void DPWS_SendEnumTo( DPWS_DATA *dpwsData, const void *message, int size, ULONG addr )
++{
++    SOCKADDR_IN dest = { 0 };
++
++    dest.sin_family = AF_INET;
++    dest.sin_addr.s_addr = addr;
++    dest.sin_port = htons( DPWS_PORT );
++
++    if ( SOCKET_ERROR == sendto( dpwsData->udpSock, message, size, 0, (SOCKADDR *)&dest, sizeof( dest ) ) )
++        WARN( "sendto() %s failed: %d\n", inet_ntoa( dest.sin_addr ), WSAGetLastError() );
++}
++
++/* sends the enumeration request where the sessions may be: to the address the application gave, or else to
++ * every network this computer is on (the limited broadcast, and each network's directed broadcast, as the
++ * first one only leaves by the default route) */
++static void DPWS_SendEnum( DPWS_DATA *dpwsData, const void *message, int size )
++{
++    IP_ADAPTER_INFO *info = NULL;
++    ULONG infoSize = 0;
++
++    if ( dpwsData->haveTarget )
++    {
++        DPWS_SendEnumTo( dpwsData, message, size, dpwsData->target.sin_addr.s_addr );
++        return;
++    }
++
++    DPWS_SendEnumTo( dpwsData, message, size, htonl( INADDR_BROADCAST ) );
++
++    if ( GetAdaptersInfo( NULL, &infoSize ) == ERROR_BUFFER_OVERFLOW && ( info = malloc( infoSize ) ) &&
++         GetAdaptersInfo( info, &infoSize ) == ERROR_SUCCESS )
++    {
++        IP_ADAPTER_INFO *adapter;
++        for ( adapter = info; adapter; adapter = adapter->Next )
++        {
++            IP_ADDR_STRING *ip;
++            for ( ip = &adapter->IpAddressList; ip; ip = ip->Next )
++            {
++                ULONG addr = inet_addr( ip->IpAddress.String );
++                ULONG mask = inet_addr( ip->IpMask.String );
++                if ( !addr || !mask || addr == INADDR_NONE )
++                    continue;
++                DPWS_SendEnumTo( dpwsData, message, size, addr | ~mask );
++            }
++        }
++    }
++    free( info );
++}
++
+ static HRESULT WINAPI DPWSCB_EnumSessions( LPDPSP_ENUMSESSIONSDATA data )
+ {
+     DPSP_MSG_HEADER *header = (DPSP_MSG_HEADER *) data->lpMessage;
+     DPWS_DATA *dpwsData;
+     DWORD dpwsDataSize;
+-    SOCKADDR_IN addr;
+-    BOOL trueflag = TRUE;
+-    SOCKET sock;
+     HRESULT hr;
+ 
+     TRACE( "(%p,%ld,%p,%u)\n",
+@@ -532,51 +613,81 @@
+     if ( FAILED (hr) )
+         return hr;
+ 
+-    sock = socket( AF_INET, SOCK_DGRAM, IPPROTO_UDP );
+-    if ( sock == INVALID_SOCKET )
+-    {
+-        ERR( "socket() failed\n" );
+-        return DPERR_UNAVAILABLE;
+-    }
+-
+-    if ( SOCKET_ERROR == setsockopt( sock, SOL_SOCKET, SO_BROADCAST,
+-                                     (const char *) &trueflag,
+-                                     sizeof( trueflag ) ) )
+-    {
+-        ERR( "setsockopt() failed\n" );
+-        closesocket( sock );
+-        return DPERR_UNAVAILABLE;
+-    }
+-
++    /* the hosts reply to the address and port that sent this */
+     memset( header, 0, sizeof( DPSP_MSG_HEADER ) );
+     header->mixed = DPSP_MSG_MAKE_MIXED( data->dwMessageSize, DPSP_MSG_TOKEN_REMOTE );
+     header->SockAddr.sin_family = AF_INET;
+-    header->SockAddr.sin_port = dpwsData->tcpAddr.sin_port;
++    header->SockAddr.sin_port = dpwsData->udpAddr.sin_port;
+ 
+-    memset( &addr, 0, sizeof( addr ) );
+-    addr.sin_family = AF_INET;
+-    addr.sin_addr.s_addr = htonl( INADDR_BROADCAST );
+-    addr.sin_port = htons( DPWS_PORT );
+-
+-    if ( SOCKET_ERROR == sendto( sock, data->lpMessage, data->dwMessageSize, 0, (SOCKADDR *) &addr,
+-                                 sizeof( addr ) ) )
+-    {
+-        ERR( "sendto() failed\n" );
+-        closesocket( sock );
+-        return DPERR_UNAVAILABLE;
+-    }
+-
+-    closesocket( sock );
++    DPWS_SendEnum( dpwsData, data->lpMessage, data->dwMessageSize );
+ 
+     return DP_OK;
+ }
+ 
++static HRESULT DPWS_SendImpl( DPWS_DATA *dpwsData, DPWS_PLAYER *player, SGBUFFER *buffers,
++                              DWORD bufferCount, DWORD messageSize, BOOL guaranteed, BOOL system );
++
++/* Answers a message that came in with the header of its sender: over UDP for a datagram (the enumeration
++ * request), else over the guaranteed connection to the sender's listening port. */
+ static HRESULT WINAPI DPWSCB_Reply( LPDPSP_REPLYDATA data )
+ {
+-    FIXME( "(%p,%p,%ld,%ld,%p) stub\n",
++    DPSP_MSG_HEADER *request = data->lpSPMessageHeader;
++    DPSP_MSG_HEADER *header = data->lpMessage;
++    DPWS_DATA *dpwsData;
++    DWORD dpwsDataSize;
++    SOCKADDR_IN dest;
++    HRESULT hr;
++
++    TRACE( "(%p,%p,%ld,%ld,%p)\n",
+            data->lpSPMessageHeader, data->lpMessage, data->dwMessageSize,
+            data->idNameServer, data->lpISP );
+-    return DPERR_UNSUPPORTED;
++
++    if ( !request || !header || data->dwMessageSize < sizeof( DPSP_MSG_HEADER ) )
++        return DPERR_INVALIDPARAMS;
++
++    hr = IDirectPlaySP_GetSPData( data->lpISP, (void **) &dpwsData, &dpwsDataSize, DPSET_LOCAL );
++    if ( FAILED( hr ) )
++        return hr;
++
++    dest = request->SockAddr;
++    dest.sin_family = AF_INET;
++    memset( dest.sin_zero, 0, sizeof( dest.sin_zero ) );
++
++    if ( request->SockAddr.sin_zero[ 0 ] == 1 )
++    {
++        memset( header, 0, sizeof( *header ) );
++        header->mixed = DPSP_MSG_MAKE_MIXED( data->dwMessageSize, DPSP_MSG_TOKEN_REMOTE );
++        header->SockAddr.sin_family = AF_INET;
++        header->SockAddr.sin_port = dpwsData->tcpAddr.sin_port;
++
++        if ( SOCKET_ERROR == sendto( dpwsData->udpSock, data->lpMessage, data->dwMessageSize, 0,
++                                     (SOCKADDR *)&dest, sizeof( dest ) ) )
++        {
++            WARN( "sendto() failed: %d\n", WSAGetLastError() );
++            return DPERR_UNAVAILABLE;
++        }
++        return DP_OK;
++    }
++    else
++    {
++        DPWS_CONNECTION_REF connectionRef = { 0 };
++        DPWS_PLAYER player = { 0 };
++        SGBUFFER buffers[ 2 ] = { 0 };
++
++        hr = DPWS_GetConnection( dpwsData, &dest, TRUE, &connectionRef.connection );
++        if ( FAILED( hr ) )
++            return hr;
++
++        rb_init( &player.connectionRefs, DPWS_CompareConnectionRefs );
++        connectionRef.ref = 1;
++        rb_put( &player.connectionRefs, &connectionRef.connection->key, &connectionRef.entry );
++
++        buffers[ 0 ].len = sizeof( DPSP_MSG_HEADER );
++        buffers[ 1 ].len = data->dwMessageSize - sizeof( DPSP_MSG_HEADER );
++        buffers[ 1 ].pData = (UCHAR *)data->lpMessage + sizeof( DPSP_MSG_HEADER );
++
++        return DPWS_SendImpl( dpwsData, &player, buffers, 2, data->dwMessageSize, TRUE, TRUE );
++    }
+ }
+ 
+ static HRESULT WINAPI DPWSCB_Send( LPDPSP_SENDDATA data )
+@@ -885,6 +996,42 @@
+     return DP_OK;
+ }
+ 
++/* A session host answers enumeration requests, which come to the well known port as broadcasts or straight to
++ * the address. SO_REUSEADDR lets several hosts on one computer (and the player's own enumeration) share it. */
++static HRESULT DPWS_StartHosting( DPWS_DATA *dpwsData )
++{
++    SOCKADDR_IN addr = { 0 };
++    BOOL on = TRUE;
++    SOCKET sock;
++
++    if ( dpwsData->enumSock != INVALID_SOCKET )
++        return DP_OK;
++
++    sock = socket( AF_INET, SOCK_DGRAM, IPPROTO_UDP );
++    if ( sock == INVALID_SOCKET )
++        return DPERR_UNAVAILABLE;
++
++    setsockopt( sock, SOL_SOCKET, SO_REUSEADDR, (const char *)&on, sizeof( on ) );
++    setsockopt( sock, SOL_SOCKET, SO_BROADCAST, (const char *)&on, sizeof( on ) );
++
++    addr.sin_family = AF_INET;
++    addr.sin_addr.s_addr = htonl( INADDR_ANY );
++    addr.sin_port = htons( DPWS_PORT );
++    if ( SOCKET_ERROR == bind( sock, (SOCKADDR *)&addr, sizeof( addr ) ) )
++    {
++        ERR( "cannot listen on the DirectPlay port %d: %d\n", DPWS_PORT, WSAGetLastError() );
++        closesocket( sock );
++        return DPERR_UNAVAILABLE;
++    }
++
++    dpwsData->enumSock = sock;
++    dpwsData->enumRecv.sock = sock;
++    /* the receive is armed on the thread that runs the completions */
++    QueueUserAPC( DPWS_ArmApc, dpwsData->thread, (ULONG_PTR)&dpwsData->enumRecv );
++
++    return DP_OK;
++}
++
+ static HRESULT WINAPI DPWSCB_Open( LPDPSP_OPENDATA data )
+ {
+     DPSP_MSG_HEADER *header = (DPSP_MSG_HEADER *) data->lpSPMessageHeader;
+@@ -897,12 +1044,6 @@
+            data->bCreate, data->lpSPMessageHeader, data->lpISP,
+            data->bReturnStatus, data->dwOpenFlags, data->dwSessionFlags );
+ 
+-    if ( data->bCreate )
+-    {
+-        FIXME( "session creation is not yet supported\n" );
+-        return DPERR_UNSUPPORTED;
+-    }
+-
+     hr = IDirectPlaySP_GetSPData( data->lpISP, (void **)&dpwsData, &dpwsDataSize, DPSET_LOCAL );
+     if ( FAILED( hr ) )
+         return hr;
+@@ -911,6 +1052,9 @@
+     if ( FAILED (hr) )
+         return hr;
+ 
++    if ( data->bCreate )
++        return DPWS_StartHosting( dpwsData );
++
+     memset( &nameserverAddr, 0, sizeof( nameserverAddr ) );
+     nameserverAddr.sin_family = AF_INET;
+     nameserverAddr.sin_addr = header->SockAddr.sin_addr;
+@@ -1282,6 +1426,38 @@
+ 
+     /* Initialize internal data */
+     memset( &dpwsData, 0, sizeof(DPWS_DATA) );
++    dpwsData.enumSock = INVALID_SOCKET;
++    dpwsData.enumRecv.sock = INVALID_SOCKET;
++
++    /* the address chain may hold the IP address (or name) of the host to look for sessions at */
++    if ( lpspData->lpAddress )
++    {
++        const BYTE *p = (const BYTE *)lpspData->lpAddress, *end = p + lpspData->dwAddressSize;
++
++        while ( end - p >= (int)sizeof( DPADDRESS ) )
++        {
++            const DPADDRESS *el = (const DPADDRESS *)p;
++            const char *text = (const char *)( p + sizeof( DPADDRESS ) );
++            char name[ 256 ];
++
++            if ( el->dwDataSize > end - p - sizeof( DPADDRESS ) )
++                break;
++            if ( IsEqualGUID( &el->guidDataType, &DPAID_INet ) && el->dwDataSize > 1 && el->dwDataSize < sizeof( name ) )
++            {
++                struct addrinfo hints = { 0 }, *res = NULL;
++                memcpy( name, text, el->dwDataSize );
++                name[ el->dwDataSize - 1 ] = 0;
++                hints.ai_family = AF_INET;
++                if ( !getaddrinfo( name, NULL, &hints, &res ) && res )
++                {
++                    dpwsData.target = *(SOCKADDR_IN *)res->ai_addr;
++                    dpwsData.haveTarget = TRUE;
++                    freeaddrinfo( res );
++                }
++            }
++            p += sizeof( DPADDRESS ) + el->dwDataSize;
++        }
++    }
+     dpwsData.lpISP = lpspData->lpISP;
+     IDirectPlaySP_SetSPData( lpspData->lpISP, &dpwsData, sizeof(DPWS_DATA),
+                              DPSET_LOCAL );
+diff --git a/dlls/dpwsockx/dpwsockx_dll.h b/dlls/dpwsockx/dpwsockx_dll.h
+--- a/dlls/dpwsockx/dpwsockx_dll.h
++++ b/dlls/dpwsockx/dpwsockx_dll.h
+@@ -103,6 +103,18 @@
+     struct rb_tree       connectionRefs;
+ } DPWS_PLAYER;
+ 
++/* one pending datagram receive: the overlapped is first, so the completion routine gets this */
++typedef struct
++{
++    WSAOVERLAPPED         overlapped;
++    WSABUF                wsaBuffer;
++    SOCKADDR_IN           from;
++    INT                   fromLen;
++    SOCKET                sock;
++    struct tagDPWS_DATA  *data;
++    char                  buffer[ 65536 ];
++} DPWS_UDP_RECV;
++
+ typedef struct tagDPWS_DATA
+ {
+     LPDIRECTPLAYSP        lpISP;
+@@ -114,9 +126,15 @@
+ 
+     SOCKET                udpSock;
+     SOCKADDR_IN           udpAddr;
+-    WSAOVERLAPPED         overlapped;
+-    WSABUF                wsaBuffer;
+-    char                  buffer[ 65536 ];
++    DPWS_UDP_RECV         udpRecv;
++
++    /* the session host listens for enumeration requests (broadcast or direct) on the well known port */
++    SOCKET                enumSock;
++    DPWS_UDP_RECV         enumRecv;
++
++    /* the address the application gave (DPAID_INet), enumeration goes there instead of being broadcast */
++    BOOL                  haveTarget;
++    SOCKADDR_IN           target;
+ 
+     CRITICAL_SECTION      sendCs;
+     DPWS_PLAYER           nameserver;
+diff --git a/dlls/dpwsockx/Makefile.in b/dlls/dpwsockx/Makefile.in
+--- a/dlls/dpwsockx/Makefile.in
++++ b/dlls/dpwsockx/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = dpwsockx.dll
+-IMPORTS   = dxguid ws2_32
++IMPORTS   = dxguid ws2_32 iphlpapi
+ ENABLE_ARCHS = i386
+ 
+ EXTRADLLFLAGS = -Wb,--prefer-native
+diff --git a/dlls/dplayx/dplay.c b/dlls/dplayx/dplay.c
+--- a/dlls/dplayx/dplay.c
++++ b/dlls/dplayx/dplay.c
+@@ -450,6 +450,234 @@
+     return offset;
+ }
+ 
++/* ---- session host: players asking to join ---- */
++
++struct SuperPackState
++{
++  char *out;      /* NULL: only measure */
++  DWORD size;
++  DWORD count;
++};
++
++static void DP_SuperPackPut( struct SuperPackState *st, const void *data, DWORD len )
++{
++  if( st->out && len )
++    memcpy( st->out + st->size, data, len );
++  st->size += len;
++}
++
++static void DP_SuperPackDword( struct SuperPackState *st, DWORD value )
++{
++  DP_SuperPackPut( st, &value, sizeof( value ) );
++}
++
++/* one player or group in the format DPMSGCMD_SUPERENUMPLAYERSREPLY carries (DP_MSG_ReadSuperPackedPlayer
++ * reads it); lengths and counts are always written as DWORDs (size code 3) */
++static void DP_SuperPackEntry( IDirectPlayImpl *This, struct SuperPackState *st, DPID id, DWORD flags,
++                               const DPNAME *name, const void *data, DWORD dataSize,
++                               const DPID *ids, DWORD idCount, DPID parent, BOOL isGroup )
++{
++  DPLAYI_SUPERPACKEDPLAYER head = { 0 };
++  void *spData = NULL;
++  DWORD spSize = 0;
++  DWORD start = st->size;
++  DWORD shortSize = 0, longSize = 0;
++
++  if( !isGroup )
++  {
++    /* what the service provider needs to reach this player (its addresses) */
++    if( FAILED( IDirectPlaySP_GetSPPlayerData( This->dp2->spData.lpISP, id, &spData, &spSize,
++                                               DPSET_REMOTE ) ) )
++    {
++      spData = NULL;
++      spSize = 0;
++    }
++  }
++
++  head.flags = flags;
++  head.id = id;
++  head.versionOrSystemPlayerId = DPMSGVER_DP6;
++  head.infoMask = ( 3 << 2 ) | ( 3 << 4 ) | ( 3 << 6 );
++  if( name && name->lpszShortName )
++  {
++    head.infoMask |= DPLAYI_SUPERPACKEDPLAYER_SHORT_NAME_PRESENT;
++    shortSize = ( lstrlenW( name->lpszShortName ) + 1 ) * sizeof( WCHAR );
++  }
++  if( name && name->lpszLongName )
++  {
++    head.infoMask |= DPLAYI_SUPERPACKEDPLAYER_LONG_NAME_PRESENT;
++    longSize = ( lstrlenW( name->lpszLongName ) + 1 ) * sizeof( WCHAR );
++  }
++  if( parent )
++    head.infoMask |= DPLAYI_SUPERPACKEDPLAYER_PARENT_ID_PRESENT;
++
++  head.size = sizeof( head ) + shortSize + longSize + 3 * sizeof( DWORD ) + dataSize + spSize
++              + idCount * sizeof( DPID ) + ( parent ? sizeof( DPID ) : 0 );
++
++  DP_SuperPackPut( st, &head, sizeof( head ) );
++  DP_SuperPackPut( st, name ? name->lpszShortName : NULL, shortSize );
++  DP_SuperPackPut( st, name ? name->lpszLongName : NULL, longSize );
++  DP_SuperPackDword( st, dataSize );
++  DP_SuperPackPut( st, data, dataSize );
++  DP_SuperPackDword( st, spSize );
++  DP_SuperPackPut( st, spData, spSize );
++  DP_SuperPackDword( st, idCount );
++  DP_SuperPackPut( st, ids, idCount * sizeof( DPID ) );
++  if( parent )
++    DP_SuperPackPut( st, &parent, sizeof( DPID ) );
++
++  if( st->out && st->size - start != head.size )
++    ERR( "packed size mismatch\n" );
++  st->count++;
++}
++
++static void DP_SuperPackGroups( IDirectPlayImpl *This, struct SuperPackState *st, lpGroupData group )
++{
++  lpGroupList glist;
++
++  for( glist = DPQ_FIRST( group->groups ); glist; glist = DPQ_NEXT( glist->groups ) )
++  {
++    lpGroupData g = glist->lpGData;
++    lpPlayerList plist;
++    DPID *ids;
++    DWORD n = 0;
++
++    for( plist = DPQ_FIRST( g->players ); plist; plist = DPQ_NEXT( plist->players ) )
++      n++;
++    ids = calloc( n + 1, sizeof( DPID ) );
++    if( !ids )
++      continue;
++    n = 0;
++    for( plist = DPQ_FIRST( g->players ); plist; plist = DPQ_NEXT( plist->players ) )
++      ids[ n++ ] = plist->lpPData->dpid;
++
++    DP_SuperPackEntry( This, st, g->dpid, g->dwFlags, g->name, g->lpRemoteData, g->dwRemoteDataSize,
++                       ids, n, g->parent, TRUE );
++    free( ids );
++    DP_SuperPackGroups( This, st, g );
++  }
++}
++
++/* The reply to a join request: every player and group of the session. *reply gets room for the service
++ * provider's header in front. */
++static HRESULT DP_BuildSuperEnumPlayersReply( IDirectPlayImpl *This, void **reply, DWORD *replySize )
++{
++  struct SuperPackState st = { 0 };
++  DPSP_MSG_SUPERENUMPLAYERSREPLY *msg;
++  DWORD playerCount = 0, groupCount, pass;
++  DWORD headerSize = This->dp2->spData.dwSPHeaderSize;
++  char *buffer = NULL;
++
++  for( pass = 0; pass < 2; pass++ )
++  {
++    lpPlayerList plist;
++    DWORD total = 0;
++
++    st.size = sizeof( *msg );
++    st.count = 0;
++    st.out = buffer ? buffer + headerSize : NULL;
++
++    for( plist = DPQ_FIRST( This->dp2->lpSysGroup->players ); plist; plist = DPQ_NEXT( plist->players ) )
++    {
++      lpPlayerData p = plist->lpPData;
++      DP_SuperPackEntry( This, &st, p->dpid, p->dwFlags, p->name, p->lpRemoteData, p->dwRemoteDataSize,
++                         NULL, 0, 0, FALSE );
++    }
++    playerCount = st.count;
++    DP_SuperPackGroups( This, &st, This->dp2->lpSysGroup );
++    groupCount = st.count - playerCount;
++    total = st.size;
++
++    if( !pass )
++    {
++      buffer = calloc( 1, headerSize + total );
++      if( !buffer )
++        return DPERR_OUTOFMEMORY;
++      *replySize = headerSize + total;
++    }
++  }
++
++  msg = (DPSP_MSG_SUPERENUMPLAYERSREPLY *)( buffer + headerSize );
++  msg->envelope.dwMagic = DPMSGMAGIC_DPLAYMSG;
++  msg->envelope.wCommandId = DPMSGCMD_SUPERENUMPLAYERSREPLY;
++  msg->envelope.wVersion = DPMSGVER_DP6;
++  msg->playerCount = playerCount;
++  msg->groupCount = groupCount;
++  msg->packedOffset = sizeof( *msg );
++
++  *reply = buffer;
++  return DP_OK;
++}
++
++static HRESULT DP_BuildAddPlayerNack( IDirectPlayImpl *This, HRESULT error, void **reply, DWORD *replySize )
++{
++  DWORD headerSize = This->dp2->spData.dwSPHeaderSize;
++  DPSP_MSG_ADDFORWARDREPLY *msg;
++
++  *replySize = headerSize + sizeof( *msg );
++  *reply = calloc( 1, *replySize );
++  if( !*reply )
++    return DPERR_OUTOFMEMORY;
++  msg = (DPSP_MSG_ADDFORWARDREPLY *)( (char *)*reply + headerSize );
++  msg->envelope.dwMagic = DPMSGMAGIC_DPLAYMSG;
++  msg->envelope.wCommandId = DPMSGCMD_FORWARDADDPLAYERNACK;
++  msg->envelope.wVersion = DPMSGVER_DP6;
++  msg->error = error;
++  return DP_OK;
++}
++
++/* A computer that opened the session asks the host (the name server) to add its system player. The host
++ * lets the other computers know, adds the player and answers with the players and groups there are. */
++static HRESULT DP_HandleForwardAddPlayer( IDirectPlayImpl *This, void *messageBody, DWORD size,
++                                          void *messageHeader, void **reply, DWORD *replySize )
++{
++  const DPMSG_FORWARDADDPLAYER *msg = messageBody;
++  DPPLAYERINFO playerInfo;
++  DWORD offset;
++  HRESULT hr;
++
++  if( size < sizeof( *msg ) || msg->createOffset > size )
++    return DPERR_GENERIC;
++
++  offset = msg->createOffset;
++  hr = DP_MSG_ReadPackedPlayer( messageBody, &offset, size, &playerInfo );
++  if( FAILED( hr ) )
++    return hr;
++
++  EnterCriticalSection( &This->lock );
++
++  if( !This->dp2->bConnectionOpen )
++  {
++    LeaveCriticalSection( &This->lock );
++    return DP_OK;
++  }
++
++  if( This->dp2->lpSessionDesc->dwFlags & DPSESSION_NEWPLAYERSDISABLED )
++    hr = DP_BuildAddPlayerNack( This, DPERR_NONEWPLAYERS, reply, replySize );
++  else if( This->dp2->lpSessionDesc->dwMaxPlayers &&
++           This->dp2->lpSessionDesc->dwCurrentPlayers >= This->dp2->lpSessionDesc->dwMaxPlayers )
++    hr = DP_BuildAddPlayerNack( This, DPERR_CANTADDPLAYER, reply, replySize );
++  else if( DP_FindPlayer( This, playerInfo.id ) )
++    hr = DP_BuildAddPlayerNack( This, DPERR_CANTADDPLAYER, reply, replySize );
++  else
++  {
++    hr = DP_CreatePlayer( This, messageHeader, &playerInfo.id, &playerInfo.name, playerInfo.playerData,
++                          playerInfo.playerDataLength, playerInfo.spData, playerInfo.spDataLength,
++                          playerInfo.flags & ~DPLAYI_PLAYER_PLAYERLOCAL, NULL, NULL, FALSE );
++    if( SUCCEEDED( hr ) )
++    {
++      /* the other computers learn about the new one, and it learns about everybody */
++      DP_MSG_SendAddForward( This, playerInfo.id );
++      hr = DP_BuildSuperEnumPlayersReply( This, reply, replySize );
++    }
++    else
++      hr = DP_BuildAddPlayerNack( This, hr, reply, replySize );
++  }
++
++  LeaveCriticalSection( &This->lock );
++  return hr;
++}
++
+ /* *lplpReply will be non NULL iff there is something to reply */
+ HRESULT DP_HandleMessage( IDirectPlayImpl *This, void *messageBody,
+         DWORD dwMessageBodySize, void *messageHeader, WORD wCommandId, WORD wVersion,
+@@ -464,7 +692,7 @@
+     /* Name server needs to handle this request */
+     case DPMSGCMD_ENUMSESSIONSREQUEST:
+       /* Reply expected */
+-      NS_ReplyToEnumSessionsRequest( messageBody, lplpReply, lpdwMsgSize, This );
++      NS_ReplyToEnumSessionsRequest( messageBody, dwMessageBodySize, lplpReply, lpdwMsgSize, This );
+       break;
+ 
+     /* Name server needs to handle this request */
+@@ -618,6 +846,9 @@
+       break;
+ 
+     case DPMSGCMD_FORWARDADDPLAYER:
++      if( This->dp2->bHostInterface )
++        return DP_HandleForwardAddPlayer( This, messageBody, dwMessageBodySize, messageHeader,
++                                          lplpReply, lpdwMsgSize );
+       TRACE( "Sending message to self to get my addr\n" );
+       DP_MSG_ToSelf( This, 1 ); /* This is a hack right now */
+       break;
+@@ -644,6 +875,9 @@
+       break;
+     }
+ 
++    case DPMSGCMD_ADDFORWARDACK:
++      break;
++
+     case DPMSGCMD_ADDFORWARD: {
+       DPSP_MSG_ADDFORWARD *msg;
+       DPPLAYERINFO playerInfo;
+@@ -2138,10 +2372,7 @@
+   dwCreateFlags = dwFlags | DPLAYI_PLAYER_PLAYERLOCAL;
+ 
+   /* Verify we know how to handle all the flags */
+-  if( !( ( dwFlags & DPPLAYER_SERVERPLAYER ) ||
+-         ( dwFlags & DPPLAYER_SPECTATOR )
+-       )
+-    )
++  if( dwFlags & ~( DPPLAYER_SERVERPLAYER | DPPLAYER_SPECTATOR ) )
+   {
+     /* Assume non fatal failure */
+     ERR( "unknown dwFlags = 0x%08lx\n", dwFlags );
+@@ -3781,6 +4012,9 @@
+       ERR( "Unable to set session desc: %s\n", DPLAYX_HresultToString( hr ) );
+       return hr;
+     }
++
++    /* every session has an instance of its own, so that sessions of the same game can be told apart */
++    CoCreateGuid( &This->dp2->lpSessionDesc->guidInstance );
+   }
+   else
+   {
+@@ -3806,6 +4040,7 @@
+ 
+     free( This->dp2->lpSessionDesc );
+     This->dp2->lpSessionDesc = DP_DuplicateSessionDesc( sessionDesc, bAnsi, bAnsi );
++    This->dp2->bSessionDescAnsi = bAnsi;
+     if ( !This->dp2->lpSessionDesc )
+       return DPERR_OUTOFMEMORY;
+   }
+@@ -3925,7 +4160,7 @@
+   }
+   else if( dwFlags & DPOPEN_CREATE )
+   {
+-    DWORD createFlags = DPLAYI_PLAYER_APPSERVER | DPLAYI_PLAYER_PLAYERLOCAL;
++    DWORD createFlags = DPLAYI_PLAYER_SYSPLAYER | DPLAYI_PLAYER_NAMESRVR | DPLAYI_PLAYER_PLAYERLOCAL;
+ 
+     This->dp2->systemPlayerId = DP_NextObjectId();
+ 
+@@ -4503,6 +4738,7 @@
+   free( This->dp2->lpSessionDesc );
+ 
+   This->dp2->lpSessionDesc = lpTempSessDesc;
++  This->dp2->bSessionDescAnsi = bAnsi;
+ 
+   /* If this is an external invocation of the interface, we should be
+    * letting everyone know that things have changed. Otherwise this is
+diff --git a/dlls/dplayx/dplayx_messages.c b/dlls/dplayx/dplayx_messages.c
+--- a/dlls/dplayx/dplayx_messages.c
++++ b/dlls/dplayx/dplayx_messages.c
+@@ -915,6 +915,97 @@
+   return DP_OK;
+ }
+ 
++/* The session host tells the other computers that the system player newId joined: they add it to what they
++ * know (and acknowledge). The player's service provider data, with its address, is what lets them reach it. */
++HRESULT DP_MSG_SendAddForward( IDirectPlayImpl *This, DPID newId )
++{
++  lpPlayerList plist, nlist = NULL;
++  DPLAYI_PACKEDPLAYER playerInfo;
++  DPSP_MSG_ADDFORWARD msg;
++  void *spData = NULL;
++  DWORD spSize = 0, shortSize = 0, longSize = 0, dataSize;
++  HRESULT hr = DP_OK;
++
++  for( plist = DPQ_FIRST( This->dp2->lpSysGroup->players ); plist; plist = DPQ_NEXT( plist->players ) )
++    if( plist->lpPData->dpid == newId )
++      nlist = plist;
++  if( !nlist )
++    return DPERR_INVALIDPLAYER;
++
++  if( FAILED( IDirectPlaySP_GetSPPlayerData( This->dp2->spData.lpISP, newId, &spData, &spSize,
++                                             DPSET_REMOTE ) ) )
++    spSize = 0;
++  if( nlist->lpPData->name && nlist->lpPData->name->lpszShortName )
++    shortSize = ( lstrlenW( nlist->lpPData->name->lpszShortName ) + 1 ) * sizeof( WCHAR );
++  if( nlist->lpPData->name && nlist->lpPData->name->lpszLongName )
++    longSize = ( lstrlenW( nlist->lpPData->name->lpszLongName ) + 1 ) * sizeof( WCHAR );
++  dataSize = nlist->lpPData->dwRemoteDataSize;
++
++  msg.envelope.dwMagic = DPMSGMAGIC_DPLAYMSG;
++  msg.envelope.wCommandId = DPMSGCMD_ADDFORWARD;
++  msg.envelope.wVersion = DPMSGVER_DP6;
++  msg.toId = 0;
++  msg.playerId = newId;
++  msg.groupId = 0;
++  msg.createOffset = sizeof( msg );
++  msg.passwordOffset = 0;
++
++  playerInfo.size = sizeof( playerInfo ) + shortSize + longSize + spSize + dataSize;
++  playerInfo.flags = nlist->lpPData->dwFlags & ~DPLAYI_PLAYER_PLAYERLOCAL;
++  playerInfo.id = newId;
++  playerInfo.shortNameLength = shortSize;
++  playerInfo.longNameLength = longSize;
++  playerInfo.spDataLength = spSize;
++  playerInfo.playerDataLength = dataSize;
++  playerInfo.playerCount = 0;
++  playerInfo.systemPlayerId = newId;
++  playerInfo.fixedSize = sizeof( playerInfo );
++  playerInfo.version = DPMSGVER_DP6;
++  playerInfo.parentId = 0;
++
++  for( plist = DPQ_FIRST( This->dp2->lpSysGroup->players ); plist; plist = DPQ_NEXT( plist->players ) )
++  {
++    lpPlayerData p = plist->lpPData;
++    SGBUFFER buffers[ 7 ] = { 0 };
++    UCHAR reserved[ 6 ] = { 0 };
++    DPSP_SENDEXDATA data = { 0 };
++
++    if( p->dpid == newId || ( p->dwFlags & DPLAYI_PLAYER_PLAYERLOCAL ) ||
++        !( p->dwFlags & DPLAYI_PLAYER_SYSPLAYER ) )
++      continue;
++
++    buffers[ 0 ].len = This->dp2->spData.dwSPHeaderSize;
++    buffers[ 1 ].len = sizeof( msg );
++    buffers[ 1 ].pData = (UCHAR *)&msg;
++    buffers[ 2 ].len = sizeof( playerInfo );
++    buffers[ 2 ].pData = (UCHAR *)&playerInfo;
++    buffers[ 3 ].len = shortSize;
++    buffers[ 3 ].pData = (UCHAR *)nlist->lpPData->name->lpszShortName;
++    buffers[ 4 ].len = longSize;
++    buffers[ 4 ].pData = (UCHAR *)nlist->lpPData->name->lpszLongName;
++    buffers[ 5 ].len = spSize;
++    buffers[ 5 ].pData = spData;
++    buffers[ 6 ].len = dataSize;
++    buffers[ 6 ].pData = nlist->lpPData->lpRemoteData;
++    (void)reserved;
++
++    data.lpISP = This->dp2->spData.lpISP;
++    data.dwFlags = DPSEND_GUARANTEED;
++    data.idPlayerTo = p->dpid;
++    data.idPlayerFrom = This->dp2->systemPlayerId;
++    data.lpSendBuffers = buffers;
++    data.cBuffers = ARRAYSIZE( buffers );
++    data.dwMessageSize = DP_MSG_ComputeMessageSize( data.lpSendBuffers, data.cBuffers );
++    data.bSystemMessage = TRUE;
++
++    hr = (*This->dp2->spData.lpCB->SendEx)( &data );
++    if( FAILED( hr ) )
++      WARN( "forwarding the new player to 0x%08lx failed: %s\n", p->dpid, DPLAYX_HresultToString( hr ) );
++  }
++
++  return DP_OK;
++}
++
+ HRESULT DP_MSG_SendAddForwardAck( IDirectPlayImpl *This, DPID id )
+ {
+   SGBUFFER buffers[ 2 ] = { 0 };
+diff --git a/dlls/dplayx/dplayx_messages.h b/dlls/dplayx/dplayx_messages.h
+--- a/dlls/dplayx/dplayx_messages.h
++++ b/dlls/dplayx/dplayx_messages.h
+@@ -61,6 +61,7 @@
+                                      DPID groupId );
+ HRESULT DP_MSG_SendPingReply( IDirectPlayImpl *This, DPID toId, DPID fromId, DWORD tickCount );
+ HRESULT DP_MSG_SendAddForwardAck( IDirectPlayImpl *This, DPID id );
++HRESULT DP_MSG_SendAddForward( IDirectPlayImpl *This, DPID newId );
+ 
+ void DP_MSG_ReplyReceived( IDirectPlayImpl *This, WORD wCommandId,
+                            LPCVOID lpMsgBody, DWORD dwMsgBodySize,
+diff --git a/dlls/dplayx/dplay_global.h b/dlls/dplayx/dplay_global.h
+--- a/dlls/dplayx/dplay_global.h
++++ b/dlls/dplayx/dplay_global.h
+@@ -187,6 +187,7 @@
+   DPID systemPlayerId;
+ 
+   LPDPSESSIONDESC2 lpSessionDesc;
++  BOOL bSessionDescAnsi; /* lpSessionDesc strings are ANSI (else Unicode) */
+ 
+   /* I/O Msg queues */
+   DPQ_HEAD( DPMSG ) receiveMsgs; /* Msg receive queue */
+diff --git a/dlls/dplayx/name_server.c b/dlls/dplayx/name_server.c
+--- a/dlls/dplayx/name_server.c
++++ b/dlls/dplayx/name_server.c
+@@ -21,6 +21,8 @@
+ 
+ #include <stdarg.h>
+ #include <string.h>
++#include <wchar.h>
++#include <stdlib.h>
+ 
+ #include "windef.h"
+ #include "winbase.h"
+@@ -357,36 +359,100 @@
+ }
+ 
+ /* NAME SERVER Message stuff */
+-void NS_ReplyToEnumSessionsRequest( const void *lpcMsg, void **lplpReplyData, DWORD *lpdwReplySize,
+-        IDirectPlayImpl *lpDP )
++/* Answers an enumeration request, unless the session is not one the requester asked for. */
++void NS_ReplyToEnumSessionsRequest( const void *lpcMsg, DWORD msgSize, void **lplpReplyData,
++        DWORD *lpdwReplySize, IDirectPlayImpl *lpDP )
+ {
++  const DPMSG_ENUMSESSIONSREQUEST *request = lpcMsg;
++  const DPSESSIONDESC2 *session = lpDP->dp2->lpSessionDesc;
+   LPDPMSG_ENUMSESSIONSREPLY rmsg;
+-  DWORD dwVariableSize;
++  const WCHAR *requestPassword = NULL;
++  WCHAR *sessionPassword = NULL, *name = NULL;
++  BOOL match, ansi = lpDP->dp2->bSessionDescAnsi;
+   DWORD dwVariableLen;
+-  /* LPCDPMSG_ENUMSESSIONSREQUEST msg = (LPDPMSG_ENUMSESSIONSREQUEST)lpcMsg; */
+ 
+-  /* FIXME: Should handle ANSI or WIDECHAR input. Currently just ANSI input */
+-  FIXME( ": few fixed + need to check request for response, might need UNICODE input ability.\n" );
++  *lplpReplyData = NULL;
++  *lpdwReplySize = 0;
+ 
+-  dwVariableLen = MultiByteToWideChar( CP_ACP, 0,
+-                                       lpDP->dp2->lpSessionDesc->lpszSessionNameA,
+-                                       -1, NULL, 0 );
+-  dwVariableSize = dwVariableLen * sizeof( WCHAR );
+-
+-  *lpdwReplySize = lpDP->dp2->spData.dwSPHeaderSize +
+-                     sizeof( *rmsg ) + dwVariableSize;
+-  *lplpReplyData = calloc( 1, *lpdwReplySize );
+-
+-  rmsg = (LPDPMSG_ENUMSESSIONSREPLY)( (BYTE*)*lplpReplyData +
+-                                             lpDP->dp2->spData.dwSPHeaderSize);
+-
+-  rmsg->envelope.dwMagic    = DPMSGMAGIC_DPLAYMSG;
+-  rmsg->envelope.wCommandId = DPMSGCMD_ENUMSESSIONSREPLY;
+-  rmsg->envelope.wVersion   = DPMSGVER_DP6;
+-
+-  CopyMemory( &rmsg->sd, lpDP->dp2->lpSessionDesc,
+-              lpDP->dp2->lpSessionDesc->dwSize );
+-  rmsg->dwUnknown = 0x0000005c;
+-  MultiByteToWideChar( CP_ACP, 0, lpDP->dp2->lpSessionDesc->lpszSessionNameA, -1,
+-                       (LPWSTR)(rmsg+1), dwVariableLen );
++  if( msgSize < sizeof( *request ) || !session || !lpDP->dp2->bConnectionOpen )
++    return;
++
++  /* only the session's game, unless the request is for every game */
++  if( !IsEqualGUID( &request->guidApplication, &GUID_NULL ) &&
++      !IsEqualGUID( &request->guidApplication, &session->guidApplication ) )
++    return;
++
++  if( request->passwordOffset && request->passwordOffset < msgSize &&
++      wcsnlen( (const WCHAR *)( (const char *)request + request->passwordOffset ),
++               ( msgSize - request->passwordOffset ) / sizeof( WCHAR ) ) <
++      ( msgSize - request->passwordOffset ) / sizeof( WCHAR ) )
++    requestPassword = (const WCHAR *)( (const char *)request + request->passwordOffset );
++
++  if( ansi )
++  {
++    if( session->lpszPasswordA )
++    {
++      int len = MultiByteToWideChar( CP_ACP, 0, session->lpszPasswordA, -1, NULL, 0 );
++      sessionPassword = calloc( len + 1, sizeof( WCHAR ) );
++      MultiByteToWideChar( CP_ACP, 0, session->lpszPasswordA, -1, sessionPassword, len );
++    }
++    if( session->lpszSessionNameA )
++    {
++      int len = MultiByteToWideChar( CP_ACP, 0, session->lpszSessionNameA, -1, NULL, 0 );
++      name = calloc( len + 1, sizeof( WCHAR ) );
++      MultiByteToWideChar( CP_ACP, 0, session->lpszSessionNameA, -1, name, len );
++    }
++  }
++  else
++  {
++    if( session->lpszPassword )
++      sessionPassword = wcsdup( session->lpszPassword );
++    if( session->lpszSessionName )
++      name = wcsdup( session->lpszSessionName );
++  }
++
++  match = TRUE;
++  if( sessionPassword && sessionPassword[ 0 ] )
++  {
++    BOOL passwordMatches = requestPassword && !wcscmp( requestPassword, sessionPassword );
++
++    /* a private session is only shown to those who know the password */
++    if( ( session->dwFlags & DPSESSION_PRIVATE ) && !passwordMatches )
++      match = FALSE;
++    /* a protected one is shown to those who ask for passworded sessions or have it */
++    else if( !( request->dwFlags & DPENUMSESSIONS_PASSWORDREQUIRED ) && !passwordMatches )
++      match = FALSE;
++  }
++  if( match && ( request->dwFlags & DPENUMSESSIONS_AVAILABLE ) )
++  {
++    if( session->dwFlags & DPSESSION_NEWPLAYERSDISABLED )
++      match = FALSE;
++    else if( session->dwMaxPlayers && session->dwCurrentPlayers >= session->dwMaxPlayers )
++      match = FALSE;
++  }
++
++  if( match )
++  {
++    dwVariableLen = name ? wcslen( name ) + 1 : 1;
++    *lpdwReplySize = lpDP->dp2->spData.dwSPHeaderSize + sizeof( *rmsg ) + dwVariableLen * sizeof( WCHAR );
++    *lplpReplyData = calloc( 1, *lpdwReplySize );
++
++    rmsg = (LPDPMSG_ENUMSESSIONSREPLY)( (BYTE*)*lplpReplyData + lpDP->dp2->spData.dwSPHeaderSize );
++
++    rmsg->envelope.dwMagic    = DPMSGMAGIC_DPLAYMSG;
++    rmsg->envelope.wCommandId = DPMSGCMD_ENUMSESSIONSREPLY;
++    rmsg->envelope.wVersion   = DPMSGVER_DP6;
++
++    CopyMemory( &rmsg->sd, session, session->dwSize );
++    rmsg->sd.lpszSessionName = NULL;
++    rmsg->sd.lpszPassword = NULL;
++    if( sessionPassword && sessionPassword[ 0 ] )
++      rmsg->sd.dwFlags |= DPSESSION_PASSWORDREQUIRED;
++    rmsg->dwUnknown = 0x0000005c;
++    if( name )
++      memcpy( rmsg + 1, name, dwVariableLen * sizeof( WCHAR ) );
++  }
++
++  free( sessionPassword );
++  free( name );
+ }
+diff --git a/dlls/dplayx/name_server.h b/dlls/dplayx/name_server.h
+--- a/dlls/dplayx/name_server.h
++++ b/dlls/dplayx/name_server.h
+@@ -36,7 +36,7 @@
+                                        LPVOID lpNSInfo );
+ void NS_SetLocalAddr( LPVOID lpNSInfo, LPCVOID lpHdr, DWORD dwHdrSize );
+ 
+-void NS_ReplyToEnumSessionsRequest( LPCVOID lpcMsg,
++void NS_ReplyToEnumSessionsRequest( LPCVOID lpcMsg, DWORD msgSize,
+                                     LPVOID* lplpReplyData,
+                                     LPDWORD lpdwReplySize,
+                                     IDirectPlayImpl *lpDP );
+diff --git a/dlls/dplayx/dplaysp.c b/dlls/dplayx/dplaysp.c
+--- a/dlls/dplayx/dplaysp.c
++++ b/dlls/dplayx/dplaysp.c
+@@ -276,6 +276,8 @@
+     {
+       ERR( "Reply failed %s\n", DPLAYX_HresultToString(hr) );
+     }
++
++    free( data.lpMessage );
+   }
+ 
+   return hr;
