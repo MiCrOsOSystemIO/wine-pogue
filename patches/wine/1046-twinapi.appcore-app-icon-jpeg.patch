@@ -1,0 +1,182 @@
+Subject: twinapi.appcore: the app window icon from a JPEG logo
+
+Some Store apps (Candy Crush Saga) name JPEG logos in the manifest (Square44x44Logo.jpg) and the package holds only
+.jpg scale variants, so no icon was found and the taskbar showed the default one. The icon search now also accepts
+.jpg/.jpeg variants. They are decoded with WIC (converted to 32-bit BGRA, scaled to the wanted size) and made into an
+icon with CreateIconIndirect; PNG logos still go through CreateIconFromResourceEx as before.
+diff --git a/dlls/twinapi.appcore/app_icon.c b/dlls/twinapi.appcore/app_icon.c
+--- a/dlls/twinapi.appcore/app_icon.c
++++ b/dlls/twinapi.appcore/app_icon.c
+@@ -19,6 +19,7 @@
+ 
+ #include "private.h"
+ #include "appmodel.h"
++#include "wincodec.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(twinapi);
+ 
+@@ -33,7 +34,8 @@
+ struct icon_candidate
+ {
+     WCHAR path[MAX_PATH];
+-    UINT size;   /* pixel width, from the PNG header */
++    UINT size;   /* pixel width, from the PNG header or WIC */
++    BOOL png;    /* else a JPEG or another format WIC decodes */
+     int rank;    /* 2 unplated, 1 plain, 0 light-unplated */
+ };
+ 
+@@ -55,6 +57,105 @@
+     return width;
+ }
+ 
++static BOOL is_png_path( const WCHAR *path )
++{
++    size_t len = wcslen( path );
++    return len >= 4 && !wcsicmp( path + len - 4, L".png" );
++}
++
++static BOOL wic_frame( const WCHAR *path, IWICImagingFactory **factory, IWICBitmapFrameDecode **frame )
++{
++    IWICBitmapDecoder *decoder;
++    HRESULT hr;
++
++    CoInitializeEx( NULL, COINIT_APARTMENTTHREADED );
++    if (FAILED(CoCreateInstance( &CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory,
++                                 (void **)factory ))) return FALSE;
++    hr = IWICImagingFactory_CreateDecoderFromFilename( *factory, path, NULL, GENERIC_READ,
++                                                       WICDecodeMetadataCacheOnDemand, &decoder );
++    if (SUCCEEDED(hr))
++    {
++        hr = IWICBitmapDecoder_GetFrame( decoder, 0, frame );
++        IWICBitmapDecoder_Release( decoder );
++    }
++    if (FAILED(hr)) IWICImagingFactory_Release( *factory );
++    return SUCCEEDED(hr);
++}
++
++/* pixel width of a JPEG (or any other format WIC decodes) */
++static UINT wic_width( const WCHAR *path )
++{
++    IWICImagingFactory *factory;
++    IWICBitmapFrameDecode *frame;
++    UINT width = 0, height;
++
++    if (!wic_frame( path, &factory, &frame )) return 0;
++    if (FAILED(IWICBitmapFrameDecode_GetSize( frame, &width, &height ))) width = 0;
++    IWICBitmapFrameDecode_Release( frame );
++    IWICImagingFactory_Release( factory );
++    return width;
++}
++
++/* an icon from a JPEG (or any other format WIC decodes), scaled to size pixels square */
++static HICON load_wic_icon( const WCHAR *path, UINT size )
++{
++    IWICImagingFactory *factory;
++    IWICBitmapFrameDecode *frame;
++    IWICFormatConverter *converter;
++    IWICBitmapSource *source;
++    IWICBitmapScaler *scaler;
++    ICONINFO info = {0};
++    BITMAPINFO bi = {{ sizeof(BITMAPINFOHEADER), size, -(int)size, 1, 32, BI_RGB }};
++    HICON icon = NULL;
++    UINT width, height;
++    void *bits;
++    HDC hdc;
++
++    if (!wic_frame( path, &factory, &frame )) return NULL;
++    if (SUCCEEDED(IWICImagingFactory_CreateFormatConverter( factory, &converter )))
++    {
++        if (SUCCEEDED(IWICFormatConverter_Initialize( converter, (IWICBitmapSource *)frame, &GUID_WICPixelFormat32bppBGRA,
++                                                      WICBitmapDitherTypeNone, NULL, 0.0, WICBitmapPaletteTypeCustom )))
++        {
++            source = (IWICBitmapSource *)converter;
++            IWICBitmapSource_GetSize( source, &width, &height );
++            if ((width != size || height != size) &&
++                SUCCEEDED(IWICImagingFactory_CreateBitmapScaler( factory, &scaler )))
++            {
++                if (SUCCEEDED(IWICBitmapScaler_Initialize( scaler, source, size, size, WICBitmapInterpolationModeFant )))
++                    source = (IWICBitmapSource *)scaler;
++                else IWICBitmapScaler_Release( scaler ), scaler = NULL;
++            }
++            else scaler = NULL;
++
++            hdc = GetDC( NULL );
++            info.hbmColor = CreateDIBSection( hdc, &bi, DIB_RGB_COLORS, &bits, NULL, 0 );
++            ReleaseDC( NULL, hdc );
++            info.hbmMask = CreateBitmap( size, size, 1, 1, NULL );
++            if (info.hbmColor && info.hbmMask &&
++                SUCCEEDED(IWICBitmapSource_CopyPixels( source, NULL, size * 4, size * size * 4, bits )))
++            {
++                info.fIcon = TRUE;
++                icon = CreateIconIndirect( &info );
++            }
++            if (info.hbmColor) DeleteObject( info.hbmColor );
++            if (info.hbmMask) DeleteObject( info.hbmMask );
++            if (scaler) IWICBitmapScaler_Release( scaler );
++        }
++        IWICFormatConverter_Release( converter );
++    }
++    IWICBitmapFrameDecode_Release( frame );
++    IWICImagingFactory_Release( factory );
++    return icon;
++}
++
++static HICON load_png_icon( const WCHAR *path, UINT size );
++
++static HICON load_icon( const WCHAR *path, UINT size )
++{
++    return is_png_path( path ) ? load_png_icon( path, size ) : load_wic_icon( path, size );
++}
++
+ static HICON load_png_icon( const WCHAR *path, UINT size )
+ {
+     LARGE_INTEGER file_size;
+@@ -131,7 +232,8 @@
+         /* exactly the image, or the image with qualifiers ("Logo.scale-200.png"), not "Logo2.png" */
+         name_len = wcslen( name );
+         if (name_len < base_len + 4 || wcsnicmp( name, base, base_len ) || name[base_len] != '.' ||
+-            wcsicmp( name + name_len - 4, L".png" ))
++            (wcsicmp( name + name_len - 4, L".png" ) && wcsicmp( name + name_len - 4, L".jpg" ) &&
++             wcsicmp( name + name_len - 5, L".jpeg" )))
+             continue;
+         swprintf( path, ARRAY_SIZE(path), L"%s%s", dir, name );
+         swprintf( qualifiers, ARRAY_SIZE(qualifiers), L"%s%s", folders, name + base_len );
+@@ -154,7 +256,7 @@
+     if (!(p = wcsrchr( dir, '\\' ))) return FALSE;
+     lstrcpynW( base, p + 1, ARRAY_SIZE(base) );
+     p[1] = 0;
+-    if ((p = wcsrchr( base, '.' )) && !wcsicmp( p, L".png" )) *p = 0;
++    if ((p = wcsrchr( base, '.' )) && (!wcsicmp( p, L".png" ) || !wcsicmp( p, L".jpg" ) || !wcsicmp( p, L".jpeg" ))) *p = 0;
+     scan_variants( dir, base, L"", 0, found, context );
+     return TRUE;
+ }
+@@ -172,7 +274,8 @@
+ 
+     if (wcsstr( qualifiers, L"contrast-" )) return;
+     lstrcpynW( cand.path, path, ARRAY_SIZE(cand.path) );
+-    if (!(cand.size = png_width( cand.path )) || cand.size > 256) return;
++    cand.png = is_png_path( cand.path );
++    if (!(cand.size = cand.png ? png_width( cand.path ) : wic_width( cand.path )) || cand.size > 256) return;
+     if (wcsstr( qualifiers, L"altform-lightunplated" )) cand.rank = 0;
+     else if (wcsstr( qualifiers, L"altform-unplated" )) cand.rank = 2;
+     else cand.rank = 1;
+@@ -197,8 +300,8 @@
+                 return;
+     if (!search.big_icon.size) return;
+     TRACE( "small icon %s (%u), big icon %s (%u).\n", debugstr_w(search.small_icon.path), search.small_icon.size, debugstr_w(search.big_icon.path), search.big_icon.size );
+-    icon_small = load_png_icon( search.small_icon.path, search.small_icon.size );
+-    icon_big = load_png_icon( search.big_icon.path, search.big_icon.size );
++    icon_small = load_icon( search.small_icon.path, search.small_icon.size );
++    icon_big = load_icon( search.big_icon.path, search.big_icon.size );
+     if (!icon_small && !icon_big)
+     {
+         WARN( "could not load the icons %s and %s.\n", debugstr_w(search.small_icon.path), debugstr_w(search.big_icon.path) );
+@@ -229,7 +332,7 @@
+     const WCHAR *q;
+     int scale;
+ 
+-    if (wcsstr( qualifiers, L"contrast-" )) return;
++    if (wcsstr( qualifiers, L"contrast-" ) || !is_png_path( path )) return;
+     scale = (q = wcsstr( qualifiers, L"scale-" )) ? wcstol( q + 6, NULL, 10 ) : 100;
+     if (scale <= 0) return;
+     if (!search->best_scale || scale_better( scale, search->best_scale, search->want ))
