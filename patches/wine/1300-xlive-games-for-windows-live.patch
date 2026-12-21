@@ -10,89 +10,6 @@ XSession / XLocator sessions are announced over UDP (port 47640) and found betwe
 network. Winsock is forwarded to ws2_32. It is used where a game's xlive is overridden to builtin (xlive=b); the game's
 own licence or key check is not touched. WINE_UWP_GFWL_FAKE=0 makes it report no sign-in. The functions are
 exported by ordinal.
-
-diff --git a/dlls/xlive/Makefile.in b/dlls/xlive/Makefile.in
-new file mode 100644
---- /dev/null
-+++ b/dlls/xlive/Makefile.in
-@@ -0,0 +1,9 @@
-+MODULE    = xlive.dll
-+IMPORTS   = ws2_32 iphlpapi advapi32 user32 shell32 combase ole32 shlwapi uuid
-+PARENTSRC = ../twinapi.appcore
-+
-+SOURCES = \
-+	main.c \
-+	net.c \
-+	session.c \
-+	xbox_identity.c
-diff --git a/dlls/xlive/private.h b/dlls/xlive/private.h
-new file mode 100644
---- /dev/null
-+++ b/dlls/xlive/private.h
-@@ -0,0 +1,63 @@
-+/* Games for Windows Live (xlive.dll) for wine-pogue: the PC games of 2008-2014 that call it start and play offline.
-+ * The player is signed in to a local profile (the offline Xbox identity: WINE_UWP_GAMERTAG, WINE_UWP_XUID), saves are
-+ * protected with a local key, profile settings and achievements are kept on this computer, and sessions are found
-+ * between wine-pogue players on the local network. Nothing contacts Microsoft's servers. The exports are by ordinal,
-+ * see xlive.spec for the ordinals. */
-+#ifndef __WINE_XLIVE_PRIVATE_H
-+#define __WINE_XLIVE_PRIVATE_H
-+
-+#include <stdarg.h>
-+#include <stddef.h>
-+#include <stdio.h>
-+#include <stdlib.h>
-+#include <string.h>
-+#include <wchar.h>
-+#include <time.h>
-+#include "windef.h"
-+#include "winbase.h"
-+#include "winerror.h"
-+#include "winnls.h"
-+#include "winuser.h"
-+#include "objbase.h"
-+#include "wine/debug.h"
-+#include "wine/list.h"
-+
-+#define XLIVE_ERR_NOT_LOGGED_ON 0x80151802   /* ERROR_NOT_LOGGED_ON: no sign-in */
-+
-+typedef UINT64 DECLSPEC_ALIGN(8) XUID_T;
-+
-+#pragma pack(push, 1)
-+typedef struct { BYTE ab[8]; } XNKID_T;
-+typedef struct { BYTE ab[16]; } XNKEY_T;
-+typedef struct { DWORD ina; DWORD inaOnline; WORD wPortOnline; BYTE abEnet[6]; BYTE abOnline[20]; } XNADDR_T;
-+typedef struct { XNKID_T sessionID; XNADDR_T hostAddress; XNKEY_T keyExchangeKey; } XSESSION_INFO_T;
-+#pragma pack(pop)
-+
-+/* XOVERLAPPED, as the x86 title sees it: InternalLow is the result, 996 while pending */
-+typedef struct _XOVERLAPPED_T
-+{
-+    ULONG_PTR InternalLow, InternalHigh, InternalContext;
-+    HANDLE hEvent;
-+    void (WINAPI *pCompletionRoutine)(DWORD, DWORD, struct _XOVERLAPPED_T *);
-+    DWORD_PTR dwCompletionContext;
-+    DWORD dwExtendedError;
-+} XOVERLAPPED_T;
-+
-+BOOL xlive_fake_enabled(void);
-+DWORD xlive_finish(XOVERLAPPED_T *ov, DWORD result, DWORD transferred);   /* result for the call: ERROR_IO_PENDING with an overlapped */
-+UINT64 xlive_xuid(void);
-+const char *xlive_name(void);
-+void xlive_data_dir(WCHAR *out, DWORD count, const WCHAR *file);
-+void xlive_make_dirs(WCHAR *path);
-+BYTE *xlive_read_file(const WCHAR *path, DWORD *size);
-+BOOL xlive_write_file(const WCHAR *path, const void *data, DWORD size);
-+
-+/* net.c */
-+void xlive_get_xnaddr(XNADDR_T *addr);
-+HANDLE xlive_make_enum(DWORD item_size, DWORD count, const void *items);
-+
-+/* session.c */
-+void xlive_lan_start(void);
-+void xlive_lan_stop(void);
-+
-+#endif
 diff --git a/dlls/xlive/main.c b/dlls/xlive/main.c
 new file mode 100644
 --- /dev/null
@@ -856,6 +773,20 @@ new file mode 100644
 +    if (reason == DLL_PROCESS_ATTACH) DisableThreadLibraryCalls(inst);
 +    return TRUE;
 +}
+diff --git a/dlls/xlive/Makefile.in b/dlls/xlive/Makefile.in
+new file mode 100644
+--- /dev/null
++++ b/dlls/xlive/Makefile.in
+@@ -0,0 +1,9 @@
++MODULE    = xlive.dll
++IMPORTS   = ws2_32 iphlpapi advapi32 user32 shell32 combase ole32 shlwapi uuid
++PARENTSRC = ../twinapi.appcore
++
++SOURCES = \
++	main.c \
++	net.c \
++	session.c \
++	xbox_identity.c
 diff --git a/dlls/xlive/net.c b/dlls/xlive/net.c
 new file mode 100644
 --- /dev/null
@@ -1035,6 +966,74 @@ new file mode 100644
 +}
 +
 +INT WINAPI XNetDnsRelease(struct dns *d) { free(d); return 0; }
+diff --git a/dlls/xlive/private.h b/dlls/xlive/private.h
+new file mode 100644
+--- /dev/null
++++ b/dlls/xlive/private.h
+@@ -0,0 +1,63 @@
++/* Games for Windows Live (xlive.dll) for wine-pogue: the PC games of 2008-2014 that call it start and play offline.
++ * The player is signed in to a local profile (the offline Xbox identity: WINE_UWP_GAMERTAG, WINE_UWP_XUID), saves are
++ * protected with a local key, profile settings and achievements are kept on this computer, and sessions are found
++ * between wine-pogue players on the local network. Nothing contacts Microsoft's servers. The exports are by ordinal,
++ * see xlive.spec for the ordinals. */
++#ifndef __WINE_XLIVE_PRIVATE_H
++#define __WINE_XLIVE_PRIVATE_H
++
++#include <stdarg.h>
++#include <stddef.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <wchar.h>
++#include <time.h>
++#include "windef.h"
++#include "winbase.h"
++#include "winerror.h"
++#include "winnls.h"
++#include "winuser.h"
++#include "objbase.h"
++#include "wine/debug.h"
++#include "wine/list.h"
++
++#define XLIVE_ERR_NOT_LOGGED_ON 0x80151802   /* ERROR_NOT_LOGGED_ON: no sign-in */
++
++typedef UINT64 DECLSPEC_ALIGN(8) XUID_T;
++
++#pragma pack(push, 1)
++typedef struct { BYTE ab[8]; } XNKID_T;
++typedef struct { BYTE ab[16]; } XNKEY_T;
++typedef struct { DWORD ina; DWORD inaOnline; WORD wPortOnline; BYTE abEnet[6]; BYTE abOnline[20]; } XNADDR_T;
++typedef struct { XNKID_T sessionID; XNADDR_T hostAddress; XNKEY_T keyExchangeKey; } XSESSION_INFO_T;
++#pragma pack(pop)
++
++/* XOVERLAPPED, as the x86 title sees it: InternalLow is the result, 996 while pending */
++typedef struct _XOVERLAPPED_T
++{
++    ULONG_PTR InternalLow, InternalHigh, InternalContext;
++    HANDLE hEvent;
++    void (WINAPI *pCompletionRoutine)(DWORD, DWORD, struct _XOVERLAPPED_T *);
++    DWORD_PTR dwCompletionContext;
++    DWORD dwExtendedError;
++} XOVERLAPPED_T;
++
++BOOL xlive_fake_enabled(void);
++DWORD xlive_finish(XOVERLAPPED_T *ov, DWORD result, DWORD transferred);   /* result for the call: ERROR_IO_PENDING with an overlapped */
++UINT64 xlive_xuid(void);
++const char *xlive_name(void);
++void xlive_data_dir(WCHAR *out, DWORD count, const WCHAR *file);
++void xlive_make_dirs(WCHAR *path);
++BYTE *xlive_read_file(const WCHAR *path, DWORD *size);
++BOOL xlive_write_file(const WCHAR *path, const void *data, DWORD size);
++
++/* net.c */
++void xlive_get_xnaddr(XNADDR_T *addr);
++HANDLE xlive_make_enum(DWORD item_size, DWORD count, const void *items);
++
++/* session.c */
++void xlive_lan_start(void);
++void xlive_lan_stop(void);
++
++#endif
 diff --git a/dlls/xlive/session.c b/dlls/xlive/session.c
 new file mode 100644
 --- /dev/null
@@ -1476,8 +1475,8 @@ diff --git a/dlls/xlive/xlive.spec b/dlls/xlive/xlive.spec
 new file mode 100644
 --- /dev/null
 +++ b/dlls/xlive/xlive.spec
-@@ -0,0 +1,253 @@
-+# Games for Windows Live (xlive.dll 3.4.18, 2010) exports 246 functions by ordinal only. The set of ordinals and each
+@@ -0,0 +1,255 @@
++# Games for Windows Live (xlive.dll 3.4.18, 2010; 3.5.95 of 2014 adds 5370 and 5371 and agrees on every other ordinal) exports 246 functions by ordinal only. The set of ordinals and each
 +# one's number of arguments (for most; marked below) come from xlive.dll. Their NAMES are not
 +# in it: they are fitted to the argument counts, so a name that is wrong makes a game call the
 +# wrong function. The ones not named here are stubs (Unknown<ordinal>) that take the right number of arguments and return
@@ -1730,3 +1729,5 @@ new file mode 100644
 +5375 stdcall -noname Unknown5375(long long long long long) xlive_stub5
 +5376 stdcall -noname Unknown5376(long long long long long long) xlive_stub6
 +5377 stdcall -noname Unknown5377(long long long long long long long) xlive_stub7
++5370 stdcall -noname Unknown5370(long long long long) xlive_stub4
++5371 stdcall -noname Unknown5371(long long long long) xlive_stub4
