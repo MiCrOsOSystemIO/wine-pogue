@@ -1,0 +1,2921 @@
+Subject: galaxy: an offline GOG Galaxy for games that use the Galaxy SDK
+
+GOG games ship their own Galaxy.dll / Galaxy64.dll, which talk to the Galaxy client and its service and fail without
+them. New builtin galaxy.dll (32-bit) and galaxy64.dll (64-bit; the same source, as the SDK's exports are the same) are
+loaded instead of the game's copies (ntdll's load order: builtin for both unless WINE_UWP_GOG_FAKE=0 or WINEDLLOVERRIDES
+says otherwise) and answer the SDK's C++ interfaces in the game's process: the player is signed in and online under
+WINE_UWP_GAMERTAG, stats and achievements are kept on this computer (WINE_UWP_GOG_DIR, default
+~/.local/share/wine-pogue/gog/<client id>, the offline Steam's file format), local files for IStorage, ICloudStorage does
+nothing, DLC is installed only when its goggame-<id>.info file is next to the game, and other wine-pogue players on the
+network can join the game's lobbies and send it peer-to-peer packets (UDP 47625 discovery and TCP links;
+WINE_UWP_GOG_LAN=0 turns that off). The places of the methods in the interfaces' tables differ between SDK versions
+(1.139 to 1.152.11 were read from their DLLs) and are chosen by the version text in the game's own Galaxy DLL. No GOG
+server is contacted.
+diff --git a/configure b/configure
+--- a/configure
++++ b/configure
+@@ -1199,6 +1199,8 @@
+ enable_gameinput
+ enable_gameux
+ enable_gamingtcui
++enable_galaxy
++enable_galaxy64
+ enable_gdi_exe16
+ enable_gdi32
+ enable_gdiplus
+@@ -22404,6 +22406,8 @@
+ wine_fn_config_makefile dlls/gameux enable_gameux
+ wine_fn_config_makefile dlls/gameux/tests enable_tests
+ wine_fn_config_makefile dlls/gamingtcui enable_gamingtcui
++wine_fn_config_makefile dlls/galaxy enable_galaxy
++wine_fn_config_makefile dlls/galaxy64 enable_galaxy64
+ wine_fn_config_makefile dlls/gdi.exe16 enable_gdi_exe16
+ wine_fn_config_makefile dlls/gdi32 enable_gdi32
+ wine_fn_config_makefile dlls/gdi32/tests enable_tests
+diff --git a/configure.ac b/configure.ac
+--- a/configure.ac
++++ b/configure.ac
+@@ -2702,6 +2702,8 @@
+ WINE_CONFIG_MAKEFILE(dlls/gameux)
+ WINE_CONFIG_MAKEFILE(dlls/gameux/tests)
+ WINE_CONFIG_MAKEFILE(dlls/gamingtcui)
++WINE_CONFIG_MAKEFILE(dlls/galaxy)
++WINE_CONFIG_MAKEFILE(dlls/galaxy64)
+ WINE_CONFIG_MAKEFILE(dlls/gdi.exe16)
+ WINE_CONFIG_MAKEFILE(dlls/gdi32)
+ WINE_CONFIG_MAKEFILE(dlls/gdi32/tests)
+diff --git a/dlls/galaxy/Makefile.in b/dlls/galaxy/Makefile.in
+new file mode 100644
+--- /dev/null
++++ b/dlls/galaxy/Makefile.in
+@@ -0,0 +1,7 @@
++MODULE    = galaxy.dll
++IMPORTS   = ws2_32 advapi32 user32
++ENABLE_ARCHS = i386
++
++SOURCES = \
++	galaxy.c \
++	glan.c
+diff --git a/dlls/galaxy/galaxy.c b/dlls/galaxy/galaxy.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/galaxy/galaxy.c
+@@ -0,0 +1,1218 @@
++/*
++ * An offline GOG Galaxy for games that use the Galaxy SDK. GOG games ship their own Galaxy.dll / Galaxy64.dll, which talks
++ * to the Galaxy client and its service; wine-pogue loads this builtin instead (the load order of galaxy and galaxy64 is
++ * builtin unless WINE_UWP_GOG_FAKE=0 or WINEDLLOVERRIDES says otherwise) and answers the SDK's C++ interfaces itself, in
++ * the game's process: the player is signed in and online under the offline Xbox player's name (WINE_UWP_GAMERTAG),
++ * stats and achievements are kept on this computer (the same files as the offline Steam: WINE_UWP_GOG_DIR, default
++ * ~/.local/share/wine-pogue/gog/<client id>), "cloud" storage does nothing, other wine-pogue players on the network can
++ * join the game's lobbies and send it peer-to-peer packets (glan.c). Nothing leaves the local network and no GOG server
++ * is contacted. Ownership is reported as it is: a DLC is installed only when its goggame-<id>.info file is next to the game.
++ *
++ * The SDK's interfaces are C++ classes with virtual methods: an object is a pointer to a table of function pointers, and
++ * a method's place in the table is what the game's headers say. The places differ a little between SDK versions (users,
++ * apps, stats and friends grew), so the version is read from the game's own Galaxy DLL (its "1.x.y.z" version text)
++ * and the places taken from the tables below, which were read from the SDKs 1.139 to 1.152.11. Methods that nothing here
++ * answers return 0.
++ */
++#include "private.h"
++
++#if defined(__x86_64__) || defined(__i386__)
++
++#include "winternl.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(galaxy);
++
++static CRITICAL_SECTION_DEBUG gx_cs_debug = { 0, 0, &gx_cs, { &gx_cs_debug.ProcessLocksList, &gx_cs_debug.ProcessLocksList },
++                                              0, 0, { (DWORD_PTR)(__FILE__ ": gx_cs") } };
++CRITICAL_SECTION gx_cs = { &gx_cs_debug, -1, 0, 0, 0, 0 };
++
++UINT64 gx_user_id;
++char gx_user_name[128] = "Player";
++UINT32 gx_client_hash;
++static char client_id[64];
++static char exe_dir[MAX_PATH * 3];
++static WCHAR data_root[MAX_PATH * 2];   /* \\?\unix\... of this game's folder */
++static BOOL initialized, signed_in, logged_on;
++static int sdk_minor, sdk_patch;   /* 1.<minor>.<patch>; 0 when not found */
++
++#define ID_USER ((UINT64)2 << 56)
++
++/* ---- helpers ---- */
++
++void *xalloc(SIZE_T size) { return HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size ? size : 1); }
++
++char *xstrdup(const char *s)
++{
++    char *r = xalloc(strlen(s) + 1);
++    strcpy(r, s);
++    return r;
++}
++
++BOOL env_get(const WCHAR *name, WCHAR *buf, DWORD count)
++{
++    DWORD n = GetEnvironmentVariableW(name, buf, count);
++    return n && n < count;
++}
++
++BOOL env_off(const WCHAR *name)
++{
++    WCHAR v[16];
++    return env_get(name, v, ARRAY_SIZE(v)) && (v[0] == '0' || !wcsicmp(v, L"off") || !wcsicmp(v, L"no"));
++}
++
++void utf8(const WCHAR *w, char *buf, int size) { WideCharToMultiByte(CP_UTF8, 0, w, -1, buf, size, NULL, NULL); }
++DWORD gx_now(void) { return GetTickCount(); }
++
++const char *kv_get(const struct kvs *kv, const char *key)
++{
++    int i;
++    for (i = 0; i < kv->n; i++) if (!strcmp(kv->k[i], key)) return kv->v[i];
++    return NULL;
++}
++
++BOOL kv_set(struct kvs *kv, const char *key, const char *value)
++{
++    int i;
++    for (i = 0; i < kv->n; i++)
++        if (!strcmp(kv->k[i], key))
++        {
++            if (!strcmp(kv->v[i], value)) return FALSE;
++            HeapFree(GetProcessHeap(), 0, kv->v[i]);
++            kv->v[i] = xstrdup(value);
++            return TRUE;
++        }
++    kv->k = kv->k ? HeapReAlloc(GetProcessHeap(), 0, kv->k, (kv->n + 1) * sizeof(char *)) : xalloc(sizeof(char *));
++    kv->v = kv->v ? HeapReAlloc(GetProcessHeap(), 0, kv->v, (kv->n + 1) * sizeof(char *)) : xalloc(sizeof(char *));
++    kv->k[kv->n] = xstrdup(key);
++    kv->v[kv->n] = xstrdup(value);
++    kv->n++;
++    return TRUE;
++}
++
++BOOL kv_del(struct kvs *kv, const char *key)
++{
++    int i;
++    for (i = 0; i < kv->n; i++)
++        if (!strcmp(kv->k[i], key))
++        {
++            HeapFree(GetProcessHeap(), 0, kv->k[i]);
++            HeapFree(GetProcessHeap(), 0, kv->v[i]);
++            memmove(kv->k + i, kv->k + i + 1, (kv->n - i - 1) * sizeof(char *));
++            memmove(kv->v + i, kv->v + i + 1, (kv->n - i - 1) * sizeof(char *));
++            kv->n--;
++            return TRUE;
++        }
++    return FALSE;
++}
++
++void kv_free(struct kvs *kv)
++{
++    while (kv->n) kv_del(kv, kv->k[0]);
++    HeapFree(GetProcessHeap(), 0, kv->k);
++    HeapFree(GetProcessHeap(), 0, kv->v);
++    memset(kv, 0, sizeof(*kv));
++}
++
++static void copy_out(const char *s, char *buf, UINT32 len)
++{
++    if (!buf || !len) return;
++    lstrcpynA(buf, s ? s : "", len);
++}
++
++/* ---- identity and data folder ---- */
++
++static void init_identity(void)
++{
++    WCHAR name[64], custom[64], computer[MAX_COMPUTERNAME_LENGTH + 1], seed[64], buf[MAX_PATH * 2], *slash;
++    DWORD size = ARRAY_SIZE(name), csize = ARRAY_SIZE(computer);
++    UINT64 hash = 0xcbf29ce484222325ull;
++    const WCHAR *p;
++    UINT32 account;
++
++    if (!env_get(L"WINE_UWP_GAMERTAG", custom, ARRAY_SIZE(custom))) custom[0] = 0;
++    if (!GetUserNameW(name, &size) || !wcsicmp(name, L"Administrator")) name[0] = 0;
++    if (custom[0]) lstrcpynW(buf, custom, 64);
++    else
++    {
++        WCHAR full[256], *start = full;
++        buf[0] = 0;
++        if (env_get(L"WINEUSERFULLNAME", full, ARRAY_SIZE(full)))
++        {
++            while (*start == ' ') start++;
++            start[wcscspn(start, L" ")] = 0;
++            if (*start && wcscmp(start, L"&")) lstrcpynW(buf, start, 64);
++        }
++        if (!buf[0] && name[0]) { lstrcpynW(buf, name, 64); buf[0] = towupper(buf[0]); }
++        if (!buf[0]) wcscpy(buf, L"Player");
++    }
++    utf8(buf, gx_user_name, sizeof(gx_user_name));
++    if (!env_get(L"WINE_UWP_ID_NAME", seed, ARRAY_SIZE(seed)))
++        lstrcpynW(seed, custom[0] ? custom : name[0] ? name : L"Player", ARRAY_SIZE(seed));
++    if (!GetComputerNameW(computer, &csize)) computer[0] = 0;
++    for (p = seed; *p; p++) { hash ^= *p; hash *= 0x100000001b3ull; }
++    hash ^= '@'; hash *= 0x100000001b3ull;
++    for (p = computer; *p; p++) { hash ^= towupper(*p); hash *= 0x100000001b3ull; }
++    hash ^= 0x47; hash *= 0x100000001b3ull;
++    account = (UINT32)(hash ^ (hash >> 32)) & 0x7fffffff;
++    if (account < 100000) account += 100000;
++    gx_user_id = ID_USER | (48628211827495000ull + account);   /* a user ID looks like this: type 2 and a 56-bit real ID */
++
++    buf[0] = 0;
++    GetModuleFileNameW(NULL, buf, ARRAY_SIZE(buf));
++    if ((slash = wcsrchr(buf, '\\'))) *slash = 0;
++    utf8(buf, exe_dir, sizeof(exe_dir));
++}
++
++static void make_dirs(WCHAR *path)
++{
++    WCHAR *p;
++    for (p = path + 8; *p; p++)
++        if (*p == '\\') { *p = 0; CreateDirectoryW(path, NULL); *p = '\\'; }
++}
++
++static void init_data_root(void)
++{
++    WCHAR v[MAX_PATH * 2], path[MAX_PATH * 2], cid[64];
++    char base[MAX_PATH * 3];
++    int i;
++    path[0] = 0;
++    if (env_get(L"WINE_UWP_GOG_DIR", v, ARRAY_SIZE(v)))
++    {
++        utf8(v, base, sizeof(base));
++        wcscpy(path, L"\\\\?\\unix");
++        MultiByteToWideChar(CP_UTF8, 0, base, -1, path + wcslen(path), ARRAY_SIZE(path) - 8);
++        for (i = 0; path[i]; i++) if (path[i] == '/') path[i] = '\\';
++    }
++    else if (env_get(L"WINEHOMEDIR", v, ARRAY_SIZE(v)))
++    {
++        wcscpy(path, v);
++        if (path[0] == '\\' && path[1] == '?' && path[2] == '?') path[1] = '\\';
++        wcscat(path, L"\\.local\\share\\wine-pogue\\gog");
++    }
++    else wcscpy(path, L"\\\\?\\unix\\tmp\\wine-pogue-gog");
++    MultiByteToWideChar(CP_UTF8, 0, client_id[0] ? client_id : "game", -1, cid, ARRAY_SIZE(cid));
++    for (i = 0; cid[i]; i++) if (!iswalnum(cid[i])) cid[i] = '_';
++    swprintf(path + wcslen(path), ARRAY_SIZE(path) - wcslen(path), L"\\%s", cid);
++    wcscpy(data_root, path);
++}
++
++static BOOL data_file(const char *name, WCHAR *out, unsigned int count)
++{
++    WCHAR w[MAX_PATH];
++    if (!MultiByteToWideChar(CP_UTF8, 0, name, -1, w, ARRAY_SIZE(w)) || wcslen(data_root) + wcslen(w) + 2 > count) return FALSE;
++    swprintf(out, count, L"%s\\%s", data_root, w);
++    return TRUE;
++}
++
++/* ---- the SDK version, from the game's own Galaxy DLL ---- */
++
++static BOOL scan_version(const WCHAR *file)
++{
++    HANDLE h = CreateFileW(file, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, 0), map;
++    const char *data, *p, *end;
++    DWORD size;
++    BOOL found = FALSE;
++    if (h == INVALID_HANDLE_VALUE) return FALSE;
++    size = GetFileSize(h, NULL);
++    map = CreateFileMappingW(h, NULL, PAGE_READONLY, 0, 0, NULL);
++    CloseHandle(h);
++    if (!map) return FALSE;
++    data = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
++    CloseHandle(map);
++    if (!data) return FALSE;
++    end = data + size;
++    /* the SDK's version is a text of its own in the DLL: "1.152.1.0" between two zero bytes */
++    for (p = data + 1; p + 16 < end && !found; p++)
++        if (p[0] == '1' && p[1] == '.' && p[2] == '1' && !p[-1])
++        {
++            int minor, patch, a, used = 0;
++            if (sscanf(p, "1.%d.%d.%d%n", &minor, &patch, &a, &used) == 3 && used && !p[used] && minor >= 100 && minor < 200)
++            {
++                sdk_minor = minor;
++                sdk_patch = patch;
++                found = TRUE;
++            }
++        }
++    UnmapViewOfFile(data);
++    return found;
++}
++
++static BOOL find_galaxy_dll(const WCHAR *dir, int depth)
++{
++    static const WCHAR *names[] = { L"Galaxy64.dll", L"Galaxy.dll" };
++    WCHAR path[MAX_PATH * 2];
++    WIN32_FIND_DATAW fd;
++    HANDLE h;
++    unsigned int i;
++    for (i = 0; i < ARRAY_SIZE(names); i++)
++    {
++        swprintf(path, ARRAY_SIZE(path), L"%s\\%s", dir, names[i]);
++        if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES && scan_version(path)) return TRUE;
++    }
++    if (!depth) return FALSE;
++    swprintf(path, ARRAY_SIZE(path), L"%s\\*", dir);
++    if ((h = FindFirstFileW(path, &fd)) == INVALID_HANDLE_VALUE) return FALSE;
++    do
++    {
++        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == '.') continue;
++        swprintf(path, ARRAY_SIZE(path), L"%s\\%s", dir, fd.cFileName);
++        if (find_galaxy_dll(path, depth - 1)) { FindClose(h); return TRUE; }
++    } while (FindNextFileW(h, &fd));
++    FindClose(h);
++    return FALSE;
++}
++
++static void detect_version(void)
++{
++    WCHAR dir[MAX_PATH * 2], *slash;
++    if (!GetModuleFileNameW(NULL, dir, ARRAY_SIZE(dir))) return;
++    if ((slash = wcsrchr(dir, '\\'))) *slash = 0;
++    find_galaxy_dll(dir, 3);
++    TRACE("SDK version 1.%d.%d\n", sdk_minor, sdk_patch);
++}
++
++/* the layouts: users and apps (0 1.139, 1 1.144, 2 1.148 to 1.151, 3 1.152.0 to .1, 4 later), stats (0, 4 from 1.152.7), friends and telemetry (0, 1 from 1.148) */
++static int user_gen(void)
++{
++    if (!sdk_minor) return 4;
++    if (sdk_minor <= 139) return 0;
++    if (sdk_minor <= 147) return 1;
++    if (sdk_minor <= 151) return 2;
++    if (sdk_minor == 152 && sdk_patch < 2) return 3;
++    return 4;
++}
++static int stats_gen(void) { return !sdk_minor || sdk_minor > 152 || (sdk_minor == 152 && sdk_patch >= 7) ? 1 : 0; }
++static int friends_gen(void) { return !sdk_minor || sdk_minor >= 148 ? 1 : 0; }
++static int apps_gen(void) { int g = user_gen(); return g <= 2 ? 0 : g - 2; }
++
++/* ---- events and listeners ---- */
++
++struct event
++{
++    struct list entry;
++    int ltype, slot;
++    void *spec;
++    char pattern[8];
++    UINT64 a[4];
++    char *s;
++};
++
++struct reg { int ltype; void *l; };
++
++static struct list events = LIST_INIT(events);
++static struct reg regs[256];
++static int nregs;
++
++void gx_event(int ltype, void *spec, int slot, const char *pattern, UINT64 a, UINT64 b, UINT64 c, UINT64 d, const char *s)
++{
++    struct event *e = xalloc(sizeof(*e));
++    e->ltype = ltype;
++    e->spec = spec;
++    e->slot = slot;
++    lstrcpynA(e->pattern, pattern, sizeof(e->pattern));
++    e->a[0] = a; e->a[1] = b; e->a[2] = c; e->a[3] = d;
++    if (s) e->s = xstrdup(s);
++    EnterCriticalSection(&gx_cs);
++    list_add_tail(&events, &e->entry);
++    LeaveCriticalSection(&gx_cs);
++}
++
++static void invoke(void *l, int slot, const char *pattern, const UINT64 *a, const char *s)
++{
++    void **vt = *(void ***)l;
++    void *fn = vt[slot];
++    UINT64 ids[4];
++    UINT_PTR w[10];
++    int i, n = 0, k = 0;
++    for (i = 0; pattern[i]; i++)
++    {
++        switch (pattern[i])
++        {
++        case 'U': w[n++] = (UINT32)a[k++]; break;
++        case 'S': w[n++] = (UINT_PTR)s; k++; break;
++#ifdef __i386__
++        case 'V': w[n++] = (UINT32)a[k]; w[n++] = (UINT32)(a[k++] >> 32); break;
++        case 'Q': w[n++] = (UINT32)a[k]; w[n++] = (UINT32)(a[k++] >> 32); break;
++        case 'R': ids[k] = a[k]; w[n++] = (UINT_PTR)&ids[k]; k++; break;
++#else
++        case 'V': case 'R': ids[k] = a[k]; w[n++] = (UINT_PTR)&ids[k]; k++; break;
++        case 'Q': w[n++] = a[k++]; break;
++#endif
++        }
++    }
++    for (i = n; i < 10; i++) w[i] = 0;
++#ifdef __i386__
++    switch (n)
++    {
++    case 0: ((void (__thiscall *)(void *))fn)(l); break;
++    case 1: ((void (__thiscall *)(void *, UINT_PTR))fn)(l, w[0]); break;
++    case 2: ((void (__thiscall *)(void *, UINT_PTR, UINT_PTR))fn)(l, w[0], w[1]); break;
++    case 3: ((void (__thiscall *)(void *, UINT_PTR, UINT_PTR, UINT_PTR))fn)(l, w[0], w[1], w[2]); break;
++    case 4: ((void (__thiscall *)(void *, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR))fn)(l, w[0], w[1], w[2], w[3]); break;
++    case 5: ((void (__thiscall *)(void *, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR))fn)(l, w[0], w[1], w[2], w[3], w[4]); break;
++    default: ((void (__thiscall *)(void *, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR))fn)(l, w[0], w[1], w[2], w[3], w[4], w[5]); break;
++    }
++#else
++    ((void (*)(void *, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR))fn)(l, w[0], w[1], w[2], w[3], w[4], w[5]);
++#endif
++}
++
++static void dispatch(struct event *e)
++{
++    int i;
++    void *targets[32];
++    int n = 0;
++    if (e->spec) targets[n++] = e->spec;
++    else
++    {
++        EnterCriticalSection(&gx_cs);
++        for (i = 0; i < nregs && n < ARRAY_SIZE(targets); i++) if (regs[i].ltype == e->ltype) targets[n++] = regs[i].l;
++        LeaveCriticalSection(&gx_cs);
++    }
++    for (i = 0; i < n; i++) invoke(targets[i], e->slot, e->pattern, e->a, e->s);
++}
++
++static void process_data(void)
++{
++    struct list batch = LIST_INIT(batch);
++    struct event *e, *next;
++    int rounds;
++    for (rounds = 0; rounds < 8; rounds++)   /* what the callbacks start is done on the next call */
++    {
++        lan_process();
++        EnterCriticalSection(&gx_cs);
++        list_move_tail(&batch, &events);
++        LeaveCriticalSection(&gx_cs);
++        if (list_empty(&batch)) break;
++        LIST_FOR_EACH_ENTRY_SAFE(e, next, &batch, struct event, entry)
++        {
++            list_remove(&e->entry);
++            dispatch(e);
++            HeapFree(GetProcessHeap(), 0, e->s);
++            HeapFree(GetProcessHeap(), 0, e);
++        }
++        break;
++    }
++}
++
++/* ---- stats and achievements (the offline Steam's file format) ---- */
++
++struct stat_ent { struct list entry; char name[128]; BOOL is_float; int i; float f; double acc_count, acc_len; };
++struct ach_ent { struct list entry; char name[128]; UINT32 time; BOOL pending; };
++
++static struct list stats = LIST_INIT(stats);
++static struct list achs = LIST_INIT(achs);
++static BOOL stats_loaded, stats_dirty;
++
++static struct stat_ent *find_stat(const char *name, BOOL create)
++{
++    struct stat_ent *s;
++    LIST_FOR_EACH_ENTRY(s, &stats, struct stat_ent, entry) if (!strcmp(s->name, name)) return s;
++    if (!create || strlen(name) >= sizeof(s->name)) return NULL;
++    s = xalloc(sizeof(*s));
++    strcpy(s->name, name);
++    list_add_tail(&stats, &s->entry);
++    return s;
++}
++
++static struct ach_ent *find_ach(const char *name, BOOL create)
++{
++    struct ach_ent *a;
++    LIST_FOR_EACH_ENTRY(a, &achs, struct ach_ent, entry) if (!strcmp(a->name, name)) return a;
++    if (!create || strlen(name) >= sizeof(a->name)) return NULL;
++    a = xalloc(sizeof(*a));
++    strcpy(a->name, name);
++    list_add_tail(&achs, &a->entry);
++    return a;
++}
++
++static UINT32 unix_now(void)
++{
++    FILETIME ft;
++    ULARGE_INTEGER u;
++    GetSystemTimeAsFileTime(&ft);
++    u.LowPart = ft.dwLowDateTime; u.HighPart = ft.dwHighDateTime;
++    return (UINT32)((u.QuadPart - 116444736000000000ull) / 10000000);
++}
++
++static void stats_load(void)
++{
++    WCHAR path[MAX_PATH * 2];
++    HANDLE h;
++    DWORD size, got = 0;
++    char *buf, *line, *next;
++    if (stats_loaded) return;
++    stats_loaded = TRUE;
++    if (!data_file("stats.txt", path, ARRAY_SIZE(path))) return;
++    h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, 0);
++    if (h == INVALID_HANDLE_VALUE) return;
++    size = GetFileSize(h, NULL);
++    if (size == INVALID_FILE_SIZE || size > 16 * 1024 * 1024) { CloseHandle(h); return; }
++    buf = xalloc(size + 1);
++    ReadFile(h, buf, size, &got, NULL);
++    CloseHandle(h);
++    buf[got] = 0;
++    for (line = buf; line && *line; line = next)
++    {
++        char *f[8];
++        int n = 0;
++        next = strchr(line, '\n');
++        if (next) *next++ = 0;
++        for (f[n++] = line; n < 8 && (line = strchr(line, '\t')); f[n++] = line) *line++ = 0;
++        if (!strcmp(f[0], "S") && n >= 4)
++        {
++            struct stat_ent *s = find_stat(f[1], TRUE);
++            if (!s) continue;
++            s->is_float = f[2][0] == 'f';
++            if (s->is_float) s->f = (float)atof(f[3]); else s->i = atoi(f[3]);
++            if (n >= 6) { s->acc_count = atof(f[4]); s->acc_len = atof(f[5]); }
++        }
++        else if (!strcmp(f[0], "A") && n >= 3)
++        {
++            struct ach_ent *a = find_ach(f[1], TRUE);
++            if (a) a->time = strtoul(f[2], NULL, 10);
++        }
++    }
++    HeapFree(GetProcessHeap(), 0, buf);
++}
++
++static void stats_save(void)
++{
++    WCHAR path[MAX_PATH * 2], tmp[MAX_PATH * 2 + 8];
++    struct stat_ent *s;
++    struct ach_ent *a;
++    char *out, line[400];
++    SIZE_T cap = 4096, n = 0;
++    HANDLE h;
++    DWORD put = 0;
++    if (!stats_loaded || !stats_dirty || !data_file("stats.txt", path, ARRAY_SIZE(path))) return;
++    out = xalloc(cap);
++#define ADD(len) do { if (n + (len) + 1 > cap) { cap = (n + (len)) * 2; out = HeapReAlloc(GetProcessHeap(), 0, out, cap); } memcpy(out + n, line, len); n += len; } while (0)
++    LIST_FOR_EACH_ENTRY(s, &stats, struct stat_ent, entry)
++    {
++        int len = s->is_float ? sprintf(line, "S\t%s\tf\t%.9g\t%.17g\t%.17g\n", s->name, s->f, s->acc_count, s->acc_len)
++                              : sprintf(line, "S\t%s\ti\t%d\t0\t0\n", s->name, s->i);
++        ADD(len);
++    }
++    LIST_FOR_EACH_ENTRY(a, &achs, struct ach_ent, entry)
++    {
++        int len = sprintf(line, "A\t%s\t%u\n", a->name, a->time);
++        ADD(len);
++    }
++#undef ADD
++    make_dirs(path);
++    swprintf(tmp, ARRAY_SIZE(tmp), L"%s.tmp", path);
++    h = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, 0);
++    if (h != INVALID_HANDLE_VALUE)
++    {
++        BOOL ok = (!n || WriteFile(h, out, n, &put, NULL)) && put == n;
++        CloseHandle(h);
++        if (ok) ok = MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING);
++        if (ok) stats_dirty = FALSE;
++    }
++    HeapFree(GetProcessHeap(), 0, out);
++}
++
++/* ---- interface objects ---- */
++
++struct obj { void **vt; };
++#define NSLOTS 64
++
++struct row { const char *name; void *fn; signed char slot[5]; };
++#define M(n, f, a, b, c, d, e) { n, (void *)(f), { a, b, c, d, e } }
++#define SAME(n, f, s) M(n, f, s, s, s, s, s)
++
++static INT_PTR GCALL stub0(void *self) { return 0; }
++static INT_PTR GCALL stub1(void *self, INT_PTR a) { return 0; }
++
++static void fill(struct obj *o, void **vt, const struct row *rows, int count, int col)
++{
++    int i;
++    for (i = 0; i < NSLOTS; i++) vt[i] = stub0;
++    for (i = 0; i < count; i++) if (rows[i].slot[col] >= 0) vt[(int)rows[i].slot[col]] = rows[i].fn;
++    o->vt = vt;
++}
++
++#define INTERFACE(name) static struct obj name##_obj; static void *name##_vt[NSLOTS]
++
++/* ---- IListenerRegistrar ---- */
++
++INTERFACE(reg);
++
++static void GCALL reg_Register(void *self, UINT32 type, void *l)
++{
++    EnterCriticalSection(&gx_cs);
++    if (l && nregs < ARRAY_SIZE(regs)) { regs[nregs].ltype = type; regs[nregs].l = l; nregs++; }
++    LeaveCriticalSection(&gx_cs);
++}
++
++static void GCALL reg_Unregister(void *self, UINT32 type, void *l)
++{
++    int i;
++    EnterCriticalSection(&gx_cs);
++    for (i = 0; i < nregs; i++)
++        if (regs[i].ltype == (int)type && regs[i].l == l) { memmove(regs + i, regs + i + 1, (nregs - i - 1) * sizeof(regs[0])); nregs--; break; }
++    LeaveCriticalSection(&gx_cs);
++}
++
++static const struct row reg_rows[] = { SAME("Register", reg_Register, 1), SAME("Unregister", reg_Unregister, 2) };
++
++/* ---- ILogger ---- */
++
++INTERFACE(logger);
++static void GCALL logger_Log(void *self, const char *fmt, ...) { TRACE("%s\n", debugstr_a(fmt)); }
++static const struct row logger_rows[] = {
++    SAME("Trace", logger_Log, 1), SAME("Debug", logger_Log, 2), SAME("Info", logger_Log, 3),
++    SAME("Warning", logger_Log, 4), SAME("Error", logger_Log, 5), SAME("Fatal", logger_Log, 6) };
++
++/* ---- IUser ---- */
++
++INTERFACE(user);
++static struct kvs user_data;
++
++static void do_sign_in(void *listener)
++{
++    signed_in = logged_on = TRUE;
++    gx_event(LT_AUTH, listener, 1, "", 0, 0, 0, 0, NULL);
++    gx_event(LT_OPERATIONAL_STATE, NULL, 1, "U", 3, 0, 0, 0, NULL);   /* signed in | logged on */
++}
++
++static BOOL GCALL user_SignedIn(void *self) { return signed_in; }
++static UINT64 *GCALL user_GetGalaxyID(void *self, UINT64 *ret) { *ret = gx_user_id; return ret; }
++static void GCALL user_SignIn1(void *self, void *l) { do_sign_in(l); }                                 /* just a listener */
++static void GCALL user_SignIn2(void *self, INT_PTR a, void *l) { do_sign_in(l); }                      /* one value, a listener */
++static void GCALL user_SignIn3(void *self, INT_PTR a, INT_PTR b, void *l) { do_sign_in(l); }
++static void GCALL user_SignIn4(void *self, INT_PTR a, INT_PTR b, INT_PTR c, void *l) { do_sign_in(l); }
++static void GCALL user_SignIn5(void *self, INT_PTR a, INT_PTR b, INT_PTR c, INT_PTR d, void *l) { do_sign_in(l); }
++static void GCALL user_SignInOther(void *self) { do_sign_in(NULL); }                                     /* a listener not known */
++static void GCALL user_SignOut(void *self) { signed_in = logged_on = FALSE; }
++static BOOL GCALL user_IsLoggedOn(void *self) { return logged_on; }
++
++static void GCALL user_RequestUserData(void *self, GXID_ARG(id), void *l)
++{
++    gx_event(LT_SPECIFIC_USER_DATA, l, 1, "V", GXID(id), 0, 0, 0, NULL);
++}
++static BOOL GCALL user_IsUserDataAvailable(void *self, GXID_ARG(id)) { return TRUE; }
++static const char *GCALL user_GetUserData(void *self, const char *key, GXID_ARG(id))
++{
++    const char *v;
++    EnterCriticalSection(&gx_cs);
++    v = GXID(id) == gx_user_id || !GXID(id) ? kv_get(&user_data, key) : NULL;
++    LeaveCriticalSection(&gx_cs);
++    return v ? v : "";
++}
++static void GCALL user_GetUserDataCopy(void *self, const char *key, char *buf, UINT32 len, GXID_ARG(id))
++{
++    copy_out(user_GetUserData(self, key, GXID_PASS(id)), buf, len);
++}
++static void GCALL user_SetUserData(void *self, const char *key, const char *value, void *l)
++{
++    EnterCriticalSection(&gx_cs);
++    if (value && value[0]) kv_set(&user_data, key, value); else kv_del(&user_data, key);
++    LeaveCriticalSection(&gx_cs);
++    gx_event(LT_SPECIFIC_USER_DATA, l, 1, "V", gx_user_id, 0, 0, 0, NULL);
++    gx_event(LT_USER_DATA, NULL, 1, "", 0, 0, 0, 0, NULL);
++}
++static void GCALL user_DeleteUserData(void *self, const char *key, void *l) { user_SetUserData(self, key, NULL, l); }
++static UINT32 GCALL user_GetUserDataCount(void *self, GXID_ARG(id)) { return user_data.n; }
++static BOOL GCALL user_GetUserDataByIndex(void *self, UINT32 index, char *key, UINT32 klen, char *value, UINT32 vlen, GXID_ARG(id))
++{
++    BOOL ok = FALSE;
++    EnterCriticalSection(&gx_cs);
++    if (index < (UINT32)user_data.n) { copy_out(user_data.k[index], key, klen); copy_out(user_data.v[index], value, vlen); ok = TRUE; }
++    LeaveCriticalSection(&gx_cs);
++    return ok;
++}
++static void GCALL user_RequestEncryptedAppTicket(void *self, const void *data, UINT32 size, void *l)
++{
++    gx_event(LT_ENCRYPTED_TICKET, l, 1, "", 0, 0, 0, 0, NULL);
++}
++static void GCALL user_GetEncryptedAppTicket(void *self, void *ticket, UINT32 max, UINT32 *size) { if (size) *size = 0; }
++static UINT64 GCALL user_GetSessionID(void *self) { return 1; }
++static const char *GCALL user_GetAccessToken(void *self) { return "wine-pogue-offline"; }
++static void GCALL user_GetAccessTokenCopy(void *self, char *buf, UINT32 len) { copy_out("wine-pogue-offline", buf, len); }
++static BOOL GCALL user_ReportInvalidAccessToken(void *self, const char *token, const char *info) { return TRUE; }
++
++static const struct row user_rows[] = {
++    SAME("SignedIn", user_SignedIn, 1), SAME("GetGalaxyID", user_GetGalaxyID, 2),
++    SAME("SignInCredentials", user_SignIn3, 3), SAME("SignInToken", user_SignIn2, 4),
++    M("SignInLauncher", user_SignIn1, -1, -1, 5, 5, 5),
++    M("SignInSteam", user_SignIn4, 5, 5, 6, 6, 6),
++    M("SignInEpic", user_SignIn3, -1, 6, -1, -1, -1),
++    M("SignInGalaxy", user_SignIn2, 6, 7, 7, 7, 7),
++    M("SignInUWP", user_SignIn1, 7, 8, 8, -1, -1),
++    M("SignInPS4", user_SignIn2, 8, 9, 9, 8, 8),
++    M("SignInXB1", user_SignIn2, 9, 10, 10, 9, 9),
++    M("SignInXbox", user_SignInOther, -1, -1, -1, 10, 10),
++    M("SignInXBLive", user_SignIn5, -1, 11, 11, 11, 11),
++    M("SignInAnonymous", user_SignIn1, 10, 12, 12, 12, 12),
++    M("SignInAnonymousTelemetry", user_SignIn1, -1, 13, 13, 13, 13),
++    M("SignInServerKey", user_SignIn2, 11, 14, 14, 14, 14),
++    M("SignInAuthorizationCode", user_SignIn2, -1, -1, -1, 15, 15),
++    M("SignOut", user_SignOut, 12, 15, 15, 16, 16),
++    M("RequestUserData", user_RequestUserData, 13, 16, 16, 17, 17),
++    M("IsUserDataAvailable", user_IsUserDataAvailable, 14, 17, 17, 18, 18),
++    M("GetUserData", user_GetUserData, 15, 18, 18, 19, 19),
++    M("GetUserDataCopy", user_GetUserDataCopy, 16, 19, 19, 20, 20),
++    M("SetUserData", user_SetUserData, 17, 20, 20, 21, 21),
++    M("GetUserDataCount", user_GetUserDataCount, 18, 21, 21, 22, 22),
++    M("GetUserDataByIndex", user_GetUserDataByIndex, 19, 22, 22, 23, 23),
++    M("DeleteUserData", user_DeleteUserData, 20, 23, 23, 24, 24),
++    M("IsLoggedOn", user_IsLoggedOn, 21, 24, 24, 25, 25),
++    M("RequestEncryptedAppTicket", user_RequestEncryptedAppTicket, 22, 25, 25, 26, 26),
++    M("GetEncryptedAppTicket", user_GetEncryptedAppTicket, 23, 26, 26, 27, 27),
++    M("GetSessionID", user_GetSessionID, 24, 27, 27, 28, 30),
++    M("GetAccessToken", user_GetAccessToken, 25, 28, 28, 29, 31),
++    M("GetAccessTokenCopy", user_GetAccessTokenCopy, 26, 29, 29, 30, 32),
++    M("ReportInvalidAccessToken", user_ReportInvalidAccessToken, 27, 30, 30, 35, 37),
++};
++
++/* ---- IFriends ---- */
++
++INTERFACE(friends);
++static struct kvs my_rich;
++
++static const char *friend_name(UINT64 id)
++{
++    const char *n;
++    if (id == gx_user_id) return gx_user_name;
++    return (n = lan_user_name(id)) ? n : "";
++}
++
++static void GCALL fr_RequestUserInformation(void *self, GXID_ARG(id), UINT32 criteria, void *l)
++{
++    gx_event(LT_USER_INFO, l, 1, "V", GXID(id), 0, 0, 0, NULL);
++}
++static BOOL GCALL fr_IsUserInformationAvailable(void *self, GXID_ARG(id)) { return TRUE; }
++static const char *GCALL fr_GetPersonaName(void *self) { return gx_user_name; }
++static void GCALL fr_GetPersonaNameCopy(void *self, char *buf, UINT32 len) { copy_out(gx_user_name, buf, len); }
++static UINT32 GCALL fr_GetPersonaState(void *self) { return 1; }
++static const char *GCALL fr_GetFriendPersonaName(void *self, GXID_ARG(id)) { return friend_name(GXID(id)); }
++static void GCALL fr_GetFriendPersonaNameCopy(void *self, GXID_ARG(id), char *buf, UINT32 len) { copy_out(friend_name(GXID(id)), buf, len); }
++static UINT32 GCALL fr_GetFriendPersonaState(void *self, GXID_ARG(id)) { return GXID(id) == gx_user_id || lan_user_name(GXID(id)) ? 1 : 0; }
++static const char *GCALL fr_GetFriendAvatarUrl(void *self, GXID_ARG(id), UINT32 type) { return ""; }
++static void GCALL fr_GetFriendAvatarUrlCopy(void *self, GXID_ARG(id), UINT32 type, char *buf, UINT32 len) { copy_out("", buf, len); }
++static UINT32 GCALL fr_GetFriendAvatarImageID(void *self, GXID_ARG(id), UINT32 type) { return 0; }
++static void GCALL fr_GetFriendAvatarImageRGBA(void *self, GXID_ARG(id), UINT32 type, void *buf, UINT32 size) { if (buf) memset(buf, 0, size); }
++static BOOL GCALL fr_IsFriendAvatarImageRGBAAvailable(void *self, GXID_ARG(id), UINT32 type) { return FALSE; }
++static void GCALL fr_RequestFriendList(void *self, void *l) { gx_event(LT_FRIEND_LIST, l, 1, "", 0, 0, 0, 0, NULL); }
++static BOOL GCALL fr_IsFriend(void *self, GXID_ARG(id)) { return FALSE; }
++static UINT32 GCALL fr_GetFriendCount(void *self) { return 0; }
++static UINT64 *GCALL fr_GetFriendByIndex(void *self, UINT32 index, UINT64 *ret) { *ret = 0; return ret; }
++
++static void GCALL fr_SetRichPresence(void *self, const char *key, const char *value, void *l)
++{
++    EnterCriticalSection(&gx_cs);
++    if (value && value[0]) kv_set(&my_rich, key, value); else kv_del(&my_rich, key);
++    LeaveCriticalSection(&gx_cs);
++    gx_event(LT_RICH_PRESENCE_CHANGE, l, 1, "", 0, 0, 0, 0, NULL);
++}
++static void GCALL fr_DeleteRichPresence(void *self, const char *key, void *l) { fr_SetRichPresence(self, key, NULL, l); }
++static void GCALL fr_ClearRichPresence(void *self, void *l)
++{
++    EnterCriticalSection(&gx_cs);
++    kv_free(&my_rich);
++    LeaveCriticalSection(&gx_cs);
++    gx_event(LT_RICH_PRESENCE_CHANGE, l, 1, "", 0, 0, 0, 0, NULL);
++}
++static void GCALL fr_RequestRichPresence(void *self, GXID_ARG(id), void *l) { gx_event(LT_RICH_PRESENCE_RETRIEVE, l, 1, "V", GXID(id), 0, 0, 0, NULL); }
++static const char *GCALL fr_GetRichPresence(void *self, const char *key, GXID_ARG(id))
++{
++    const char *v = NULL;
++    EnterCriticalSection(&gx_cs);
++    if (!GXID(id) || GXID(id) == gx_user_id) v = kv_get(&my_rich, key);
++    LeaveCriticalSection(&gx_cs);
++    return v ? v : "";
++}
++static void GCALL fr_GetRichPresenceCopy(void *self, const char *key, char *buf, UINT32 len, GXID_ARG(id)) { copy_out(fr_GetRichPresence(self, key, GXID_PASS(id)), buf, len); }
++static UINT32 GCALL fr_GetRichPresenceCount(void *self, GXID_ARG(id)) { return !GXID(id) || GXID(id) == gx_user_id ? my_rich.n : 0; }
++static BOOL GCALL fr_GetRichPresenceByIndex(void *self, UINT32 index, char *key, UINT32 klen, char *value, UINT32 vlen, GXID_ARG(id))
++{
++    BOOL ok = FALSE;
++    EnterCriticalSection(&gx_cs);
++    if ((!GXID(id) || GXID(id) == gx_user_id) && index < (UINT32)my_rich.n)
++    {
++        copy_out(my_rich.k[index], key, klen);
++        copy_out(my_rich.v[index], value, vlen);
++        ok = TRUE;
++    }
++    LeaveCriticalSection(&gx_cs);
++    return ok;
++}
++static const char *GCALL fr_GetRichPresenceKeyByIndex(void *self, UINT32 index, GXID_ARG(id)) { return !GXID(id) || GXID(id) == gx_user_id ? (index < (UINT32)my_rich.n ? my_rich.k[index] : "") : ""; }
++static void GCALL fr_GetRichPresenceKeyByIndexCopy(void *self, UINT32 index, char *buf, UINT32 len, GXID_ARG(id)) { copy_out(fr_GetRichPresenceKeyByIndex(self, index, GXID_PASS(id)), buf, len); }
++
++static const struct row friends_rows[] = {
++    SAME("RequestUserInformation", fr_RequestUserInformation, 3), SAME("IsUserInformationAvailable", fr_IsUserInformationAvailable, 4),
++    SAME("GetPersonaName", fr_GetPersonaName, 5), SAME("GetPersonaNameCopy", fr_GetPersonaNameCopy, 6),
++    SAME("GetPersonaState", fr_GetPersonaState, 7), SAME("GetFriendPersonaName", fr_GetFriendPersonaName, 8),
++    SAME("GetFriendPersonaNameCopy", fr_GetFriendPersonaNameCopy, 9), SAME("GetFriendPersonaState", fr_GetFriendPersonaState, 10),
++    SAME("GetFriendAvatarUrl", fr_GetFriendAvatarUrl, 11), SAME("GetFriendAvatarUrlCopy", fr_GetFriendAvatarUrlCopy, 12),
++    SAME("GetFriendAvatarImageID", fr_GetFriendAvatarImageID, 13), SAME("GetFriendAvatarImageRGBA", fr_GetFriendAvatarImageRGBA, 14),
++    SAME("IsFriendAvatarImageRGBAAvailable", fr_IsFriendAvatarImageRGBAAvailable, 15), SAME("RequestFriendList", fr_RequestFriendList, 16),
++    SAME("IsFriend", fr_IsFriend, 17), SAME("GetFriendCount", fr_GetFriendCount, 18), SAME("GetFriendByIndex", fr_GetFriendByIndex, 19),
++    SAME("SetRichPresence", fr_SetRichPresence, 27), SAME("DeleteRichPresence", fr_DeleteRichPresence, 28),
++    SAME("ClearRichPresence", fr_ClearRichPresence, 29), SAME("RequestRichPresence", fr_RequestRichPresence, 30),
++    SAME("GetRichPresence", fr_GetRichPresence, 31), SAME("GetRichPresenceCopy", fr_GetRichPresenceCopy, 32),
++    SAME("GetRichPresenceCount", fr_GetRichPresenceCount, 33), SAME("GetRichPresenceByIndex", fr_GetRichPresenceByIndex, 34),
++    M("GetRichPresenceKeyByIndex", fr_GetRichPresenceKeyByIndex, -1, 35, -1, -1, -1),
++    M("GetRichPresenceKeyByIndexCopy", fr_GetRichPresenceKeyByIndexCopy, -1, 36, -1, -1, -1),
++};
++
++/* ---- IStats ---- */
++
++INTERFACE(stats);
++
++static void GCALL st_RequestUserStatsAndAchievements(void *self, GXID_ARG(id), void *l)
++{
++    EnterCriticalSection(&gx_cs);
++    stats_load();
++    LeaveCriticalSection(&gx_cs);
++    gx_event(LT_USER_STATS_RETRIEVE, l, 1, "V", GXID(id) ? GXID(id) : gx_user_id, 0, 0, 0, NULL);
++}
++static INT32 GCALL st_GetStatInt(void *self, const char *name, GXID_ARG(id))
++{
++    struct stat_ent *s;
++    INT32 v = 0;
++    EnterCriticalSection(&gx_cs);
++    stats_load();
++    if ((s = find_stat(name, FALSE))) v = s->is_float ? (INT32)s->f : s->i;
++    LeaveCriticalSection(&gx_cs);
++    return v;
++}
++static float GCALL st_GetStatFloat(void *self, const char *name, GXID_ARG(id))
++{
++    struct stat_ent *s;
++    float v = 0;
++    EnterCriticalSection(&gx_cs);
++    stats_load();
++    if ((s = find_stat(name, FALSE))) v = s->is_float ? s->f : (float)s->i;
++    LeaveCriticalSection(&gx_cs);
++    return v;
++}
++static void GCALL st_SetStatInt(void *self, const char *name, INT32 value)
++{
++    struct stat_ent *s;
++    EnterCriticalSection(&gx_cs);
++    stats_load();
++    if ((s = find_stat(name, TRUE))) { s->is_float = FALSE; s->i = value; stats_dirty = TRUE; }
++    LeaveCriticalSection(&gx_cs);
++}
++static void GCALL st_SetStatFloat(void *self, const char *name, float value)
++{
++    struct stat_ent *s;
++    EnterCriticalSection(&gx_cs);
++    stats_load();
++    if ((s = find_stat(name, TRUE))) { s->is_float = TRUE; s->f = value; stats_dirty = TRUE; }
++    LeaveCriticalSection(&gx_cs);
++}
++static void GCALL st_UpdateAvgRateStat(void *self, const char *name, float count, double length)
++{
++    struct stat_ent *s;
++    EnterCriticalSection(&gx_cs);
++    stats_load();
++    if ((s = find_stat(name, TRUE)))
++    {
++        s->is_float = TRUE;
++        s->acc_count += count;
++        s->acc_len += length;
++        s->f = s->acc_len > 0 ? (float)(s->acc_count / s->acc_len) : 0;
++        stats_dirty = TRUE;
++    }
++    LeaveCriticalSection(&gx_cs);
++}
++static void GCALL st_GetAchievement(void *self, const char *name, BOOL *unlocked, UINT32 *time, GXID_ARG(id))
++{
++    struct ach_ent *a;
++    EnterCriticalSection(&gx_cs);
++    stats_load();
++    a = find_ach(name, FALSE);
++    if (unlocked) *(BYTE *)unlocked = a && a->time;
++    if (time) *time = a ? a->time : 0;
++    LeaveCriticalSection(&gx_cs);
++}
++static void GCALL st_SetAchievement(void *self, const char *name)
++{
++    struct ach_ent *a;
++    EnterCriticalSection(&gx_cs);
++    stats_load();
++    if ((a = find_ach(name, TRUE)) && !a->time) { a->time = unix_now(); a->pending = TRUE; stats_dirty = TRUE; stats_save(); }
++    LeaveCriticalSection(&gx_cs);
++}
++static void GCALL st_ClearAchievement(void *self, const char *name)
++{
++    struct ach_ent *a;
++    EnterCriticalSection(&gx_cs);
++    stats_load();
++    if ((a = find_ach(name, FALSE))) { a->time = 0; a->pending = FALSE; stats_dirty = TRUE; stats_save(); }
++    LeaveCriticalSection(&gx_cs);
++}
++static void GCALL st_StoreStatsAndAchievements(void *self, void *l)
++{
++    struct ach_ent *a;
++    EnterCriticalSection(&gx_cs);
++    stats_load();
++    stats_save();
++    LIST_FOR_EACH_ENTRY(a, &achs, struct ach_ent, entry)
++        if (a->pending) { a->pending = FALSE; gx_event(LT_ACHIEVEMENT_CHANGE, NULL, 1, "S", 0, 0, 0, 0, a->name); }
++    LeaveCriticalSection(&gx_cs);
++    gx_event(LT_STATS_STORE, l, 1, "", 0, 0, 0, 0, NULL);
++}
++static void GCALL st_ResetStatsAndAchievements(void *self, void *l)
++{
++    struct stat_ent *s;
++    struct ach_ent *a;
++    EnterCriticalSection(&gx_cs);
++    stats_load();
++    LIST_FOR_EACH_ENTRY(s, &stats, struct stat_ent, entry) { s->i = 0; s->f = 0; s->acc_count = s->acc_len = 0; }
++    LIST_FOR_EACH_ENTRY(a, &achs, struct ach_ent, entry) { a->time = 0; a->pending = FALSE; }
++    stats_dirty = TRUE;
++    stats_save();
++    LeaveCriticalSection(&gx_cs);
++    gx_event(LT_STATS_STORE, l, 1, "", 0, 0, 0, 0, NULL);
++}
++/* the schema is not known offline: an achievement is its name, shown, with no description */
++static const char *GCALL st_GetAchievementDisplayName(void *self, const char *name) { return name; }
++static void GCALL st_GetAchievementDisplayNameCopy(void *self, const char *name, char *buf, UINT32 len) { copy_out(name, buf, len); }
++static const char *GCALL st_GetAchievementDescription(void *self, const char *name) { return ""; }
++static void GCALL st_GetAchievementDescriptionCopy(void *self, const char *name, char *buf, UINT32 len) { copy_out("", buf, len); }
++static BOOL GCALL st_IsAchievementVisible(void *self, const char *name) { return TRUE; }
++static UINT32 GCALL st_GetAchievementsNumber(void *self)
++{
++    struct ach_ent *a;
++    UINT32 n = 0;
++    EnterCriticalSection(&gx_cs);
++    stats_load();
++    LIST_FOR_EACH_ENTRY(a, &achs, struct ach_ent, entry) n++;
++    LeaveCriticalSection(&gx_cs);
++    return n;
++}
++static const char *GCALL st_GetAchievementName(void *self, UINT32 index)
++{
++    struct ach_ent *a;
++    const char *r = "";
++    EnterCriticalSection(&gx_cs);
++    stats_load();
++    LIST_FOR_EACH_ENTRY(a, &achs, struct ach_ent, entry) if (!index--) { r = a->name; break; }
++    LeaveCriticalSection(&gx_cs);
++    return r;
++}
++static void GCALL st_GetAchievementNameCopy(void *self, UINT32 index, char *buf, UINT32 len) { copy_out(st_GetAchievementName(self, index), buf, len); }
++/* leaderboards are not kept: asking for one fails at once, so nothing waits */
++static void GCALL st_RequestLeaderboards(void *self, void *l) { gx_event(LT_LEADERBOARDS_RETRIEVE, l, 2, "U", 1, 0, 0, 0, NULL); }
++static void GCALL st_FindLeaderboard(void *self, const char *name, void *l) { gx_event(LT_LEADERBOARD_RETRIEVE, l, 2, "SU", 0, 1, 0, 0, name); }
++static void GCALL st_FindOrCreateLeaderboard(void *self, const char *name, UINT32 sort, UINT32 display, void *l) { gx_event(LT_LEADERBOARD_RETRIEVE, l, 2, "SU", 0, 1, 0, 0, name); }
++static void GCALL st_RequestUserTimePlayed(void *self, GXID_ARG(id), void *l) { gx_event(LT_USER_TIME_PLAYED, l, 1, "V", GXID(id) ? GXID(id) : gx_user_id, 0, 0, 0, NULL); }
++static UINT32 GCALL st_GetUserTimePlayed(void *self, GXID_ARG(id)) { return 0; }
++
++/* IStats: the places of the methods, old layout and (from 1.152.7) new */
++#define ST(n, f, o, nw) M(n, f, o, nw, -1, -1, -1)
++static const struct row stats_rows[] = {
++    ST("RequestUserStatsAndAchievements", st_RequestUserStatsAndAchievements, 1, 1), ST("GetStatInt", st_GetStatInt, 2, 2),
++    ST("GetStatFloat", st_GetStatFloat, 3, 3), ST("SetStatInt", st_SetStatInt, 4, 4), ST("SetStatFloat", st_SetStatFloat, 5, 5),
++    ST("UpdateAvgRateStat", st_UpdateAvgRateStat, 6, 6), ST("GetAchievementsNumber", st_GetAchievementsNumber, -1, 7),
++    ST("GetAchievementName", st_GetAchievementName, -1, 8), ST("GetAchievementNameCopy", st_GetAchievementNameCopy, -1, 9),
++    ST("GetAchievement", st_GetAchievement, 7, 10), ST("SetAchievement", st_SetAchievement, 8, 11),
++    ST("ClearAchievement", st_ClearAchievement, 9, 12), ST("StoreStatsAndAchievements", st_StoreStatsAndAchievements, 10, 13),
++    ST("ResetStatsAndAchievements", st_ResetStatsAndAchievements, 11, 14),
++    ST("GetAchievementDisplayName", st_GetAchievementDisplayName, 12, 15), ST("GetAchievementDisplayNameCopy", st_GetAchievementDisplayNameCopy, 13, 16),
++    ST("GetAchievementDescription", st_GetAchievementDescription, 14, 17), ST("GetAchievementDescriptionCopy", st_GetAchievementDescriptionCopy, 15, 18),
++    ST("IsAchievementVisible", st_IsAchievementVisible, 16, 19), ST("IsAchievementVisibleWhileLocked", st_IsAchievementVisible, 17, 20),
++    ST("RequestLeaderboards", st_RequestLeaderboards, 18, 21),
++    ST("FindLeaderboard", st_FindLeaderboard, 31, 34), ST("FindOrCreateLeaderboard", st_FindOrCreateLeaderboard, 32, 35),
++    ST("RequestUserTimePlayed", st_RequestUserTimePlayed, 33, 36), ST("GetUserTimePlayed", st_GetUserTimePlayed, 34, 37),
++};
++
++/* ---- IUtils ---- */
++
++INTERFACE(utils);
++static void GCALL ut_GetImageSize(void *self, UINT32 id, UINT32 *w, UINT32 *h) { if (w) *w = 0; if (h) *h = 0; }
++static void GCALL ut_GetImageRGBA(void *self, UINT32 id, void *buf, UINT32 size) { if (buf) memset(buf, 0, size); }
++static UINT64 GCALL ut_RegisterForNotification(void *self, const char *type) { return 1; }
++static UINT32 GCALL ut_GetNotification(void *self, UINT64 id, BOOL *consumable, char *type, UINT32 tlen, void *content, UINT32 csize)
++{
++    if (consumable) *(BYTE *)consumable = FALSE;
++    copy_out("", type, tlen);
++    return 0;
++}
++static BOOL GCALL ut_IsOverlayVisible(void *self) { return FALSE; }
++static UINT32 GCALL ut_GetOverlayState(void *self) { return 1; }   /* not supported: there is no overlay */
++static UINT32 GCALL ut_GetGogServicesConnectionState(void *self) { return 1; }   /* connected */
++static const struct row utils_rows[] = {
++    SAME("GetImageSize", ut_GetImageSize, 1), SAME("GetImageRGBA", ut_GetImageRGBA, 2),
++    SAME("RegisterForNotification", ut_RegisterForNotification, 3), SAME("GetNotification", ut_GetNotification, 4),
++    SAME("ShowOverlayWithWebPage", stub1, 5), SAME("IsOverlayVisible", ut_IsOverlayVisible, 6),
++    SAME("GetOverlayState", ut_GetOverlayState, 7), SAME("DisableOverlayPopups", stub1, 8),
++    SAME("GetGogServicesConnectionState", ut_GetGogServicesConnectionState, 9),
++};
++
++/* ---- IApps: the installed state as it is, DLC found by its goggame-<id>.info file next to the game ---- */
++
++INTERFACE(apps);
++static BOOL dlc_installed(UINT64 product)
++{
++    char path[MAX_PATH * 3 + 64];
++    WCHAR w[MAX_PATH * 3 + 64];
++    sprintf(path, "%s\\goggame-%I64u.info", exe_dir, product);
++    MultiByteToWideChar(CP_UTF8, 0, path, -1, w, ARRAY_SIZE(w));
++    return GetFileAttributesW(w) != INVALID_FILE_ATTRIBUTES;
++}
++static BOOL GCALL apps_IsDlcInstalled(void *self, UINT64 product) { return dlc_installed(product); }
++static BOOL GCALL apps_IsDlcOwned(void *self, UINT64 product, void *l)
++{
++    BOOL r = dlc_installed(product);
++    gx_event(LT_IS_DLC_OWNED, l, 1, "QU", product, r, 0, 0, NULL);   /* owned = installed here */
++    return r;
++}
++static const char *GCALL apps_GetCurrentGameLanguage(void *self) { return "english"; }
++static void GCALL apps_GetCurrentGameLanguageCopy(void *self, char *buf, UINT32 len) { copy_out("english", buf, len); }
++static const char *GCALL apps_GetCurrentGameLanguageCode(void *self) { return "en-US"; }
++static void GCALL apps_GetCurrentGameLanguageCodeCopy(void *self, char *buf, UINT32 len) { copy_out("en-US", buf, len); }
++/* columns: 1.139 to 1.151, 1.152.0 to .1, later */
++#define AP(n, f, a, b, c) M(n, f, a, a, a, b, c)
++static const struct row apps_rows[] = {
++    AP("IsDlcInstalled", apps_IsDlcInstalled, 1, 1, 1), AP("IsDlcOwned", apps_IsDlcOwned, -1, -1, 2),
++    AP("GetCurrentGameLanguage", apps_GetCurrentGameLanguage, 2, 2, 3), AP("GetCurrentGameLanguageCopy", apps_GetCurrentGameLanguageCopy, 3, 3, 4),
++    AP("GetCurrentGameLanguageCode", apps_GetCurrentGameLanguageCode, -1, 4, 5),
++    AP("GetCurrentGameLanguageCodeCopy", apps_GetCurrentGameLanguageCodeCopy, -1, 5, 6),
++};
++
++/* ---- IStorage: files of this game, on this computer. ICloudStorage: nothing is kept anywhere ---- */
++
++INTERFACE(storage);
++INTERFACE(cloud);
++
++static BOOL storage_path(const char *name, WCHAR *out)
++{
++    char rel[MAX_PATH];
++    int i;
++    if (!name || !name[0] || strstr(name, "..") || strlen(name) > 200) return FALSE;
++    sprintf(rel, "storage\\%s", name);
++    for (i = 0; rel[i]; i++) if (rel[i] == '/') rel[i] = '\\';
++    return data_file(rel, out, MAX_PATH * 2);
++}
++static void GCALL sto_FileWrite(void *self, const char *name, const void *data, UINT32 size)
++{
++    WCHAR path[MAX_PATH * 2];
++    HANDLE h;
++    DWORD put;
++    if (!storage_path(name, path)) return;
++    make_dirs(path);
++    if ((h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, 0)) == INVALID_HANDLE_VALUE) return;
++    if (size) WriteFile(h, data, size, &put, NULL);
++    CloseHandle(h);
++}
++static UINT32 GCALL sto_FileRead(void *self, const char *name, void *data, UINT32 size)
++{
++    WCHAR path[MAX_PATH * 2];
++    HANDLE h;
++    DWORD got = 0;
++    if (!storage_path(name, path)) return 0;
++    if ((h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, 0)) == INVALID_HANDLE_VALUE) return 0;
++    if (!ReadFile(h, data, size, &got, NULL)) got = 0;
++    CloseHandle(h);
++    return got;
++}
++static void GCALL sto_FileDelete(void *self, const char *name)
++{
++    WCHAR path[MAX_PATH * 2];
++    if (storage_path(name, path)) DeleteFileW(path);
++}
++static BOOL GCALL sto_FileExists(void *self, const char *name)
++{
++    WCHAR path[MAX_PATH * 2];
++    return storage_path(name, path) && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
++}
++static UINT32 GCALL sto_GetFileSize(void *self, const char *name)
++{
++    WCHAR path[MAX_PATH * 2];
++    WIN32_FILE_ATTRIBUTE_DATA d;
++    return storage_path(name, path) && GetFileAttributesExW(path, GetFileExInfoStandard, &d) ? d.nFileSizeLow : 0;
++}
++static UINT32 GCALL sto_GetFileTimestamp(void *self, const char *name)
++{
++    WCHAR path[MAX_PATH * 2];
++    WIN32_FILE_ATTRIBUTE_DATA d;
++    ULARGE_INTEGER u;
++    if (!storage_path(name, path) || !GetFileAttributesExW(path, GetFileExInfoStandard, &d)) return 0;
++    u.LowPart = d.ftLastWriteTime.dwLowDateTime; u.HighPart = d.ftLastWriteTime.dwHighDateTime;
++    return (UINT32)((u.QuadPart - 116444736000000000ull) / 10000000);
++}
++static const struct row storage_rows[] = {
++    SAME("FileWrite", sto_FileWrite, 1), SAME("FileRead", sto_FileRead, 2), SAME("FileDelete", sto_FileDelete, 3),
++    SAME("FileExists", sto_FileExists, 4), SAME("GetFileSize", sto_GetFileSize, 5), SAME("GetFileTimestamp", sto_GetFileTimestamp, 6),
++};
++static void GCALL cloud_GetFileList(void *self, void *l) { gx_event(0x3b, l, 1, "UU", 0, 0, 0, 0, NULL); }   /* no files, no quota */
++static const struct row cloud_rows[] = { SAME("GetFileList", cloud_GetFileList, 1) };
++
++/* ---- IMatchmaking (glan.c) ---- */
++
++INTERFACE(mm);
++#define GXL(id) (GXID(id))
++static void GCALL m_CreateLobby(void *self, UINT32 type, UINT32 max, BOOL joinable, UINT32 topology, void *created, void *entered)
++{
++    mm_create(type, max, (BYTE)joinable, topology, created, entered);
++}
++static void GCALL m_RequestLobbyList(void *self, BOOL allow_full, void *l) { mm_request_list((BYTE)allow_full, l); }
++static void GCALL m_FilterLimit(void *self, UINT32 limit) { mm_filter_limit(limit); }
++static void GCALL m_FilterString(void *self, const char *k, const char *v, UINT32 cmp) { mm_filter_string(k, v, cmp); }
++static void GCALL m_FilterNumber(void *self, const char *k, INT32 v, UINT32 cmp) { mm_filter_number(k, v, cmp); }
++static void GCALL m_FilterNear(void *self, const char *k, INT32 v) { }
++static UINT64 *GCALL m_GetLobbyByIndex(void *self, UINT32 index, UINT64 *ret) { *ret = mm_list_get(index); return ret; }
++static void GCALL m_JoinLobby(void *self, GXID_ARG(id), void *l) { mm_join(GXID(id), l); }
++static void GCALL m_LeaveLobby(void *self, GXID_ARG(id), void *l) { mm_leave(GXID(id), l); }
++static void GCALL m_SetMax(void *self, GXID_ARG(id), UINT32 max, void *l) { mm_set_max(GXID(id), max, l); }
++static UINT32 GCALL m_GetMax(void *self, GXID_ARG(id)) { return mm_get_max(GXID(id)); }
++static UINT32 GCALL m_GetNumMembers(void *self, GXID_ARG(id)) { return mm_member_count(GXID(id)); }
++static UINT64 *GCALL m_GetMemberByIndex(void *self, GXID_ARG(id), UINT32 index, UINT64 *ret) { *ret = mm_member(GXID(id), index); return ret; }
++static void GCALL m_SetType(void *self, GXID_ARG(id), UINT32 type, void *l) { mm_set_type(GXID(id), type, l); }
++static UINT32 GCALL m_GetType(void *self, GXID_ARG(id)) { return mm_get_type(GXID(id)); }
++static void GCALL m_SetJoinable(void *self, GXID_ARG(id), BOOL joinable, void *l) { mm_set_joinable(GXID(id), (BYTE)joinable, l); }
++static BOOL GCALL m_IsJoinable(void *self, GXID_ARG(id)) { return mm_is_joinable(GXID(id)); }
++static void GCALL m_RequestLobbyData(void *self, GXID_ARG(id), void *l) { mm_request_data(GXID(id), l); }
++static const char *GCALL m_GetLobbyData(void *self, GXID_ARG(id), const char *key) { const char *v = mm_data_get(GXID(id), key); return v ? v : ""; }
++static void GCALL m_GetLobbyDataCopy(void *self, GXID_ARG(id), const char *key, char *buf, UINT32 len) { copy_out(m_GetLobbyData(self, GXID_PASS(id), key), buf, len); }
++static void GCALL m_SetLobbyData(void *self, GXID_ARG(id), const char *key, const char *value, void *l) { mm_data_set(GXID(id), key, value, l); }
++static UINT32 GCALL m_GetLobbyDataCount(void *self, GXID_ARG(id)) { return mm_data_count(GXID(id)); }
++static BOOL GCALL m_GetLobbyDataByIndex(void *self, GXID_ARG(id), UINT32 index, char *key, UINT32 klen, char *value, UINT32 vlen) { return mm_data_index(GXID(id), index, key, klen, value, vlen); }
++static void GCALL m_DeleteLobbyData(void *self, GXID_ARG(id), const char *key, void *l) { mm_data_del(GXID(id), key, l); }
++static const char *GCALL m_GetLobbyMemberData(void *self, GXID_ARG(id), GXID_ARG(member), const char *key)
++{
++    const char *v = mm_member_get(GXID(id), GXID(member), key);
++    return v ? v : "";
++}
++static void GCALL m_GetLobbyMemberDataCopy(void *self, GXID_ARG(id), GXID_ARG(member), const char *key, char *buf, UINT32 len)
++{
++    copy_out(m_GetLobbyMemberData(self, GXID_PASS(id), GXID_PASS(member), key), buf, len);
++}
++static void GCALL m_SetLobbyMemberData(void *self, GXID_ARG(id), const char *key, const char *value, void *l) { mm_member_set(GXID(id), key, value, l); }
++static UINT32 GCALL m_GetLobbyMemberDataCount(void *self, GXID_ARG(id), GXID_ARG(member)) { return mm_member_data_count(GXID(id), GXID(member)); }
++static BOOL GCALL m_GetLobbyMemberDataByIndex(void *self, GXID_ARG(id), GXID_ARG(member), UINT32 index, char *key, UINT32 klen, char *value, UINT32 vlen)
++{
++    return mm_member_data_index(GXID(id), GXID(member), index, key, klen, value, vlen);
++}
++static void GCALL m_DeleteLobbyMemberData(void *self, GXID_ARG(id), const char *key, void *l) { mm_member_del(GXID(id), key, l); }
++static UINT64 *GCALL m_GetLobbyOwner(void *self, GXID_ARG(id), UINT64 *ret) { *ret = mm_owner(GXID(id)); return ret; }
++static BOOL GCALL m_SendLobbyMessage(void *self, GXID_ARG(id), const void *data, UINT32 len) { return mm_send_message(GXID(id), data, len); }
++static UINT32 GCALL m_GetLobbyMessage(void *self, GXID_ARG(id), UINT32 message, UINT64 *sender, char *msg, UINT32 len) { return mm_get_message(GXID(id), message, sender, msg, len); }
++
++static const struct row mm_rows[] = {
++    SAME("CreateLobby", m_CreateLobby, 1), SAME("RequestLobbyList", m_RequestLobbyList, 2),
++    SAME("AddRequestLobbyListResultCountFilter", m_FilterLimit, 3), SAME("AddRequestLobbyListStringFilter", m_FilterString, 4),
++    SAME("AddRequestLobbyListNumericalFilter", m_FilterNumber, 5), SAME("AddRequestLobbyListNearValueFilter", m_FilterNear, 6),
++    SAME("GetLobbyByIndex", m_GetLobbyByIndex, 7), SAME("JoinLobby", m_JoinLobby, 8), SAME("LeaveLobby", m_LeaveLobby, 9),
++    SAME("SetMaxNumLobbyMembers", m_SetMax, 10), SAME("GetMaxNumLobbyMembers", m_GetMax, 11), SAME("GetNumLobbyMembers", m_GetNumMembers, 12),
++    SAME("GetLobbyMemberByIndex", m_GetMemberByIndex, 13), SAME("SetLobbyType", m_SetType, 14), SAME("GetLobbyType", m_GetType, 15),
++    SAME("SetLobbyJoinable", m_SetJoinable, 16), SAME("IsLobbyJoinable", m_IsJoinable, 17), SAME("RequestLobbyData", m_RequestLobbyData, 18),
++    SAME("GetLobbyData", m_GetLobbyData, 19), SAME("GetLobbyDataCopy", m_GetLobbyDataCopy, 20), SAME("SetLobbyData", m_SetLobbyData, 21),
++    SAME("GetLobbyDataCount", m_GetLobbyDataCount, 22), SAME("GetLobbyDataByIndex", m_GetLobbyDataByIndex, 23),
++    SAME("DeleteLobbyData", m_DeleteLobbyData, 24), SAME("GetLobbyMemberData", m_GetLobbyMemberData, 25),
++    SAME("GetLobbyMemberDataCopy", m_GetLobbyMemberDataCopy, 26), SAME("SetLobbyMemberData", m_SetLobbyMemberData, 27),
++    SAME("GetLobbyMemberDataCount", m_GetLobbyMemberDataCount, 28), SAME("GetLobbyMemberDataByIndex", m_GetLobbyMemberDataByIndex, 29),
++    SAME("DeleteLobbyMemberData", m_DeleteLobbyMemberData, 30), SAME("GetLobbyOwner", m_GetLobbyOwner, 31),
++    SAME("SendLobbyMessage", m_SendLobbyMessage, 32), SAME("GetLobbyMessage", m_GetLobbyMessage, 33),
++};
++
++/* ---- INetworking: peer-to-peer packets (glan.c) ---- */
++
++INTERFACE(net);
++static BOOL GCALL n_Send(void *self, GXID_ARG(id), const void *data, UINT32 size, UINT32 type, UINT32 channel) { return p2p_send(GXID(id), data, size, (BYTE)channel); }
++static BOOL GCALL n_Peek(void *self, void *dest, UINT32 dsize, UINT32 *size, UINT64 *from, UINT32 channel) { return p2p_read(dest, dsize, size, from, (BYTE)channel, FALSE); }
++static BOOL GCALL n_IsAvailable(void *self, UINT32 *size, UINT32 channel) { return p2p_available(size, (BYTE)channel); }
++static BOOL GCALL n_Read(void *self, void *dest, UINT32 dsize, UINT32 *size, UINT64 *from, UINT32 channel) { return p2p_read(dest, dsize, size, from, (BYTE)channel, TRUE); }
++static void GCALL n_Pop(void *self, UINT32 channel) { p2p_pop((BYTE)channel); }
++static INT32 GCALL n_GetPingWith(void *self, GXID_ARG(id)) { return 1; }
++static void GCALL n_RequestNatTypeDetection(void *self) { gx_event(0x33, NULL, 1, "U", 0, 0, 0, 0, NULL); }   /* no NAT */
++static UINT32 GCALL n_GetNatType(void *self) { return 0; }
++static const struct row net_rows[] = {
++    SAME("SendP2PPacket", n_Send, 1), SAME("PeekP2PPacket", n_Peek, 2), SAME("IsP2PPacketAvailable", n_IsAvailable, 3),
++    SAME("ReadP2PPacket", n_Read, 4), SAME("PopP2PPacket", n_Pop, 5), SAME("GetPingWith", n_GetPingWith, 6),
++    SAME("RequestNatTypeDetection", n_RequestNatTypeDetection, 7), SAME("GetNatType", n_GetNatType, 8),
++};
++
++/* chat, custom networking and telemetry do nothing */
++INTERFACE(misc);
++
++/* ---- setup ---- */
++
++static void build_objects(void)
++{
++    int ug = user_gen(), sg = stats_gen(), fg = friends_gen(), ag = apps_gen();
++    fill(&reg_obj, reg_vt, reg_rows, ARRAY_SIZE(reg_rows), 0);
++    fill(&logger_obj, logger_vt, logger_rows, ARRAY_SIZE(logger_rows), 0);
++    fill(&user_obj, user_vt, user_rows, ARRAY_SIZE(user_rows), ug);
++    fill(&friends_obj, friends_vt, friends_rows, ARRAY_SIZE(friends_rows), fg);
++    fill(&stats_obj, stats_vt, stats_rows, ARRAY_SIZE(stats_rows), sg);
++    fill(&utils_obj, utils_vt, utils_rows, ARRAY_SIZE(utils_rows), 0);
++    fill(&apps_obj, apps_vt, apps_rows, ARRAY_SIZE(apps_rows), ag == 0 ? 0 : ag == 1 ? 3 : 4);
++    fill(&storage_obj, storage_vt, storage_rows, ARRAY_SIZE(storage_rows), 0);
++    fill(&cloud_obj, cloud_vt, cloud_rows, ARRAY_SIZE(cloud_rows), 0);
++    fill(&mm_obj, mm_vt, mm_rows, ARRAY_SIZE(mm_rows), 0);
++    fill(&net_obj, net_vt, net_rows, ARRAY_SIZE(net_rows), 0);
++    fill(&misc_obj, misc_vt, NULL, 0, 0);
++}
++
++static void gx_init(const char *cid)
++{
++    EnterCriticalSection(&gx_cs);
++    if (initialized) { LeaveCriticalSection(&gx_cs); return; }
++    initialized = TRUE;
++    if (cid) lstrcpynA(client_id, cid, sizeof(client_id));
++    init_identity();
++    {
++        UINT32 h = 2166136261u;
++        const char *p = client_id[0] ? client_id : exe_dir;
++        for (; *p; p++) { h ^= (BYTE)*p; h *= 16777619u; }
++        gx_client_hash = h;
++    }
++    init_data_root();
++    detect_version();
++    build_objects();
++    LeaveCriticalSection(&gx_cs);
++    lan_start();
++    TRACE("offline Galaxy: %s, id %I64u, client %s, SDK 1.%d.%d\n", debugstr_a(gx_user_name), gx_user_id, debugstr_a(client_id), sdk_minor, sdk_patch);
++}
++
++/* ---- exports ---- */
++
++static BOOL fake_on(void)
++{
++    static int on = -1;
++    if (on < 0) on = !env_off(L"WINE_UWP_GOG_FAKE");
++    return on;
++}
++
++void gx_Init(const void *options)
++{
++    const char *cid = options ? *(const char **)options : NULL;   /* the first member of InitOptions is the client ID */
++    if (!fake_on()) return;
++    gx_init(cid && !IsBadStringPtrA(cid, 64) ? cid : NULL);
++}
++void gx_Shutdown(void)
++{
++    if (initialized) { stats_save(); lan_stop(); }
++}
++void gx_ShutdownEx(const void *options) { gx_Shutdown(); }
++void gx_ProcessData(void) { if (initialized) process_data(); }
++const void *gx_GetError(void) { return NULL; }
++#define GETTER(fname, obj) void *fname(void) { gx_init(NULL); return &obj##_obj; }
++GETTER(gx_User, user)
++GETTER(gx_Friends, friends)
++GETTER(gx_Stats, stats)
++GETTER(gx_Utils, utils)
++GETTER(gx_Apps, apps)
++GETTER(gx_Storage, storage)
++GETTER(gx_CloudStorage, cloud)
++GETTER(gx_Matchmaking, mm)
++GETTER(gx_Networking, net)
++GETTER(gx_Registrar, reg)
++GETTER(gx_Logger, logger)
++GETTER(gx_Misc, misc)
++
++BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void *reserved)
++{
++    if (reason == DLL_PROCESS_ATTACH) DisableThreadLibraryCalls(inst);
++    return TRUE;
++}
++
++#endif /* __x86_64__ || __i386__ */
+diff --git a/dlls/galaxy/galaxy.spec b/dlls/galaxy/galaxy.spec
+new file mode 100644
+--- /dev/null
++++ b/dlls/galaxy/galaxy.spec
+@@ -0,0 +1,31 @@
++@ cdecl ?Apps@api@galaxy@@YAPAVIApps@12@XZ() gx_Apps
++@ cdecl ?Chat@api@galaxy@@YAPAVIChat@12@XZ() gx_Misc
++@ cdecl ?CloudStorage@api@galaxy@@YAPAVICloudStorage@12@XZ() gx_CloudStorage
++@ cdecl ?CustomNetworking@api@galaxy@@YAPAVICustomNetworking@12@XZ() gx_Misc
++@ cdecl ?Friends@api@galaxy@@YAPAVIFriends@12@XZ() gx_Friends
++@ cdecl ?GameServerListenerRegistrar@api@galaxy@@YAPAVIListenerRegistrar@12@XZ() gx_Registrar
++@ cdecl ?GameServerLogger@api@galaxy@@YAPAVILogger@12@XZ() gx_Logger
++@ cdecl ?GameServerMatchmaking@api@galaxy@@YAPAVIMatchmaking@12@XZ() gx_Matchmaking
++@ cdecl ?GameServerNetworking@api@galaxy@@YAPAVINetworking@12@XZ() gx_Networking
++@ cdecl ?GameServerTelemetry@api@galaxy@@YAPAVITelemetry@12@XZ() gx_Misc
++@ cdecl ?GameServerUser@api@galaxy@@YAPAVIUser@12@XZ() gx_User
++@ cdecl ?GameServerUtils@api@galaxy@@YAPAVIUtils@12@XZ() gx_Utils
++@ cdecl ?ListenerRegistrar@api@galaxy@@YAPAVIListenerRegistrar@12@XZ() gx_Registrar
++@ cdecl ?Logger@api@galaxy@@YAPAVILogger@12@XZ() gx_Logger
++@ cdecl ?Matchmaking@api@galaxy@@YAPAVIMatchmaking@12@XZ() gx_Matchmaking
++@ cdecl ?Networking@api@galaxy@@YAPAVINetworking@12@XZ() gx_Networking
++@ cdecl ?ServerNetworking@api@galaxy@@YAPAVINetworking@12@XZ() gx_Networking
++@ cdecl ?Stats@api@galaxy@@YAPAVIStats@12@XZ() gx_Stats
++@ cdecl ?Storage@api@galaxy@@YAPAVIStorage@12@XZ() gx_Storage
++@ cdecl ?Telemetry@api@galaxy@@YAPAVITelemetry@12@XZ() gx_Misc
++@ cdecl ?User@api@galaxy@@YAPAVIUser@12@XZ() gx_User
++@ cdecl ?Utils@api@galaxy@@YAPAVIUtils@12@XZ() gx_Utils
++@ cdecl ?GetError@api@galaxy@@YAPBVIError@12@XZ() gx_GetError
++@ cdecl ?Init@api@galaxy@@YAXABUInitOptions@12@@Z(ptr) gx_Init
++@ cdecl ?InitGameServer@api@galaxy@@YAXABUInitOptions@12@@Z(ptr) gx_Init
++@ cdecl ?ProcessData@api@galaxy@@YAXXZ() gx_ProcessData
++@ cdecl ?ProcessGameServerData@api@galaxy@@YAXXZ() gx_ProcessData
++@ cdecl ?Shutdown@api@galaxy@@YAXXZ() gx_Shutdown
++@ cdecl ?ShutdownEx@api@galaxy@@YAXABUShutdownOptions@12@@Z(ptr) gx_ShutdownEx
++@ cdecl ?ShutdownGameServer@api@galaxy@@YAXXZ() gx_Shutdown
++@ cdecl ?ShutdownGameServerEx@api@galaxy@@YAXABUShutdownOptions@12@@Z(ptr) gx_ShutdownEx
+diff --git a/dlls/galaxy/glan.c b/dlls/galaxy/glan.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/galaxy/glan.c
+@@ -0,0 +1,1396 @@
++/*
++ * Other wine-pogue players on the local network, for games that use the Galaxy SDK: their lobbies and peer-to-peer
++ * packets. Nothing leaves the local network; WINE_UWP_GOG_LAN=0 turns it off.
++ *
++ * Discovery: each player broadcasts a small UDP packet (port 47625) every 2 seconds, and answers a "who is there" packet
++ * at once; it tells the Galaxy ID, name, game (a hash of the client ID) and the TCP port the player listens on. The rest
++ * goes over TCP, one link between two players, as frames (a length, a type, the contents). A lobby belongs to the player
++ * who made it: members tell the owner what they change, the owner sends the whole state of the lobby to its members
++ * (and, if the lobby is public, to every player of the game), and when the owner goes away the member with the lowest
++ * ID takes it over.
++ */
++#define FD_SETSIZE 256
++#include <winsock2.h>
++#include <ws2tcpip.h>
++#include "private.h"
++
++#if defined(__x86_64__) || defined(__i386__)
++
++WINE_DEFAULT_DEBUG_CHANNEL(galaxy);
++
++#define DISCOVERY_PORT 47625
++#define BEACON_MAGIC 0x314c4757   /* "WGL1" */
++#define MAX_FRAME (4 * 1024 * 1024)
++#define PEER_TIMEOUT 8000
++#define ID_LOBBY ((UINT64)1 << 56)
++#define ID_USER_BASE (((UINT64)2 << 56) | 48628211827495000ull)
++
++enum { BEACON_HELLO = 1, BEACON_BYE, BEACON_WHO };
++enum { F_HELLO, F_P2P, F_SYNC, F_JOIN, F_JOINREPLY, F_LEAVE, F_MEMBERSET, F_MSG, F_QUERY, F_GONE };
++enum { LOBBY_PRIVATE, LOBBY_FRIENDS, LOBBY_PUBLIC, LOBBY_INVISIBLE };
++
++struct wbuf { BYTE *d; UINT32 n, cap; };
++struct rbuf { const BYTE *d; UINT32 n, pos; BOOL err; };
++
++struct user
++{
++    struct list entry;
++    UINT64 id;
++    char name[64];
++    UINT32 ip;
++    WORD port;
++    DWORD last_seen;
++    BOOL online;
++    struct link *link;
++};
++
++struct link
++{
++    struct list entry;
++    SOCKET s;
++    struct user *user;   /* NULL for an accepted link until its hello */
++    BOOL outgoing, connecting, dead;
++    struct wbuf in, out;
++};
++
++struct member { UINT64 id; struct kvs data; };
++struct lmsg { struct list entry; UINT32 id; UINT64 sender; BYTE *d; UINT32 n; };
++struct lobby
++{
++    struct list entry;
++    UINT64 id, owner;
++    UINT32 type, max, topology, hash;
++    BOOL joinable, in, joining;
++    void *join_listener;
++    struct kvs data;
++    struct member *m;
++    int nm;
++    struct list msgs;
++    UINT32 next_msg;
++};
++struct pkt { struct list entry; UINT64 from; BYTE channel; BYTE *d; UINT32 n; };
++struct filter { char key[64], value[64]; INT32 num; UINT32 cmp; BOOL is_num; };
++
++static struct list users = LIST_INIT(users);
++static struct list links = LIST_INIT(links);
++static struct list lobbies = LIST_INIT(lobbies);
++static struct list packets = LIST_INIT(packets);
++static SOCKET udp_sock = INVALID_SOCKET, listen_sock = INVALID_SOCKET;
++static WORD listen_port;
++static volatile BOOL running;
++static BOOL started;
++static DWORD last_hello;
++static UINT32 lobby_counter;
++
++/* ---- buffers ---- */
++
++static void w_reserve(struct wbuf *w, UINT32 more)
++{
++    if (w->n + more <= w->cap) return;
++    w->cap = max(w->cap * 2, w->n + more + 256);
++    w->d = w->d ? HeapReAlloc(GetProcessHeap(), 0, w->d, w->cap) : HeapAlloc(GetProcessHeap(), 0, w->cap);
++}
++static void w_bytes(struct wbuf *w, const void *p, UINT32 n) { w_reserve(w, n); if (n) memcpy(w->d + w->n, p, n); w->n += n; }
++static void w_u8(struct wbuf *w, UINT32 v) { BYTE b = v; w_bytes(w, &b, 1); }
++static void w_u16(struct wbuf *w, UINT32 v) { WORD x = v; w_bytes(w, &x, 2); }
++static void w_u32(struct wbuf *w, UINT32 v) { w_bytes(w, &v, 4); }
++static void w_u64(struct wbuf *w, UINT64 v) { w_bytes(w, &v, 8); }
++static void w_str(struct wbuf *w, const char *s) { UINT32 n = strlen(s); if (n > 65535) n = 65535; w_u16(w, n); w_bytes(w, s, n); }
++static void w_free(struct wbuf *w) { HeapFree(GetProcessHeap(), 0, w->d); memset(w, 0, sizeof(*w)); }
++
++static const BYTE *r_bytes(struct rbuf *r, UINT32 n)
++{
++    const BYTE *p = r->d + r->pos;
++    if (r->err || r->n - r->pos < n) { r->err = TRUE; return NULL; }
++    r->pos += n;
++    return p;
++}
++static UINT32 r_u8(struct rbuf *r) { const BYTE *p = r_bytes(r, 1); return p ? *p : 0; }
++static UINT32 r_u16(struct rbuf *r) { const BYTE *p = r_bytes(r, 2); WORD v = 0; if (p) memcpy(&v, p, 2); return v; }
++static UINT32 r_u32(struct rbuf *r) { const BYTE *p = r_bytes(r, 4); UINT32 v = 0; if (p) memcpy(&v, p, 4); return v; }
++static UINT64 r_u64(struct rbuf *r) { const BYTE *p = r_bytes(r, 8); UINT64 v = 0; if (p) memcpy(&v, p, 8); return v; }
++static char *r_str(struct rbuf *r)   /* a new string */
++{
++    UINT32 n = r_u16(r);
++    const BYTE *p = r_bytes(r, n);
++    char *s;
++    if (!p) return xstrdup("");
++    s = xalloc(n + 1);
++    memcpy(s, p, n);
++    return s;
++}
++
++BOOL lan_enabled(void) { return !env_off(L"WINE_UWP_GOG_LAN"); }
++
++/* ---- users and links ---- */
++
++static struct user *find_user(UINT64 id)
++{
++    struct user *u;
++    LIST_FOR_EACH_ENTRY(u, &users, struct user, entry) if (u->id == id) return u;
++    return NULL;
++}
++
++static struct user *get_user(UINT64 id)
++{
++    struct user *u = find_user(id);
++    if (u) return u;
++    u = xalloc(sizeof(*u));
++    u->id = id;
++    list_add_tail(&users, &u->entry);
++    return u;
++}
++
++const char *lan_user_name(UINT64 id)
++{
++    struct user *u;
++    const char *n = NULL;
++    EnterCriticalSection(&gx_cs);
++    if ((u = find_user(id)) && u->online && u->name[0]) n = u->name;
++    LeaveCriticalSection(&gx_cs);
++    return n;
++}
++
++static void link_close(struct link *l)
++{
++    if (l->s != INVALID_SOCKET) closesocket(l->s);
++    l->s = INVALID_SOCKET;
++    l->dead = TRUE;
++    if (l->user && l->user->link == l) l->user->link = NULL;
++    l->user = NULL;
++}
++
++static void link_flush(struct link *l)
++{
++    while (l->out.n && !l->connecting && !l->dead)
++    {
++        int n = send(l->s, (char *)l->out.d, l->out.n, 0);
++        if (n <= 0)
++        {
++            if (n < 0 && WSAGetLastError() != WSAEWOULDBLOCK) link_close(l);
++            return;
++        }
++        memmove(l->out.d, l->out.d + n, l->out.n - n);
++        l->out.n -= n;
++    }
++}
++
++static void link_queue(struct link *l, int type, const void *data, UINT32 len)
++{
++    UINT32 total = len + 1;
++    w_u32(&l->out, total);
++    w_u8(&l->out, type);
++    w_bytes(&l->out, data, len);
++    link_flush(l);
++}
++
++static void link_hello(struct link *l)
++{
++    struct wbuf w = { 0 };
++    w_u64(&w, gx_user_id);
++    w_u32(&w, gx_client_hash);
++    w_str(&w, gx_user_name);
++    link_queue(l, F_HELLO, w.d, w.n);
++    w_free(&w);
++}
++
++static struct link *link_connect(struct user *u)
++{
++    struct link *l;
++    struct sockaddr_in a = { 0 };
++    u_long nb = 1;
++    if (!u->ip || !u->port) return NULL;
++    l = xalloc(sizeof(*l));
++    l->s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
++    if (l->s == INVALID_SOCKET) { HeapFree(GetProcessHeap(), 0, l); return NULL; }
++    ioctlsocket(l->s, FIONBIO, &nb);
++    a.sin_family = AF_INET;
++    a.sin_addr.s_addr = u->ip;
++    a.sin_port = htons(u->port);
++    l->outgoing = TRUE;
++    l->user = u;
++    if (connect(l->s, (struct sockaddr *)&a, sizeof(a)) && WSAGetLastError() != WSAEWOULDBLOCK) { closesocket(l->s); HeapFree(GetProcessHeap(), 0, l); return NULL; }
++    l->connecting = TRUE;
++    list_add_tail(&links, &l->entry);
++    u->link = l;
++    link_hello(l);   /* waits in the buffer until the connection is made */
++    return l;
++}
++
++static BOOL send_to(UINT64 id, int type, const void *data, UINT32 len)
++{
++    struct user *u = find_user(id);
++    if (!u || !u->online) return FALSE;
++    if (!u->link && !link_connect(u)) return FALSE;
++    link_queue(u->link, type, data, len);
++    return TRUE;
++}
++
++/* ---- lobbies ---- */
++
++static struct lobby *find_lobby(UINT64 id)
++{
++    struct lobby *l;
++    LIST_FOR_EACH_ENTRY(l, &lobbies, struct lobby, entry) if (l->id == id) return l;
++    return NULL;
++}
++
++static struct lobby *get_lobby(UINT64 id)
++{
++    struct lobby *l = find_lobby(id);
++    if (l) return l;
++    l = xalloc(sizeof(*l));
++    l->id = id;
++    list_init(&l->msgs);
++    list_add_tail(&lobbies, &l->entry);
++    return l;
++}
++
++static void lobby_free(struct lobby *l)
++{
++    struct lmsg *m, *n;
++    int i;
++    list_remove(&l->entry);
++    kv_free(&l->data);
++    for (i = 0; i < l->nm; i++) kv_free(&l->m[i].data);
++    HeapFree(GetProcessHeap(), 0, l->m);
++    LIST_FOR_EACH_ENTRY_SAFE(m, n, &l->msgs, struct lmsg, entry) { list_remove(&m->entry); HeapFree(GetProcessHeap(), 0, m->d); HeapFree(GetProcessHeap(), 0, m); }
++    HeapFree(GetProcessHeap(), 0, l);
++}
++
++static struct member *find_member(struct lobby *l, UINT64 id)
++{
++    int i;
++    for (i = 0; i < l->nm; i++) if (l->m[i].id == id) return &l->m[i];
++    return NULL;
++}
++
++static struct member *add_member(struct lobby *l, UINT64 id)
++{
++    struct member *m = find_member(l, id);
++    if (m) return m;
++    l->m = l->m ? HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, l->m, (l->nm + 1) * sizeof(*l->m)) : xalloc(sizeof(*l->m));
++    m = &l->m[l->nm++];
++    memset(m, 0, sizeof(*m));
++    m->id = id;
++    return m;
++}
++
++static void remove_member(struct lobby *l, UINT64 id)
++{
++    int i;
++    for (i = 0; i < l->nm; i++)
++        if (l->m[i].id == id)
++        {
++            kv_free(&l->m[i].data);
++            memmove(l->m + i, l->m + i + 1, (l->nm - i - 1) * sizeof(*l->m));
++            l->nm--;
++            return;
++        }
++}
++
++static UINT64 lowest_member(struct lobby *l, UINT64 except)
++{
++    UINT64 best = 0;
++    int i;
++    for (i = 0; i < l->nm; i++) if (l->m[i].id != except && (!best || l->m[i].id < best)) best = l->m[i].id;
++    return best;
++}
++
++static void write_kvs(struct wbuf *w, const struct kvs *kv)
++{
++    int i;
++    w_u16(w, kv->n);
++    for (i = 0; i < kv->n; i++) { w_str(w, kv->k[i]); w_str(w, kv->v[i]); }
++}
++
++static void read_kvs(struct rbuf *r, struct kvs *kv)
++{
++    UINT32 n = r_u16(r), i;
++    for (i = 0; i < n && !r->err; i++)
++    {
++        char *k = r_str(r), *v = r_str(r);
++        kv_set(kv, k, v);
++        HeapFree(GetProcessHeap(), 0, k);
++        HeapFree(GetProcessHeap(), 0, v);
++    }
++}
++
++static void write_lobby(struct wbuf *w, struct lobby *l)
++{
++    int i;
++    w_u64(w, l->id);
++    w_u64(w, l->owner);
++    w_u32(w, l->type);
++    w_u32(w, l->max);
++    w_u32(w, l->topology);
++    w_u32(w, l->hash);
++    w_u8(w, l->joinable);
++    write_kvs(w, &l->data);
++    w_u16(w, l->nm);
++    for (i = 0; i < l->nm; i++) { w_u64(w, l->m[i].id); write_kvs(w, &l->m[i].data); }
++}
++
++static void send_sync(struct lobby *l, UINT64 only)
++{
++    struct wbuf w = { 0 };
++    struct user *u;
++    int i;
++    write_lobby(&w, l);
++    if (only) send_to(only, F_SYNC, w.d, w.n);
++    else
++    {
++        for (i = 0; i < l->nm; i++) if (l->m[i].id != gx_user_id) send_to(l->m[i].id, F_SYNC, w.d, w.n);
++        if (l->type == LOBBY_PUBLIC || l->type == LOBBY_FRIENDS)
++            LIST_FOR_EACH_ENTRY(u, &users, struct user, entry)
++                if (u->online && u->link && !find_member(l, u->id)) link_queue(u->link, F_SYNC, w.d, w.n);
++    }
++    w_free(&w);
++}
++
++/* the lobby a Galaxy ID names, whether this player is in it or has only heard of it */
++static void lobby_events(struct lobby *l, struct lobby *old)
++{
++    int i;
++    for (i = 0; i < l->nm; i++)
++        if (l->m[i].id != gx_user_id && !find_member(old, l->m[i].id))
++            gx_event(LT_LOBBY_MEMBER_STATE, NULL, 1, "RRU", l->id, l->m[i].id, 1, 0, NULL);
++    for (i = 0; i < old->nm; i++)
++        if (old->m[i].id != gx_user_id && !find_member(l, old->m[i].id))
++            gx_event(LT_LOBBY_MEMBER_STATE, NULL, 1, "RRU", l->id, old->m[i].id, 2, 0, NULL);
++    if (old->owner != l->owner) gx_event(LT_LOBBY_OWNER_CHANGE, NULL, 1, "RR", l->id, l->owner, 0, 0, NULL);
++    {
++        BOOL changed = old->data.n != l->data.n;
++        const char *v;
++        for (i = 0; i < l->data.n && !changed; i++) if (!(v = kv_get(&old->data, l->data.k[i])) || strcmp(v, l->data.v[i])) changed = TRUE;
++        if (changed) gx_event(LT_LOBBY_DATA, NULL, 1, "RR", l->id, 0, 0, 0, NULL);
++    }
++    for (i = 0; i < l->nm; i++)
++    {
++        struct member *om = find_member(old, l->m[i].id);
++        BOOL changed = !om && l->m[i].data.n;
++        int j;
++        const char *v;
++        if (l->m[i].id == gx_user_id) continue;
++        if (om)
++        {
++            changed = om->data.n != l->m[i].data.n;
++            for (j = 0; j < l->m[i].data.n && !changed; j++)
++                if (!(v = kv_get(&om->data, l->m[i].data.k[j])) || strcmp(v, l->m[i].data.v[j])) changed = TRUE;
++        }
++        if (changed) gx_event(LT_LOBBY_DATA, NULL, 1, "RR", l->id, l->m[i].id, 0, 0, NULL);
++    }
++}
++
++static void lobby_left(struct lobby *l, UINT32 reason, void *listener)
++{
++    gx_event(LT_LOBBY_LEFT, listener, 1, "RU", l->id, reason, 0, 0, NULL);
++    lobby_free(l);
++}
++
++static void apply_sync(struct rbuf *r, struct user *from)
++{
++    struct lobby *l, tmp;
++    UINT32 n, i;
++    UINT64 id;
++    BOOL was_in;
++    memset(&tmp, 0, sizeof(tmp));
++    id = r_u64(r);
++    tmp.id = id;
++    tmp.owner = r_u64(r);
++    tmp.type = r_u32(r);
++    tmp.max = r_u32(r);
++    tmp.topology = r_u32(r);
++    tmp.hash = r_u32(r);
++    tmp.joinable = r_u8(r);
++    read_kvs(r, &tmp.data);
++    n = r_u16(r);
++    for (i = 0; i < n && !r->err; i++)
++    {
++        UINT64 mid = r_u64(r);
++        struct member *m = add_member(&tmp, mid);
++        read_kvs(r, &m->data);
++    }
++    if (r->err || tmp.hash != gx_client_hash) goto done;
++    l = get_lobby(id);
++    was_in = l->in;
++    if (l->in || l->joining)
++    {
++        struct lobby old = *l;   /* the members and data of before */
++        l->owner = tmp.owner; l->type = tmp.type; l->max = tmp.max; l->topology = tmp.topology; l->hash = tmp.hash; l->joinable = tmp.joinable;
++        l->data = tmp.data; l->m = tmp.m; l->nm = tmp.nm;
++        tmp.data.n = 0; tmp.data.k = tmp.data.v = NULL; tmp.m = NULL; tmp.nm = 0;
++        if (was_in)
++        {
++            lobby_events(l, &old);
++            if (!find_member(l, gx_user_id)) { /* removed from it: it is closed or we were let go */
++                kv_free(&old.data);
++                for (i = 0; i < (UINT32)old.nm; i++) kv_free(&old.m[i].data);
++                HeapFree(GetProcessHeap(), 0, old.m);
++                lobby_left(l, 2, NULL);
++                goto done;
++            }
++        }
++        kv_free(&old.data);
++        for (i = 0; i < (UINT32)old.nm; i++) kv_free(&old.m[i].data);
++        HeapFree(GetProcessHeap(), 0, old.m);
++    }
++    else
++    {
++        kv_free(&l->data);
++        for (i = 0; i < (UINT32)l->nm; i++) kv_free(&l->m[i].data);
++        HeapFree(GetProcessHeap(), 0, l->m);
++        l->owner = tmp.owner; l->type = tmp.type; l->max = tmp.max; l->topology = tmp.topology; l->hash = tmp.hash; l->joinable = tmp.joinable;
++        l->data = tmp.data; l->m = tmp.m; l->nm = tmp.nm;
++        tmp.data.n = 0; tmp.data.k = tmp.data.v = NULL; tmp.m = NULL; tmp.nm = 0;
++    }
++done:
++    kv_free(&tmp.data);
++    for (i = 0; i < (UINT32)tmp.nm; i++) kv_free(&tmp.m[i].data);
++    HeapFree(GetProcessHeap(), 0, tmp.m);
++}
++
++/* a player is gone: its lobbies are forgotten, and the lobbies it owned that this player is in go to the lowest member */
++static void lobbies_peer_gone(UINT64 id)
++{
++    struct lobby *l, *next;
++    LIST_FOR_EACH_ENTRY_SAFE(l, next, &lobbies, struct lobby, entry)
++    {
++        if (l->in && find_member(l, id))
++        {
++            BOOL was_owner = l->owner == id;
++            remove_member(l, id);
++            gx_event(LT_LOBBY_MEMBER_STATE, NULL, 1, "RRU", l->id, id, 4, 0, NULL);   /* disconnected */
++            if (was_owner)
++            {
++                l->owner = lowest_member(l, 0);
++                gx_event(LT_LOBBY_OWNER_CHANGE, NULL, 1, "RR", l->id, l->owner, 0, 0, NULL);
++            }
++            if (l->owner == gx_user_id) send_sync(l, 0);
++        }
++        else if (!l->in && l->owner == id)
++        {
++            if (l->joining) { gx_event(LT_LOBBY_ENTERED, l->join_listener, 1, "RU", l->id, 1, 0, 0, NULL); l->joining = FALSE; }
++            lobby_free(l);
++        }
++    }
++}
++
++static void announce_to(struct user *u)   /* a player is reachable: the public lobbies this player owns */
++{
++    struct lobby *l;
++    LIST_FOR_EACH_ENTRY(l, &lobbies, struct lobby, entry)
++        if (l->in && l->owner == gx_user_id && (l->type == LOBBY_PUBLIC || l->type == LOBBY_FRIENDS)) send_sync(l, u->id);
++}
++
++static void handle_frame(struct link *lk, int type, struct rbuf *r)
++{
++    struct user *u = lk->user;
++    if (type == F_HELLO)
++    {
++        UINT64 id = r_u64(r);
++        UINT32 hash = r_u32(r);
++        char *name = r_str(r);
++        struct sockaddr_in a;
++        int alen = sizeof(a);
++        if (r->err || id == gx_user_id || hash != gx_client_hash) { HeapFree(GetProcessHeap(), 0, name); link_close(lk); return; }
++        u = get_user(id);
++        lstrcpynA(u->name, name, sizeof(u->name));
++        HeapFree(GetProcessHeap(), 0, name);
++        if (!lk->outgoing && !getpeername(lk->s, (struct sockaddr *)&a, &alen) && !u->ip) u->ip = a.sin_addr.s_addr;
++        if (u->link && u->link != lk)
++        {   /* two links made at once: the one the lower ID opened stays */
++            BOOL keep_new = (lk->outgoing ? gx_user_id : id) <= (u->link->outgoing ? gx_user_id : id);
++            if (keep_new) { struct link *old = u->link; u->link = NULL; link_close(old); }
++            else { lk->user = NULL; link_close(lk); return; }
++        }
++        lk->user = u;
++        u->link = lk;
++        u->last_seen = gx_now();
++        if (!u->online) { u->online = TRUE; }
++        if (!lk->outgoing) link_hello(lk);
++        announce_to(u);
++        return;
++    }
++    if (!u) return;
++    u->last_seen = gx_now();
++    switch (type)
++    {
++    case F_P2P:
++    {
++        struct pkt *p = xalloc(sizeof(*p));
++        UINT32 n = r->n - r->pos - 1;
++        p->from = u->id;
++        p->channel = r_u8(r);
++        p->n = n;
++        p->d = xalloc(n);
++        memcpy(p->d, r->d + r->pos, n);
++        list_add_tail(&packets, &p->entry);
++        gx_event(LT_NETWORKING, NULL, 1, "UU", n, p->channel, 0, 0, NULL);
++        break;
++    }
++    case F_SYNC:
++        apply_sync(r, u);
++        break;
++    case F_JOIN:
++    {
++        UINT64 id = r_u64(r);
++        struct lobby *l = find_lobby(id);
++        struct wbuf w = { 0 };
++        UINT32 result = 0;
++        if (!l || !l->in || l->owner != gx_user_id) result = 1;
++        else if (!find_member(l, u->id) && (!l->joinable)) result = 3;
++        else if (!find_member(l, u->id) && (UINT32)l->nm >= l->max) result = 2;
++        if (!result)
++        {
++            if (!find_member(l, u->id))
++            {
++                add_member(l, u->id);
++                gx_event(LT_LOBBY_MEMBER_STATE, NULL, 1, "RRU", l->id, u->id, 1, 0, NULL);
++            }
++            send_sync(l, 0);
++        }
++        w_u64(&w, id);
++        w_u32(&w, result);
++        send_to(u->id, F_JOINREPLY, w.d, w.n);
++        w_free(&w);
++        break;
++    }
++    case F_JOINREPLY:
++    {
++        UINT64 id = r_u64(r);
++        UINT32 result = r_u32(r);
++        struct lobby *l = find_lobby(id);
++        if (!l || !l->joining) break;
++        l->joining = FALSE;
++        if (!result) { l->in = TRUE; gx_event(LT_LOBBY_ENTERED, l->join_listener, 1, "RU", id, 0, 0, 0, NULL); }
++        else { gx_event(LT_LOBBY_ENTERED, l->join_listener, 1, "RU", id, result, 0, 0, NULL); lobby_free(l); }
++        break;
++    }
++    case F_LEAVE:
++    {
++        UINT64 id = r_u64(r);
++        struct lobby *l = find_lobby(id);
++        if (l && l->in && l->owner == gx_user_id && find_member(l, u->id))
++        {
++            remove_member(l, u->id);
++            gx_event(LT_LOBBY_MEMBER_STATE, NULL, 1, "RRU", id, u->id, 2, 0, NULL);
++            send_sync(l, 0);
++        }
++        break;
++    }
++    case F_MEMBERSET:
++    {
++        UINT64 id = r_u64(r);
++        char *k = r_str(r), *v = r_str(r);
++        UINT32 del = r_u8(r);
++        struct lobby *l = find_lobby(id);
++        struct member *m;
++        if (!r->err && l && l->in && l->owner == gx_user_id && (m = find_member(l, u->id)))
++        {
++            if (del) kv_del(&m->data, k); else kv_set(&m->data, k, v);
++            gx_event(LT_LOBBY_DATA, NULL, 1, "RR", id, u->id, 0, 0, NULL);
++            send_sync(l, 0);
++        }
++        HeapFree(GetProcessHeap(), 0, k);
++        HeapFree(GetProcessHeap(), 0, v);
++        break;
++    }
++    case F_MSG:
++    {
++        UINT64 id = r_u64(r), sender = r_u64(r);
++        UINT32 n = r_u32(r);
++        const BYTE *d = r_bytes(r, n);
++        struct lobby *l = find_lobby(id);
++        if (d && l && l->in)
++        {
++            struct lmsg *m = xalloc(sizeof(*m));
++            m->id = ++l->next_msg;
++            m->sender = sender;
++            m->n = n;
++            m->d = xalloc(n);
++            memcpy(m->d, d, n);
++            list_add_tail(&l->msgs, &m->entry);
++            if (list_count(&l->msgs) > 256) { struct lmsg *o = LIST_ENTRY(list_head(&l->msgs), struct lmsg, entry); list_remove(&o->entry); HeapFree(GetProcessHeap(), 0, o->d); HeapFree(GetProcessHeap(), 0, o); }
++            gx_event(LT_LOBBY_MESSAGE, NULL, 1, "RRUU", id, sender, m->id, n, NULL);
++        }
++        break;
++    }
++    case F_QUERY:
++    {
++        UINT64 id = r_u64(r);
++        struct lobby *l = find_lobby(id);
++        if (l && l->in && l->owner == gx_user_id) send_sync(l, u->id);
++        break;
++    }
++    case F_GONE:
++    {
++        UINT64 id = r_u64(r);
++        struct lobby *l = find_lobby(id);
++        if (l && !l->in && !l->joining) lobby_free(l);
++        break;
++    }
++    }
++}
++
++static void link_read(struct link *l)
++{
++    char buf[8192];
++    for (;;)
++    {
++        int n = recv(l->s, buf, sizeof(buf), 0);
++        if (n > 0) { w_bytes(&l->in, buf, n); continue; }
++        if (n < 0 && WSAGetLastError() == WSAEWOULDBLOCK) break;
++        link_close(l);   /* the other side closed or it failed */
++        return;
++    }
++    while (l->in.n >= 5 && !l->dead)
++    {
++        UINT32 len;
++        struct rbuf r;
++        memcpy(&len, l->in.d, 4);
++        if (len < 1 || len > MAX_FRAME) { link_close(l); return; }
++        if (l->in.n < 4 + len) break;
++        r.d = l->in.d + 5; r.n = len - 1; r.pos = 0; r.err = FALSE;
++        handle_frame(l, l->in.d[4], &r);
++        if (l->dead) return;
++        memmove(l->in.d, l->in.d + 4 + len, l->in.n - 4 - len);
++        l->in.n -= 4 + len;
++    }
++}
++
++/* ---- discovery ---- */
++
++static void send_beacon(UINT32 kind)
++{
++    struct wbuf w = { 0 };
++    struct sockaddr_in a = { 0 };
++    INTERFACE_INFO ifs[16];
++    DWORD got = 0, i;
++    w_u32(&w, BEACON_MAGIC);
++    w_u8(&w, kind);
++    w_u64(&w, gx_user_id);
++    w_u32(&w, gx_client_hash);
++    w_u16(&w, listen_port);
++    w_str(&w, gx_user_name);
++    a.sin_family = AF_INET;
++    a.sin_port = htons(DISCOVERY_PORT);
++    a.sin_addr.s_addr = htonl(INADDR_BROADCAST);
++    sendto(udp_sock, (char *)w.d, w.n, 0, (struct sockaddr *)&a, sizeof(a));
++    a.sin_addr.s_addr = htonl(0x7fffffff);   /* 127.255.255.255: this computer, for players of another prefix */
++    sendto(udp_sock, (char *)w.d, w.n, 0, (struct sockaddr *)&a, sizeof(a));
++    if (!WSAIoctl(udp_sock, SIO_GET_INTERFACE_LIST, NULL, 0, ifs, sizeof(ifs), &got, NULL, NULL))
++        for (i = 0; i < got / sizeof(ifs[0]); i++)
++        {
++            UINT32 ip = ifs[i].iiAddress.AddressIn.sin_addr.s_addr, mask = ifs[i].iiNetmask.AddressIn.sin_addr.s_addr;
++            if (!(ifs[i].iiFlags & IFF_UP) || (ifs[i].iiFlags & IFF_LOOPBACK) || ifs[i].iiAddress.Address.sa_family != AF_INET || !mask) continue;
++            a.sin_addr.s_addr = ip | ~mask;
++            sendto(udp_sock, (char *)w.d, w.n, 0, (struct sockaddr *)&a, sizeof(a));
++        }
++    w_free(&w);
++}
++
++static void user_gone(struct user *u)
++{
++    if (u->link) link_close(u->link);
++    if (u->online) { u->online = FALSE; lobbies_peer_gone(u->id); }
++}
++
++static void handle_beacon(const BYTE *d, int n, struct sockaddr_in *from)
++{
++    struct rbuf r = { d, n, 0, FALSE };
++    UINT32 magic = r_u32(&r), kind = r_u8(&r);
++    UINT64 id = r_u64(&r);
++    UINT32 hash = r_u32(&r), port = r_u16(&r);
++    char *name = r_str(&r);
++    struct user *u;
++    if (r.err || magic != BEACON_MAGIC || id == gx_user_id || hash != gx_client_hash) goto done;
++    u = get_user(id);
++    if (kind == BEACON_BYE) { user_gone(u); goto done; }
++    lstrcpynA(u->name, name, sizeof(u->name));
++    u->ip = from->sin_addr.s_addr;
++    u->port = port;
++    u->last_seen = gx_now();
++    if (!u->online) u->online = TRUE;
++    if (kind == BEACON_WHO) send_beacon(BEACON_HELLO);
++    if (!u->link && gx_user_id < id) link_connect(u);   /* the lower ID opens the link */
++done:
++    HeapFree(GetProcessHeap(), 0, name);
++}
++
++static DWORD WINAPI lan_thread(void *arg)
++{
++    while (running)
++    {
++        fd_set rd, wr;
++        struct timeval tv = { 0, 20000 };
++        struct link *l, *ln;
++        struct user *u, *un;
++        DWORD now;
++        FD_ZERO(&rd); FD_ZERO(&wr);
++        FD_SET(udp_sock, &rd);
++        FD_SET(listen_sock, &rd);
++        EnterCriticalSection(&gx_cs);
++        LIST_FOR_EACH_ENTRY(l, &links, struct link, entry)
++        {
++            if (l->dead || l->s == INVALID_SOCKET) continue;
++            if (l->connecting || l->out.n) FD_SET(l->s, &wr);
++            if (!l->connecting) FD_SET(l->s, &rd);
++        }
++        LeaveCriticalSection(&gx_cs);
++        select(0, &rd, &wr, NULL, &tv);
++        EnterCriticalSection(&gx_cs);
++        now = gx_now();
++        if (FD_ISSET(udp_sock, &rd))
++        {
++            BYTE buf[2048];
++            struct sockaddr_in from;
++            int fl, n, tries;
++            for (tries = 0; tries < 64; tries++)
++            {
++                fl = sizeof(from);
++                n = recvfrom(udp_sock, (char *)buf, sizeof(buf), 0, (struct sockaddr *)&from, &fl);
++                if (n <= 0) break;
++                handle_beacon(buf, n, &from);
++            }
++        }
++        if (FD_ISSET(listen_sock, &rd))
++        {
++            SOCKET s;
++            u_long nb = 1;
++            while ((s = accept(listen_sock, NULL, NULL)) != INVALID_SOCKET)
++            {
++                l = xalloc(sizeof(*l));
++                l->s = s;
++                ioctlsocket(s, FIONBIO, &nb);
++                list_add_tail(&links, &l->entry);
++            }
++        }
++        LIST_FOR_EACH_ENTRY_SAFE(l, ln, &links, struct link, entry)
++        {
++            if (!l->dead && l->s != INVALID_SOCKET)
++            {
++                if (l->connecting && FD_ISSET(l->s, &wr))
++                {
++                    int err = 0, len = sizeof(err);
++                    getsockopt(l->s, SOL_SOCKET, SO_ERROR, (char *)&err, &len);
++                    if (err) link_close(l); else l->connecting = FALSE;
++                }
++                if (!l->dead && FD_ISSET(l->s, &rd)) link_read(l);
++                if (!l->dead && !l->connecting) link_flush(l);
++            }
++            if (l->dead)
++            {
++                list_remove(&l->entry);
++                w_free(&l->in);
++                w_free(&l->out);
++                HeapFree(GetProcessHeap(), 0, l);
++            }
++        }
++        if (now - last_hello >= 2000)
++        {
++            last_hello = now;
++            send_beacon(BEACON_HELLO);
++            LIST_FOR_EACH_ENTRY_SAFE(u, un, &users, struct user, entry)
++                if (u->online && now - u->last_seen > PEER_TIMEOUT) user_gone(u);
++        }
++        LeaveCriticalSection(&gx_cs);
++    }
++    return 0;
++}
++
++void lan_start(void)
++{
++    WSADATA wsa;
++    struct sockaddr_in a = { 0 };
++    int on = 1, len = sizeof(a);
++    u_long nb = 1;
++    if (started || !lan_enabled()) return;
++    started = TRUE;
++    if (WSAStartup(MAKEWORD(2, 2), &wsa)) return;
++    udp_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
++    listen_sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
++    if (udp_sock == INVALID_SOCKET || listen_sock == INVALID_SOCKET) goto fail;
++    setsockopt(udp_sock, SOL_SOCKET, SO_REUSEADDR, (char *)&on, sizeof(on));
++    setsockopt(udp_sock, SOL_SOCKET, SO_BROADCAST, (char *)&on, sizeof(on));
++    a.sin_family = AF_INET;
++    a.sin_port = htons(DISCOVERY_PORT);
++    if (bind(udp_sock, (struct sockaddr *)&a, sizeof(a))) { WARN("discovery port is in use\n"); goto fail; }
++    a.sin_port = 0;
++    if (bind(listen_sock, (struct sockaddr *)&a, sizeof(a)) || listen(listen_sock, 16)) goto fail;
++    getsockname(listen_sock, (struct sockaddr *)&a, &len);
++    listen_port = ntohs(a.sin_port);
++    ioctlsocket(udp_sock, FIONBIO, &nb);
++    ioctlsocket(listen_sock, FIONBIO, &nb);
++    running = TRUE;
++    CloseHandle(CreateThread(NULL, 0, lan_thread, NULL, 0, NULL));
++    send_beacon(BEACON_HELLO);
++    send_beacon(BEACON_WHO);
++    TRACE("LAN players: TCP port %u, discovery on UDP %u\n", listen_port, DISCOVERY_PORT);
++    return;
++fail:
++    if (udp_sock != INVALID_SOCKET) closesocket(udp_sock);
++    if (listen_sock != INVALID_SOCKET) closesocket(listen_sock);
++    udp_sock = listen_sock = INVALID_SOCKET;
++}
++
++void lan_stop(void)
++{
++    if (!running) return;
++    EnterCriticalSection(&gx_cs);
++    {
++        struct lobby *l, *n;
++        LIST_FOR_EACH_ENTRY_SAFE(l, n, &lobbies, struct lobby, entry) if (l->in) mm_leave(l->id, NULL);
++    }
++    send_beacon(BEACON_BYE);
++    LeaveCriticalSection(&gx_cs);
++    running = FALSE;
++}
++
++/* ---- matchmaking ---- */
++
++static struct filter filters[16];
++static int nfilters;
++static UINT32 filter_limit = 100;
++static struct { BOOL active; DWORD due; BOOL allow_full; void *listener; } list_req;
++static UINT64 list_res[256];
++static UINT32 res_count;
++
++static UINT64 lobby_owner_hint(UINT64 id)   /* the player who made a lobby is in its ID */
++{
++    return ID_USER_BASE + ((id >> 20) & 0x7fffffff);
++}
++
++BOOL mm_create(UINT32 type, UINT32 max, BOOL joinable, UINT32 topology, void *created, void *entered)
++{
++    struct lobby *l;
++    UINT64 id;
++    EnterCriticalSection(&gx_cs);
++    id = ID_LOBBY | (((gx_user_id - ID_USER_BASE) & 0x7fffffff) << 20) | (++lobby_counter & 0xfffff);   /* the maker's account is in it */
++    l = get_lobby(id);
++    l->owner = gx_user_id;
++    l->type = type;
++    l->max = max ? max : 1;
++    l->topology = topology;
++    l->joinable = joinable;
++    l->hash = gx_client_hash;
++    l->in = TRUE;
++    add_member(l, gx_user_id);
++    LeaveCriticalSection(&gx_cs);
++    gx_event(LT_LOBBY_CREATED, created, 1, "RU", id, 0, 0, 0, NULL);
++    gx_event(LT_LOBBY_ENTERED, entered, 1, "RU", id, 0, 0, 0, NULL);
++    EnterCriticalSection(&gx_cs);
++    send_sync(l, 0);
++    LeaveCriticalSection(&gx_cs);
++    return TRUE;
++}
++
++void mm_filter_limit(UINT32 limit) { EnterCriticalSection(&gx_cs); filter_limit = limit; LeaveCriticalSection(&gx_cs); }
++
++void mm_filter_string(const char *key, const char *value, UINT32 cmp)
++{
++    EnterCriticalSection(&gx_cs);
++    if (nfilters < ARRAY_SIZE(filters))
++    {
++        struct filter *f = &filters[nfilters++];
++        memset(f, 0, sizeof(*f));
++        lstrcpynA(f->key, key, sizeof(f->key));
++        lstrcpynA(f->value, value, sizeof(f->value));
++        f->cmp = cmp;
++    }
++    LeaveCriticalSection(&gx_cs);
++}
++
++void mm_filter_number(const char *key, INT32 value, UINT32 cmp)
++{
++    EnterCriticalSection(&gx_cs);
++    if (nfilters < ARRAY_SIZE(filters))
++    {
++        struct filter *f = &filters[nfilters++];
++        memset(f, 0, sizeof(*f));
++        lstrcpynA(f->key, key, sizeof(f->key));
++        f->num = value;
++        f->cmp = cmp;
++        f->is_num = TRUE;
++    }
++    LeaveCriticalSection(&gx_cs);
++}
++
++static BOOL cmp_ok(int c, UINT32 cmp)   /* c: the lobby's value compared with the filter's */
++{
++    switch (cmp)
++    {
++    case 0: return c == 0;
++    case 1: return c != 0;
++    case 2: return c > 0;
++    case 3: return c >= 0;
++    case 4: return c < 0;
++    default: return c <= 0;
++    }
++}
++
++void mm_request_list(BOOL allow_full, void *listener)
++{
++    EnterCriticalSection(&gx_cs);
++    list_req.active = TRUE;
++    list_req.due = gx_now() + 700;   /* what the players of the network announce comes in meanwhile */
++    list_req.allow_full = allow_full;
++    list_req.listener = listener;
++    LeaveCriticalSection(&gx_cs);
++}
++
++void lan_process(void)
++{
++    struct lobby *l;
++    int i;
++    EnterCriticalSection(&gx_cs);
++    if (list_req.active && (INT32)(gx_now() - list_req.due) >= 0)
++    {
++        list_req.active = FALSE;
++        res_count = 0;
++        LIST_FOR_EACH_ENTRY(l, &lobbies, struct lobby, entry)
++        {
++            BOOL ok = !l->in && !l->joining && l->hash == gx_client_hash && l->nm > 0 && l->joinable &&
++                      (l->type == LOBBY_PUBLIC || l->type == LOBBY_FRIENDS) && (list_req.allow_full || (UINT32)l->nm < l->max);
++            for (i = 0; ok && i < nfilters; i++)
++            {
++                const char *v = kv_get(&l->data, filters[i].key);
++                if (!v) { ok = FALSE; break; }
++                if (filters[i].is_num) { int a = atoi(v); ok = cmp_ok(a < filters[i].num ? -1 : a > filters[i].num, filters[i].cmp); }
++                else ok = cmp_ok(strcmp(v, filters[i].value), filters[i].cmp);
++            }
++            if (ok && res_count < ARRAY_SIZE(list_res) && res_count < filter_limit) list_res[res_count++] = l->id;
++        }
++        nfilters = 0;
++        filter_limit = 100;
++        gx_event(LT_LOBBY_LIST, list_req.listener, 1, "UU", res_count, 0, 0, 0, NULL);
++    }
++    LeaveCriticalSection(&gx_cs);
++}
++
++UINT64 mm_list_get(UINT32 index)
++{
++    UINT64 r;
++    EnterCriticalSection(&gx_cs);
++    r = index < res_count ? list_res[index] : 0;
++    LeaveCriticalSection(&gx_cs);
++    return r;
++}
++
++void mm_join(UINT64 id, void *listener)
++{
++    struct lobby *l;
++    struct wbuf w = { 0 };
++    UINT64 owner;
++    EnterCriticalSection(&gx_cs);
++    l = find_lobby(id);
++    if (l && l->in) { gx_event(LT_LOBBY_ENTERED, listener, 1, "RU", id, 0, 0, 0, NULL); LeaveCriticalSection(&gx_cs); return; }
++    owner = l && l->owner ? l->owner : lobby_owner_hint(id);
++    if (!l) l = get_lobby(id);
++    l->joining = TRUE;
++    l->join_listener = listener;
++    w_u64(&w, id);
++    if (!send_to(owner, F_JOIN, w.d, w.n))
++    {
++        l->joining = FALSE;
++        gx_event(LT_LOBBY_ENTERED, listener, 1, "RU", id, 1, 0, 0, NULL);   /* it does not exist (no one answers for it) */
++        if (!l->nm) lobby_free(l);
++    }
++    w_free(&w);
++    LeaveCriticalSection(&gx_cs);
++}
++
++void mm_leave(UINT64 id, void *listener)
++{
++    struct lobby *l;
++    EnterCriticalSection(&gx_cs);
++    l = find_lobby(id);
++    if (!l || !l->in) { LeaveCriticalSection(&gx_cs); return; }
++    if (l->owner == gx_user_id)
++    {
++        UINT64 next = lowest_member(l, gx_user_id);
++        remove_member(l, gx_user_id);
++        if (next)
++        {
++            l->owner = next;
++            send_sync(l, 0);
++        }
++        else
++        {
++            struct wbuf w = { 0 };
++            struct user *u;
++            w_u64(&w, id);
++            LIST_FOR_EACH_ENTRY(u, &users, struct user, entry) if (u->online && u->link) link_queue(u->link, F_GONE, w.d, w.n);
++            w_free(&w);
++        }
++    }
++    else
++    {
++        struct wbuf w = { 0 };
++        w_u64(&w, id);
++        send_to(l->owner, F_LEAVE, w.d, w.n);
++        w_free(&w);
++    }
++    l->in = FALSE;
++    lobby_left(l, 1, listener);
++    LeaveCriticalSection(&gx_cs);
++}
++
++static struct lobby *my_lobby(UINT64 id, BOOL owner_only)
++{
++    struct lobby *l = find_lobby(id);
++    if (!l || (owner_only && (!l->in || l->owner != gx_user_id))) return NULL;
++    return l;
++}
++
++static void data_update_result(UINT64 id, void *listener, BOOL ok)
++{
++    if (ok) gx_event(LT_LOBBY_DATA_UPDATE, listener, 1, "R", id, 0, 0, 0, NULL);
++    else gx_event(LT_LOBBY_DATA_UPDATE, listener, 2, "RU", id, 1, 0, 0, NULL);
++}
++
++BOOL mm_set_max(UINT64 id, UINT32 max, void *listener)
++{
++    struct lobby *l;
++    BOOL ok;
++    EnterCriticalSection(&gx_cs);
++    if ((ok = (l = my_lobby(id, TRUE)) != NULL)) { l->max = max; send_sync(l, 0); }
++    data_update_result(id, listener, ok);
++    LeaveCriticalSection(&gx_cs);
++    return ok;
++}
++
++UINT32 mm_get_max(UINT64 id)
++{
++    struct lobby *l;
++    UINT32 r;
++    EnterCriticalSection(&gx_cs);
++    r = (l = find_lobby(id)) ? l->max : 0;
++    LeaveCriticalSection(&gx_cs);
++    return r;
++}
++
++UINT32 mm_member_count(UINT64 id)
++{
++    struct lobby *l;
++    UINT32 r;
++    EnterCriticalSection(&gx_cs);
++    r = (l = find_lobby(id)) ? l->nm : 0;
++    LeaveCriticalSection(&gx_cs);
++    return r;
++}
++
++UINT64 mm_member(UINT64 id, UINT32 index)
++{
++    struct lobby *l;
++    UINT64 r = 0;
++    EnterCriticalSection(&gx_cs);
++    if ((l = find_lobby(id)) && index < (UINT32)l->nm) r = l->m[index].id;
++    LeaveCriticalSection(&gx_cs);
++    return r;
++}
++
++BOOL mm_set_type(UINT64 id, UINT32 type, void *listener)
++{
++    struct lobby *l;
++    BOOL ok;
++    EnterCriticalSection(&gx_cs);
++    if ((ok = (l = my_lobby(id, TRUE)) != NULL)) { l->type = type; send_sync(l, 0); }
++    data_update_result(id, listener, ok);
++    LeaveCriticalSection(&gx_cs);
++    return ok;
++}
++
++UINT32 mm_get_type(UINT64 id)
++{
++    struct lobby *l;
++    UINT32 r;
++    EnterCriticalSection(&gx_cs);
++    r = (l = find_lobby(id)) ? l->type : 0;
++    LeaveCriticalSection(&gx_cs);
++    return r;
++}
++
++BOOL mm_set_joinable(UINT64 id, BOOL joinable, void *listener)
++{
++    struct lobby *l;
++    BOOL ok;
++    EnterCriticalSection(&gx_cs);
++    if ((ok = (l = my_lobby(id, TRUE)) != NULL)) { l->joinable = joinable; send_sync(l, 0); }
++    data_update_result(id, listener, ok);
++    LeaveCriticalSection(&gx_cs);
++    return ok;
++}
++
++BOOL mm_is_joinable(UINT64 id)
++{
++    struct lobby *l;
++    BOOL r;
++    EnterCriticalSection(&gx_cs);
++    r = (l = find_lobby(id)) ? l->joinable : FALSE;
++    LeaveCriticalSection(&gx_cs);
++    return r;
++}
++
++void mm_request_data(UINT64 id, void *listener)
++{
++    struct lobby *l;
++    EnterCriticalSection(&gx_cs);
++    if ((l = find_lobby(id)) && l->nm)
++    {
++        if (!l->in && l->owner != gx_user_id)
++        {
++            struct wbuf w = { 0 };
++            w_u64(&w, id);
++            send_to(l->owner, F_QUERY, w.d, w.n);
++            w_free(&w);
++        }
++        gx_event(LT_LOBBY_DATA_RETRIEVE, listener, 1, "R", id, 0, 0, 0, NULL);
++    }
++    else gx_event(LT_LOBBY_DATA_RETRIEVE, listener, 2, "RU", id, 1, 0, 0, NULL);
++    LeaveCriticalSection(&gx_cs);
++}
++
++const char *mm_data_get(UINT64 id, const char *key)
++{
++    struct lobby *l;
++    const char *v = NULL;
++    EnterCriticalSection(&gx_cs);
++    if ((l = find_lobby(id))) v = kv_get(&l->data, key);
++    LeaveCriticalSection(&gx_cs);
++    return v;   /* valid until the lobby's data changes: as the SDK's own */
++}
++
++BOOL mm_data_set(UINT64 id, const char *key, const char *value, void *listener)
++{
++    struct lobby *l;
++    BOOL ok;
++    EnterCriticalSection(&gx_cs);
++    if ((ok = (l = my_lobby(id, TRUE)) != NULL))
++    {
++        if (value && value[0]) kv_set(&l->data, key, value); else kv_del(&l->data, key);
++        gx_event(LT_LOBBY_DATA, NULL, 1, "RR", id, 0, 0, 0, NULL);
++        send_sync(l, 0);
++    }
++    data_update_result(id, listener, ok);
++    LeaveCriticalSection(&gx_cs);
++    return ok;
++}
++
++BOOL mm_data_del(UINT64 id, const char *key, void *listener) { return mm_data_set(id, key, NULL, listener); }
++
++UINT32 mm_data_count(UINT64 id)
++{
++    struct lobby *l;
++    UINT32 r;
++    EnterCriticalSection(&gx_cs);
++    r = (l = find_lobby(id)) ? l->data.n : 0;
++    LeaveCriticalSection(&gx_cs);
++    return r;
++}
++
++static void copy_str(const char *s, char *buf, UINT32 len) { if (buf && len) lstrcpynA(buf, s, len); }
++
++BOOL mm_data_index(UINT64 id, UINT32 index, char *key, UINT32 klen, char *value, UINT32 vlen)
++{
++    struct lobby *l;
++    BOOL ok = FALSE;
++    EnterCriticalSection(&gx_cs);
++    if ((l = find_lobby(id)) && index < (UINT32)l->data.n) { copy_str(l->data.k[index], key, klen); copy_str(l->data.v[index], value, vlen); ok = TRUE; }
++    LeaveCriticalSection(&gx_cs);
++    return ok;
++}
++
++const char *mm_member_get(UINT64 id, UINT64 member, const char *key)
++{
++    struct lobby *l;
++    struct member *m;
++    const char *v = NULL;
++    EnterCriticalSection(&gx_cs);
++    if ((l = find_lobby(id)) && (m = find_member(l, member))) v = kv_get(&m->data, key);
++    LeaveCriticalSection(&gx_cs);
++    return v;
++}
++
++static BOOL member_change(UINT64 id, const char *key, const char *value, void *listener)
++{
++    struct lobby *l;
++    struct member *m;
++    BOOL ok = FALSE;
++    EnterCriticalSection(&gx_cs);
++    if ((l = find_lobby(id)) && l->in && (m = find_member(l, gx_user_id)))
++    {
++        if (value) kv_set(&m->data, key, value); else kv_del(&m->data, key);
++        if (l->owner == gx_user_id) send_sync(l, 0);
++        else
++        {
++            struct wbuf w = { 0 };
++            w_u64(&w, id);
++            w_str(&w, key);
++            w_str(&w, value ? value : "");
++            w_u8(&w, !value);
++            send_to(l->owner, F_MEMBERSET, w.d, w.n);
++            w_free(&w);
++        }
++        gx_event(LT_LOBBY_DATA, NULL, 1, "RR", id, gx_user_id, 0, 0, NULL);
++        ok = TRUE;
++    }
++    if (ok) gx_event(LT_LOBBY_MEMBER_DATA_UPDATE, listener, 1, "RR", id, gx_user_id, 0, 0, NULL);
++    else gx_event(LT_LOBBY_MEMBER_DATA_UPDATE, listener, 2, "RRU", id, gx_user_id, 1, 0, NULL);
++    LeaveCriticalSection(&gx_cs);
++    return ok;
++}
++
++BOOL mm_member_set(UINT64 id, const char *key, const char *value, void *listener) { return member_change(id, key, value ? value : "", listener); }
++BOOL mm_member_del(UINT64 id, const char *key, void *listener) { return member_change(id, key, NULL, listener); }
++
++UINT32 mm_member_data_count(UINT64 id, UINT64 member)
++{
++    struct lobby *l;
++    struct member *m;
++    UINT32 r = 0;
++    EnterCriticalSection(&gx_cs);
++    if ((l = find_lobby(id)) && (m = find_member(l, member))) r = m->data.n;
++    LeaveCriticalSection(&gx_cs);
++    return r;
++}
++
++BOOL mm_member_data_index(UINT64 id, UINT64 member, UINT32 index, char *key, UINT32 klen, char *value, UINT32 vlen)
++{
++    struct lobby *l;
++    struct member *m;
++    BOOL ok = FALSE;
++    EnterCriticalSection(&gx_cs);
++    if ((l = find_lobby(id)) && (m = find_member(l, member)) && index < (UINT32)m->data.n)
++    {
++        copy_str(m->data.k[index], key, klen);
++        copy_str(m->data.v[index], value, vlen);
++        ok = TRUE;
++    }
++    LeaveCriticalSection(&gx_cs);
++    return ok;
++}
++
++UINT64 mm_owner(UINT64 id)
++{
++    struct lobby *l;
++    UINT64 r = 0;
++    EnterCriticalSection(&gx_cs);
++    if ((l = find_lobby(id))) r = l->owner;
++    LeaveCriticalSection(&gx_cs);
++    return r;
++}
++
++BOOL mm_send_message(UINT64 id, const void *data, UINT32 len)
++{
++    struct lobby *l;
++    BOOL ok = FALSE;
++    int i;
++    EnterCriticalSection(&gx_cs);
++    if ((l = find_lobby(id)) && l->in)
++    {
++        struct wbuf w = { 0 };
++        w_u64(&w, id);
++        w_u64(&w, gx_user_id);
++        w_u32(&w, len);
++        w_bytes(&w, data, len);
++        for (i = 0; i < l->nm; i++) if (l->m[i].id != gx_user_id) send_to(l->m[i].id, F_MSG, w.d, w.n);
++        w_free(&w);
++        ok = TRUE;
++    }
++    LeaveCriticalSection(&gx_cs);
++    return ok;
++}
++
++UINT32 mm_get_message(UINT64 id, UINT32 message, UINT64 *sender, char *msg, UINT32 len)
++{
++    struct lobby *l;
++    struct lmsg *m;
++    UINT32 n = 0;
++    EnterCriticalSection(&gx_cs);
++    if ((l = find_lobby(id)))
++        LIST_FOR_EACH_ENTRY(m, &l->msgs, struct lmsg, entry)
++            if (m->id == message)
++            {
++                n = min(len, m->n);
++                if (msg) memcpy(msg, m->d, n);
++                if (sender) *sender = m->sender;
++                break;
++            }
++    LeaveCriticalSection(&gx_cs);
++    return n;
++}
++
++/* ---- peer-to-peer packets ---- */
++
++BOOL p2p_send(UINT64 to, const void *data, UINT32 size, UINT32 channel)
++{
++    BOOL ok;
++    struct wbuf w = { 0 };
++    EnterCriticalSection(&gx_cs);
++    if (to == gx_user_id)
++    {
++        struct pkt *p = xalloc(sizeof(*p));
++        p->from = to;
++        p->channel = channel;
++        p->n = size;
++        p->d = xalloc(size);
++        memcpy(p->d, data, size);
++        list_add_tail(&packets, &p->entry);
++        gx_event(LT_NETWORKING, NULL, 1, "UU", size, channel, 0, 0, NULL);
++        ok = TRUE;
++    }
++    else
++    {
++        w_u8(&w, channel);
++        w_bytes(&w, data, size);
++        ok = send_to(to, F_P2P, w.d, w.n);
++        w_free(&w);
++    }
++    LeaveCriticalSection(&gx_cs);
++    return ok;
++}
++
++static struct pkt *first_packet(UINT32 channel)
++{
++    struct pkt *p;
++    LIST_FOR_EACH_ENTRY(p, &packets, struct pkt, entry) if (p->channel == channel) return p;
++    return NULL;
++}
++
++BOOL p2p_available(UINT32 *size, UINT32 channel)
++{
++    struct pkt *p;
++    EnterCriticalSection(&gx_cs);
++    p = first_packet(channel);
++    if (p && size) *size = p->n;
++    LeaveCriticalSection(&gx_cs);
++    return p != NULL;
++}
++
++BOOL p2p_read(void *dest, UINT32 dest_size, UINT32 *size, UINT64 *from, UINT32 channel, BOOL pop)
++{
++    struct pkt *p;
++    BOOL ok = FALSE;
++    EnterCriticalSection(&gx_cs);
++    if ((p = first_packet(channel)) && p->n <= dest_size)
++    {
++        memcpy(dest, p->d, p->n);
++        if (size) *size = p->n;
++        if (from) *from = p->from;
++        if (pop) { list_remove(&p->entry); HeapFree(GetProcessHeap(), 0, p->d); HeapFree(GetProcessHeap(), 0, p); }
++        ok = TRUE;
++    }
++    LeaveCriticalSection(&gx_cs);
++    return ok;
++}
++
++void p2p_pop(UINT32 channel)
++{
++    struct pkt *p;
++    EnterCriticalSection(&gx_cs);
++    if ((p = first_packet(channel))) { list_remove(&p->entry); HeapFree(GetProcessHeap(), 0, p->d); HeapFree(GetProcessHeap(), 0, p); }
++    LeaveCriticalSection(&gx_cs);
++}
++
++#endif /* __x86_64__ || __i386__ */
+diff --git a/dlls/galaxy/private.h b/dlls/galaxy/private.h
+new file mode 100644
+--- /dev/null
++++ b/dlls/galaxy/private.h
+@@ -0,0 +1,110 @@
++/* An offline GOG Galaxy for games that use the Galaxy SDK: galaxy.c (the C++ API objects, stats, identity), glan.c (other
++ * wine-pogue players on the local network: lobbies and peer-to-peer packets). Built as galaxy64.dll (64-bit) and
++ * galaxy.dll (32-bit); a game's own Galaxy64.dll / Galaxy.dll (which talks to the Galaxy client) is not used. */
++#ifndef GALAXY_PRIVATE_H
++#define GALAXY_PRIVATE_H
++
++#include <stdarg.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "windef.h"
++#include "winbase.h"
++#include "winnls.h"
++#include "wine/debug.h"
++#include "wine/list.h"
++
++#ifdef __i386__
++# define GCALL __thiscall
++#else
++# define GCALL
++#endif
++
++extern CRITICAL_SECTION gx_cs;
++
++/* a Galaxy ID parameter: a class with a copy constructor, so 64-bit code gets a pointer to a copy and 32-bit code the 8 bytes on the stack */
++#ifdef __x86_64__
++# define GXID_ARG(n) const UINT64 *n
++# define GXID(n) ((n) ? *(n) : 0)
++# define GXID_PASS(n) (n)
++#else
++# define GXID_ARG(n) UINT64 n
++# define GXID(n) (n)
++# define GXID_PASS(n) (n)
++#endif
++extern UINT64 gx_user_id;
++extern char gx_user_name[128];
++extern UINT32 gx_client_hash;   /* of the game's client ID: only players of the same game see each other */
++
++void *xalloc(SIZE_T size);
++char *xstrdup(const char *s);
++BOOL env_get(const WCHAR *name, WCHAR *buf, DWORD count);
++BOOL env_off(const WCHAR *name);
++void utf8(const WCHAR *w, char *buf, int size);
++DWORD gx_now(void);
++
++/* a key/value list (lobby data, member data) */
++struct kvs { char **k, **v; int n; };
++const char *kv_get(const struct kvs *kv, const char *key);
++BOOL kv_set(struct kvs *kv, const char *key, const char *value);   /* TRUE if it changed */
++BOOL kv_del(struct kvs *kv, const char *key);
++void kv_free(struct kvs *kv);
++
++/* events: the game's listeners are called from ProcessData. A pattern says the arguments: U 32 bits, Q 64 bits, S a string,
++ * V a Galaxy ID passed by value, R a Galaxy ID passed by reference (the same in 64-bit code, a copy on the stack in 32-bit) */
++enum ltype
++{
++    LT_LOBBY_LIST, LT_LOBBY_CREATED, LT_LOBBY_ENTERED, LT_LOBBY_LEFT, LT_LOBBY_DATA, LT_LOBBY_MEMBER_STATE, LT_LOBBY_OWNER_CHANGE,
++    LT_AUTH, LT_LOBBY_MESSAGE, LT_NETWORKING, LT_USER_DATA, LT_USER_STATS_RETRIEVE, LT_STATS_STORE, LT_ACHIEVEMENT_CHANGE,
++    LT_LEADERBOARDS_RETRIEVE, LT_LEADERBOARD_ENTRIES, LT_LEADERBOARD_SCORE, LT_PERSONA_DATA, LT_RICH_PRESENCE_CHANGE,
++    LT_GAME_JOIN_REQUESTED, LT_OPERATIONAL_STATE, LT_FRIEND_LIST, LT_ENCRYPTED_TICKET, LT_ACCESS_TOKEN, LT_LEADERBOARD_RETRIEVE,
++    LT_SPECIFIC_USER_DATA, LT_SEND_INVITATION, LT_RICH_PRESENCE, LT_GAME_INVITATION, LT_NOTIFICATION, LT_USER_TIME_PLAYED = 0x1f,
++    LT_LOBBY_DATA_RETRIEVE = 0x1e, LT_SERVICES_STATE = 0x39, LT_LOBBY_DATA_UPDATE = 0x35, LT_LOBBY_MEMBER_DATA_UPDATE = 0x36,
++    LT_USER_INFO = 0x37, LT_RICH_PRESENCE_RETRIEVE = 0x38, LT_IS_DLC_OWNED = 0x3f, LT_MAX = 0x40
++};
++void gx_event(int ltype, void *spec, int slot, const char *pattern, UINT64 a, UINT64 b, UINT64 c, UINT64 d, const char *s);
++
++/* glan.c */
++BOOL lan_enabled(void);
++void lan_start(void);
++void lan_stop(void);
++void lan_process(void);   /* from ProcessData: the requests that wait for an answer */
++const char *lan_user_name(UINT64 id);   /* NULL if unknown */
++
++BOOL mm_create(UINT32 type, UINT32 max, BOOL joinable, UINT32 topology, void *created, void *entered);
++void mm_request_list(BOOL allow_full, void *listener);
++void mm_filter_limit(UINT32 limit);
++void mm_filter_string(const char *key, const char *value, UINT32 cmp);
++void mm_filter_number(const char *key, INT32 value, UINT32 cmp);
++UINT64 mm_list_get(UINT32 index);
++void mm_join(UINT64 lobby, void *listener);
++void mm_leave(UINT64 lobby, void *listener);
++BOOL mm_set_max(UINT64 lobby, UINT32 max, void *l);
++UINT32 mm_get_max(UINT64 lobby);
++UINT32 mm_member_count(UINT64 lobby);
++UINT64 mm_member(UINT64 lobby, UINT32 index);
++BOOL mm_set_type(UINT64 lobby, UINT32 type, void *l);
++UINT32 mm_get_type(UINT64 lobby);
++BOOL mm_set_joinable(UINT64 lobby, BOOL joinable, void *l);
++BOOL mm_is_joinable(UINT64 lobby);
++void mm_request_data(UINT64 lobby, void *l);
++const char *mm_data_get(UINT64 lobby, const char *key);
++BOOL mm_data_set(UINT64 lobby, const char *key, const char *value, void *l);
++BOOL mm_data_del(UINT64 lobby, const char *key, void *l);
++UINT32 mm_data_count(UINT64 lobby);
++BOOL mm_data_index(UINT64 lobby, UINT32 index, char *key, UINT32 klen, char *value, UINT32 vlen);
++const char *mm_member_get(UINT64 lobby, UINT64 member, const char *key);
++BOOL mm_member_set(UINT64 lobby, const char *key, const char *value, void *l);
++BOOL mm_member_del(UINT64 lobby, const char *key, void *l);
++UINT32 mm_member_data_count(UINT64 lobby, UINT64 member);
++BOOL mm_member_data_index(UINT64 lobby, UINT64 member, UINT32 index, char *key, UINT32 klen, char *value, UINT32 vlen);
++UINT64 mm_owner(UINT64 lobby);
++BOOL mm_send_message(UINT64 lobby, const void *data, UINT32 len);
++UINT32 mm_get_message(UINT64 lobby, UINT32 id, UINT64 *sender, char *msg, UINT32 len);
++
++BOOL p2p_send(UINT64 to, const void *data, UINT32 size, UINT32 channel);
++BOOL p2p_available(UINT32 *size, UINT32 channel);
++BOOL p2p_read(void *dest, UINT32 dest_size, UINT32 *size, UINT64 *from, UINT32 channel, BOOL pop);
++void p2p_pop(UINT32 channel);
++
++#endif
+diff --git a/dlls/galaxy64/Makefile.in b/dlls/galaxy64/Makefile.in
+new file mode 100644
+--- /dev/null
++++ b/dlls/galaxy64/Makefile.in
+@@ -0,0 +1,8 @@
++MODULE    = galaxy64.dll
++IMPORTS   = ws2_32 advapi32 user32
++ENABLE_ARCHS = x86_64
++PARENTSRC = ../galaxy
++
++SOURCES = \
++	galaxy.c \
++	glan.c
+diff --git a/dlls/galaxy64/galaxy64.spec b/dlls/galaxy64/galaxy64.spec
+new file mode 100644
+--- /dev/null
++++ b/dlls/galaxy64/galaxy64.spec
+@@ -0,0 +1,31 @@
++@ cdecl ?Apps@api@galaxy@@YAPEAVIApps@12@XZ() gx_Apps
++@ cdecl ?Chat@api@galaxy@@YAPEAVIChat@12@XZ() gx_Misc
++@ cdecl ?CloudStorage@api@galaxy@@YAPEAVICloudStorage@12@XZ() gx_CloudStorage
++@ cdecl ?CustomNetworking@api@galaxy@@YAPEAVICustomNetworking@12@XZ() gx_Misc
++@ cdecl ?Friends@api@galaxy@@YAPEAVIFriends@12@XZ() gx_Friends
++@ cdecl ?GameServerListenerRegistrar@api@galaxy@@YAPEAVIListenerRegistrar@12@XZ() gx_Registrar
++@ cdecl ?GameServerLogger@api@galaxy@@YAPEAVILogger@12@XZ() gx_Logger
++@ cdecl ?GameServerMatchmaking@api@galaxy@@YAPEAVIMatchmaking@12@XZ() gx_Matchmaking
++@ cdecl ?GameServerNetworking@api@galaxy@@YAPEAVINetworking@12@XZ() gx_Networking
++@ cdecl ?GameServerTelemetry@api@galaxy@@YAPEAVITelemetry@12@XZ() gx_Misc
++@ cdecl ?GameServerUser@api@galaxy@@YAPEAVIUser@12@XZ() gx_User
++@ cdecl ?GameServerUtils@api@galaxy@@YAPEAVIUtils@12@XZ() gx_Utils
++@ cdecl ?ListenerRegistrar@api@galaxy@@YAPEAVIListenerRegistrar@12@XZ() gx_Registrar
++@ cdecl ?Logger@api@galaxy@@YAPEAVILogger@12@XZ() gx_Logger
++@ cdecl ?Matchmaking@api@galaxy@@YAPEAVIMatchmaking@12@XZ() gx_Matchmaking
++@ cdecl ?Networking@api@galaxy@@YAPEAVINetworking@12@XZ() gx_Networking
++@ cdecl ?ServerNetworking@api@galaxy@@YAPEAVINetworking@12@XZ() gx_Networking
++@ cdecl ?Stats@api@galaxy@@YAPEAVIStats@12@XZ() gx_Stats
++@ cdecl ?Storage@api@galaxy@@YAPEAVIStorage@12@XZ() gx_Storage
++@ cdecl ?Telemetry@api@galaxy@@YAPEAVITelemetry@12@XZ() gx_Misc
++@ cdecl ?User@api@galaxy@@YAPEAVIUser@12@XZ() gx_User
++@ cdecl ?Utils@api@galaxy@@YAPEAVIUtils@12@XZ() gx_Utils
++@ cdecl ?GetError@api@galaxy@@YAPEBVIError@12@XZ() gx_GetError
++@ cdecl ?Init@api@galaxy@@YAXAEBUInitOptions@12@@Z(ptr) gx_Init
++@ cdecl ?InitGameServer@api@galaxy@@YAXAEBUInitOptions@12@@Z(ptr) gx_Init
++@ cdecl ?ProcessData@api@galaxy@@YAXXZ() gx_ProcessData
++@ cdecl ?ProcessGameServerData@api@galaxy@@YAXXZ() gx_ProcessData
++@ cdecl ?Shutdown@api@galaxy@@YAXXZ() gx_Shutdown
++@ cdecl ?ShutdownEx@api@galaxy@@YAXAEBUShutdownOptions@12@@Z(ptr) gx_ShutdownEx
++@ cdecl ?ShutdownGameServer@api@galaxy@@YAXXZ() gx_Shutdown
++@ cdecl ?ShutdownGameServerEx@api@galaxy@@YAXAEBUShutdownOptions@12@@Z(ptr) gx_ShutdownEx
+diff --git a/dlls/ntdll/unix/loadorder.c b/dlls/ntdll/unix/loadorder.c
+--- a/dlls/ntdll/unix/loadorder.c
++++ b/dlls/ntdll/unix/loadorder.c
+@@ -277,6 +277,17 @@
+ }
+ 
+ 
++void add_package_load_orders( const char *entries, BOOL replace );
++
++/* GOG games bring their own Galaxy.dll / Galaxy64.dll, which need the Galaxy client: wine-pogue's offline Galaxy (builtin)
++ * is used instead, unless WINE_UWP_GOG_FAKE=0 or WINEDLLOVERRIDES says something about them */
++static void add_gog_load_orders(void)
++{
++    const char *off = getenv( "WINE_UWP_GOG_FAKE" );
++    if (off && (off[0] == '0' || !strcmp( off, "off" ) || !strcmp( off, "no" ))) return;
++    add_package_load_orders( "galaxy,galaxy64=b", FALSE );
++}
++
+ /***************************************************************************
+  *	init_load_order
+  */
+@@ -290,7 +301,7 @@
+ 
+     init_done = TRUE;
+ 
+-    if (!overrides) return;
++    if (!overrides) { add_gog_load_orders(); return; }
+     order = entry = malloc( (strlen(overrides) + 1) * sizeof(WCHAR) );
+     ntdll_umbstowcs( overrides, strlen(overrides) + 1, order, strlen(overrides) + 1 );
+     while (*entry)
+@@ -308,6 +319,8 @@
+     if (env_list.count)
+         qsort(env_list.order, env_list.count, sizeof(env_list.order[0]), cmp_sort_func);
+ 
++    add_gog_load_orders();
++
+     /* note: we don't free the string because the stored module names point inside it */
+ }
+ 

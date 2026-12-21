@@ -1,0 +1,245 @@
+Subject: services: an offline Discord for games that use the Discord Game SDK or discord-rpc
+
+Games that call discord_game_sdk.dll or discord-rpc look for the Discord client on the local pipe \\.\pipe\discord-ipc-0
+and some wait or retry for ever without it. services.exe now answers that pipe (new file discord.c, a thread that
+starts with services): the handshake gets the READY event with an offline player named by WINE_UWP_GAMERTAG, and every
+command after it (SET_ACTIVITY, SUBSCRIBE, relationships, lobbies ...) is answered as done, with nothing in it, so calls
+complete and callbacks run. No Discord server is contacted. WINE_UWP_DISCORD_FAKE=0 leaves it out.
+diff --git a/programs/services/Makefile.in b/programs/services/Makefile.in
+--- a/programs/services/Makefile.in
++++ b/programs/services/Makefile.in
+@@ -5,6 +5,7 @@
+ EXTRADLLFLAGS = -mwindows
+ 
+ SOURCES = \
++	discord.c \
+ 	rpc.c \
+ 	services.c \
+ 	svcctl.idl \
+diff --git a/programs/services/services.c b/programs/services/services.c
+--- a/programs/services/services.c
++++ b/programs/services/services.c
+@@ -1333,6 +1333,8 @@
+     RegCloseKey(key);
+ }
+ 
++void start_discord_ipc(void);   /* discord.c */
++
+ int __cdecl main(int argc, char *argv[])
+ {
+     static const WCHAR svcctl_started_event[] = SVCCTL_STARTED_EVENT;
+@@ -1367,6 +1369,7 @@
+         return err;
+ 
+     load_registry_parameters();
++    start_discord_ipc();
+     set_steam_registry();
+     err = scmdatabase_create(&active_database);
+     if (err != ERROR_SUCCESS)
+diff --git a/programs/services/discord.c b/programs/services/discord.c
+new file mode 100644
+--- /dev/null
++++ b/programs/services/discord.c
+@@ -0,0 +1,202 @@
++/*
++ * A Discord that is "running" with nothing to do, for games that use the Discord Game SDK (discord_game_sdk.dll) or
++ * discord-rpc. Both talk to the Discord client over the local pipe \\.\pipe\discord-ipc-N: a frame is an opcode and a
++ * length (32 bits each) and a JSON text. This answers that pipe, in services.exe, which lives as long as the prefix
++ * does: the handshake gets the READY event with an offline player (WINE_UWP_GAMERTAG), and every command that follows
++ * (SET_ACTIVITY, SUBSCRIBE, relationships, lobbies ...) gets an answer that says it worked, with nothing in it, so
++ * the calls complete and no game waits for ever or retries. Nothing is sent to Discord; WINE_UWP_DISCORD_FAKE=0 leaves
++ * it out. Written from the public description of the IPC protocol.
++ */
++#include <stdarg.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <windows.h>
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(discord);
++
++enum { OP_HANDSHAKE, OP_FRAME, OP_CLOSE, OP_PING, OP_PONG };
++
++static char user_name[64] = "Player";
++static char user_id[24] = "1000000000000000001";
++
++static BOOL env_off(const WCHAR *name)
++{
++    WCHAR v[16];
++    return GetEnvironmentVariableW(name, v, ARRAY_SIZE(v)) && (v[0] == '0' || !wcsicmp(v, L"off") || !wcsicmp(v, L"no"));
++}
++
++static BOOL read_all(HANDLE pipe, void *buf, DWORD size)
++{
++    BYTE *p = buf;
++    DWORD got;
++    while (size)
++    {
++        if (!ReadFile(pipe, p, size, &got, NULL) || !got) return FALSE;
++        p += got;
++        size -= got;
++    }
++    return TRUE;
++}
++
++static BOOL send_frame(HANDLE pipe, DWORD op, const char *json)
++{
++    DWORD hdr[2] = { op, strlen(json) }, put;
++    char *buf = HeapAlloc(GetProcessHeap(), 0, 8 + hdr[1]);
++    BOOL ok;
++    if (!buf) return FALSE;
++    memcpy(buf, hdr, 8);
++    memcpy(buf + 8, json, hdr[1]);
++    ok = WriteFile(pipe, buf, 8 + hdr[1], &put, NULL);
++    HeapFree(GetProcessHeap(), 0, buf);
++    return ok;
++}
++
++/* the text of the string value of "key" (the first one in the JSON), without its quotes; no escapes are decoded */
++static BOOL json_string(const char *json, const char *key, char *out, size_t size)
++{
++    char pat[48];
++    const char *p, *e;
++    snprintf(pat, sizeof(pat), "\"%s\"", key);
++    if (!(p = strstr(json, pat))) return FALSE;
++    p += strlen(pat);
++    while (*p == ' ' || *p == ':') p++;
++    if (*p != '"') return FALSE;
++    for (e = ++p; *e && *e != '"'; e++) if (*e == '\\' && e[1]) e++;
++    if ((size_t)(e - p) >= size) return FALSE;
++    memcpy(out, p, e - p);
++    out[e - p] = 0;
++    return TRUE;
++}
++
++/* the object (balanced braces) that is the value of "key" */
++static const char *json_object(const char *json, const char *key, size_t *len)
++{
++    char pat[48];
++    const char *p, *s;
++    int depth = 0;
++    BOOL str = FALSE;
++    snprintf(pat, sizeof(pat), "\"%s\"", key);
++    if (!(p = strstr(json, pat))) return NULL;
++    p += strlen(pat);
++    while (*p == ' ' || *p == ':') p++;
++    if (*p != '{') return NULL;
++    for (s = p; *s; s++)
++    {
++        if (str) { if (*s == '\\' && s[1]) s++; else if (*s == '"') str = FALSE; continue; }
++        if (*s == '"') str = TRUE;
++        else if (*s == '{') depth++;
++        else if (*s == '}' && !--depth) { *len = s + 1 - p; return p; }
++    }
++    return NULL;
++}
++
++static void handle_command(HANDLE pipe, const char *json)
++{
++    char cmd[64] = "", nonce[128] = "", evt[64] = "";
++    const char *data = "{}", *args;
++    char *answer;
++    size_t len = 0, size;
++    char *obj = NULL;
++
++    json_string(json, "cmd", cmd, sizeof(cmd));
++    if (!json_string(json, "nonce", nonce, sizeof(nonce))) nonce[0] = 0;
++    args = json_object(json, "args", &len);
++    if (!strcmp(cmd, "SET_ACTIVITY") && args)
++    {
++        /* the activity comes back as the client keeps it */
++        size_t alen;
++        const char *act = json_object(args, "activity", &alen);
++        if (act && (obj = HeapAlloc(GetProcessHeap(), 0, alen + 1))) { memcpy(obj, act, alen); obj[alen] = 0; data = obj; }
++    }
++    else if ((!strcmp(cmd, "SUBSCRIBE") || !strcmp(cmd, "UNSUBSCRIBE")) && json_string(json, "evt", evt, sizeof(evt)))
++    {
++        if ((obj = HeapAlloc(GetProcessHeap(), 0, 96))) { snprintf(obj, 96, "{\"evt\":\"%s\"}", evt); data = obj; }
++    }
++    else if (!strcmp(cmd, "GET_RELATIONSHIPS")) data = "{\"relationships\":[]}";
++    else if (!strcmp(cmd, "AUTHORIZE") || !strcmp(cmd, "AUTHENTICATE") || !strcmp(cmd, "GET_USER"))
++    {
++        if ((obj = HeapAlloc(GetProcessHeap(), 0, 384)))
++        {
++            snprintf(obj, 384, "{\"id\":\"%s\",\"username\":\"%s\",\"discriminator\":\"0\",\"global_name\":\"%s\",\"avatar\":null,\"bot\":false}",
++                     user_id, user_name, user_name);
++            data = obj;
++        }
++    }
++
++    size = 160 + strlen(cmd) + strlen(nonce) + strlen(data);
++    if ((answer = HeapAlloc(GetProcessHeap(), 0, size)))
++    {
++        if (nonce[0]) snprintf(answer, size, "{\"cmd\":\"%s\",\"data\":%s,\"evt\":null,\"nonce\":\"%s\"}", cmd, data, nonce);
++        else snprintf(answer, size, "{\"cmd\":\"%s\",\"data\":%s,\"evt\":null,\"nonce\":null}", cmd, data);
++        send_frame(pipe, OP_FRAME, answer);
++        HeapFree(GetProcessHeap(), 0, answer);
++    }
++    TRACE("%s answered\n", debugstr_a(cmd));
++    HeapFree(GetProcessHeap(), 0, obj);
++}
++
++static DWORD WINAPI client_thread(void *arg)
++{
++    HANDLE pipe = arg;
++    BOOL ready = FALSE;
++
++    for (;;)
++    {
++        DWORD hdr[2];
++        char *body;
++        if (!read_all(pipe, hdr, 8) || hdr[1] > 1024 * 1024) break;
++        if (!(body = HeapAlloc(GetProcessHeap(), 0, hdr[1] + 1))) break;
++        if (!read_all(pipe, body, hdr[1])) { HeapFree(GetProcessHeap(), 0, body); break; }
++        body[hdr[1]] = 0;
++        if (hdr[0] == OP_HANDSHAKE)
++        {
++            char ready_json[640];
++            snprintf(ready_json, sizeof(ready_json),
++                     "{\"cmd\":\"DISPATCH\",\"data\":{\"v\":1,\"config\":{\"cdn_host\":\"cdn.discordapp.com\",\"api_endpoint\":\"//discord.com/api\","
++                     "\"environment\":\"production\"},\"user\":{\"id\":\"%s\",\"username\":\"%s\",\"discriminator\":\"0\",\"global_name\":\"%s\","
++                     "\"avatar\":null,\"bot\":false}},\"evt\":\"READY\",\"nonce\":null}", user_id, user_name, user_name);
++            ready = send_frame(pipe, OP_FRAME, ready_json);
++        }
++        else if (hdr[0] == OP_FRAME && ready) handle_command(pipe, body);
++        else if (hdr[0] == OP_PING) send_frame(pipe, OP_PONG, body);
++        else if (hdr[0] == OP_CLOSE) { HeapFree(GetProcessHeap(), 0, body); break; }
++        HeapFree(GetProcessHeap(), 0, body);
++    }
++    FlushFileBuffers(pipe);
++    DisconnectNamedPipe(pipe);
++    CloseHandle(pipe);
++    return 0;
++}
++
++static DWORD WINAPI server_thread(void *arg)
++{
++    for (;;)
++    {
++        HANDLE pipe = CreateNamedPipeW(L"\\\\.\\pipe\\discord-ipc-0", PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
++                                       PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, NULL);
++        HANDLE thread;
++        if (pipe == INVALID_HANDLE_VALUE) { Sleep(1000); continue; }
++        if (!ConnectNamedPipe(pipe, NULL) && GetLastError() != ERROR_PIPE_CONNECTED) { CloseHandle(pipe); continue; }
++        if ((thread = CreateThread(NULL, 0, client_thread, pipe, 0, NULL))) CloseHandle(thread);
++        else CloseHandle(pipe);
++    }
++    return 0;
++}
++
++void start_discord_ipc(void)
++{
++    WCHAR name[64];
++    UINT64 hash = 0xcbf29ce484222325ull;
++    int i;
++    HANDLE thread;
++
++    if (env_off(L"WINE_UWP_DISCORD_FAKE")) return;
++    if (GetEnvironmentVariableW(L"WINE_UWP_GAMERTAG", name, ARRAY_SIZE(name)) && name[0])
++        WideCharToMultiByte(CP_UTF8, 0, name, -1, user_name, sizeof(user_name), NULL, NULL);
++    for (i = 0; user_name[i]; i++) if (user_name[i] == '"' || user_name[i] == '\\' || (BYTE)user_name[i] < 32) user_name[i] = '_';
++    for (i = 0; user_name[i]; i++) { hash ^= (BYTE)user_name[i]; hash *= 0x100000001b3ull; }
++    snprintf(user_id, sizeof(user_id), "%llu", 1000000000000000000ull + hash % 100000000000000000ull);
++    if ((thread = CreateThread(NULL, 0, server_thread, NULL, 0, NULL))) CloseHandle(thread);
++}
