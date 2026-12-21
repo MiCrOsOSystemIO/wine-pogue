@@ -1,0 +1,38 @@
+Subject: msxml3, winhttp: the Minecraft Marketplace and Realms hosts are not answered
+
+The fake Minecraft services answered the Marketplace (mktpl) and Realms hosts with 404/403. The game then retried or
+waited on them for ever (the Dressing Room showed "taking longer than expected to load the Marketplace", C-0010). They
+never work here, so they are no longer answered at all: ws2_32 already refuses to look them up, the connection fails
+at once as it does offline, and the game gives up on them cleanly.
+diff --git a/dlls/msxml3/mc_fake.c b/dlls/msxml3/mc_fake.c
+--- a/dlls/msxml3/mc_fake.c
++++ b/dlls/msxml3/mc_fake.c
+@@ -56,6 +56,9 @@
+ BOOL mc_fake_host( const char *host )
+ {
+     if (!strncmp( host, "cdn.", 4 )) return FALSE;
++    /* the Marketplace and Realms never work here: they are not answered at all, so that the connection to them fails
++     * at once (ws2_32 refuses to look them up) as it does offline, and the game gives up on them cleanly */
++    if (strstr( host, ".mktpl." ) || strstr( host, ".realms." )) return FALSE;
+     return ends_with( host, ".minecraft-services.net" ) || ends_with( host, ".minecraft.playfabapi.com" ) ||
+            !strcmp( host, "20ca2.playfabapi.com" ) || ends_with( host, ".realms.minecraft.net" );
+ }
+@@ -245,6 +248,7 @@
+             strcpy( type, "title_player_account" );
+         add_entity( sb, type );
+     }
++    else if (strstr( path, "/catalog/" )) sb_add( sb, "\"Items\":[],\"Count\":0" ); /* a search that finds nothing */
+     sb_add( sb, "}}" );
+     return "mc playfab";
+ }
+diff --git a/dlls/winhttp/net.c b/dlls/winhttp/net.c
+--- a/dlls/winhttp/net.c
++++ b/dlls/winhttp/net.c
+@@ -321,6 +321,7 @@
+ static BOOL minecraft_host( const WCHAR *host )
+ {
+     if (!wcsnicmp( host, L"cdn.", 4 )) return FALSE;
++    if (wcsstr( host, L".mktpl." ) || wcsstr( host, L".realms." )) return FALSE; /* never answered: see mc_fake.c */
+     return ends_with( host, L".minecraft-services.net" ) || ends_with( host, L".minecraft.playfabapi.com" ) ||
+            !wcsicmp( host, L"20ca2.playfabapi.com" ) || ends_with( host, L".realms.minecraft.net" );
+ }
