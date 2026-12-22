@@ -1,0 +1,169 @@
+Subject: d3d11: SV_Position with a semantic index is an ordinary interpolant
+
+Asphalt 8's vertex shaders write SV_POSITION and also SV_Position1 (terrain blend weights and fog, fog factors), which
+its pixel shaders read back. The compiler marks both as a position, but only index 0 is one. Taken as the position, the
+second value overwrote (parts of) the vertex position (a huge licence plate over the bottom right of the screen, red
+shards in the garage) and the pixel shaders read pixel coordinates in its place (cyan and blue speckle on the terrain).
+The signature entries and declarations of such values are changed to ordinary ones before the shader is converted.
+The shader cache holds converted shaders, so it gets a version of our own: caches written without this are discarded.
+diff --git a/src/d3d11/d3d11_shader.cpp b/src/d3d11/d3d11_shader.cpp
+--- a/src/d3d11/d3d11_shader.cpp
++++ b/src/d3d11/d3d11_shader.cpp
+@@ -23,10 +23,121 @@
+     : m_key(ShaderKey), m_info(ModuleInfo), m_lowerIcb(LowerIcb) {
+       m_dxbc.resize(BytecodeLength);
+       std::memcpy(m_dxbc.data(), pShaderBytecode, BytecodeLength);
++      demoteIndexedPositions(m_dxbc);
+     }
+ 
+     ~D3D11ShaderConverter() { }
+ 
++    /* SV_Position with a semantic index above 0 (SV_Position1) is an ordinary
++     * value passed from the vertex shader to the pixel shader, even though the
++     * compiler marks it as a position in the signature and the declaration.
++     * Taken as the real position, the vertex shader's value ends up in (parts
++     * of) the vertex position and the pixel shader reads pixel coordinates. */
++    static void demoteIndexedPositions(std::vector<uint8_t>& dxbc) {
++      auto read = [&dxbc] (size_t offset) {
++        uint32_t dword = 0u;
++        if (offset + sizeof(dword) <= dxbc.size())
++          std::memcpy(&dword, &dxbc[offset], sizeof(dword));
++        return dword;
++      };
++
++      auto write = [&dxbc] (size_t offset, uint32_t dword) {
++        if (offset + sizeof(dword) <= dxbc.size())
++          std::memcpy(&dxbc[offset], &dword, sizeof(dword));
++      };
++
++      constexpr uint32_t SvPosition = 1u;
++
++      constexpr uint32_t OpCustomData    = 53u;
++      constexpr uint32_t OpNop           = 58u;
++      constexpr uint32_t OpDclInputPs    = 98u;
++      constexpr uint32_t OpDclInputPsSiv = 100u;
++      constexpr uint32_t OpDclOutput     = 101u;
++      constexpr uint32_t OpDclOutputSiv  = 103u;
++
++      uint32_t inputRegs = 0u;
++      uint32_t outputRegs = 0u;
++
++      size_t codeOffset = 0u;
++      size_t codeEnd = 0u;
++
++      uint32_t chunkCount = read(28u);
++
++      for (uint32_t i = 0; i < chunkCount && 32u + 4u * i < dxbc.size(); i++) {
++        size_t chunk = read(32u + 4u * i);
++
++        if (chunk + 16u > dxbc.size())
++          return;
++
++        std::string tag(reinterpret_cast<const char*>(&dxbc[chunk]), 4u);
++
++        if (tag == "SHDR" || tag == "SHEX") {
++          codeOffset = chunk + 8u;
++          codeEnd = std::min<size_t>(codeOffset + read(chunk + 4u), dxbc.size());
++        }
++
++        bool isInput = tag == "ISGN" || tag == "ISG1";
++        bool isOutput = tag == "OSGN" || tag == "OSG5" || tag == "OSG1";
++
++        if (!isInput && !isOutput)
++          continue;
++
++        /* Newer signatures start each entry with a stream index,
++         * and the newest ones also end it with a precision */
++        bool hasStream = tag != "ISGN" && tag != "OSGN";
++        bool hasPrecision = tag == "ISG1" || tag == "OSG1";
++
++        size_t stride = 24u + (hasStream ? 4u : 0u) + (hasPrecision ? 4u : 0u);
++        size_t entry = chunk + 16u + (hasStream ? 4u : 0u);
++
++        uint32_t entryCount = read(chunk + 8u);
++
++        for (uint32_t j = 0; j < entryCount && entry < dxbc.size(); j++, entry += stride) {
++          uint32_t semanticIndex = read(entry + 4u);
++          uint32_t reg = read(entry + 16u);
++
++          if (read(entry + 8u) == SvPosition && semanticIndex && reg < 32u) {
++            (isInput ? inputRegs : outputRegs) |= 1u << reg;
++            write(entry + 8u, 0u);
++          }
++        }
++      }
++
++      if (!(inputRegs | outputRegs) || !codeOffset)
++        return;
++
++      /* Skip version and length tokens */
++      size_t offset = codeOffset + 8u;
++
++      while (offset < codeEnd) {
++        uint32_t token = read(offset);
++        uint32_t op = token & 0x7ffu;
++        uint32_t length = op == OpCustomData ? read(offset + 4u) : (token >> 24u) & 0x7fu;
++
++        if (!length)
++          return;
++
++        /* Tokens: opcode, operand, register index, system value */
++        uint32_t reg = read(offset + 8u);
++
++        if (length == 4u && reg < 32u && read(offset + 12u) == SvPosition) {
++          uint32_t newOp = 0u;
++
++          if (op == OpDclInputPsSiv && (inputRegs & (1u << reg)))
++            newOp = OpDclInputPs;
++          else if (op == OpDclOutputSiv && (outputRegs & (1u << reg)))
++            newOp = OpDclOutput;
++
++          if (newOp) {
++            write(offset, (token & 0x00fff800u) | newOp | (3u << 24u));
++            write(offset + 12u, OpNop | (1u << 24u));
++          }
++        }
++
++        offset += size_t(length) * 4u;
++      }
++    }
++
+     void convertShader(
+             dxbc_spv::ir::Builder&    builder) {
+       auto debugName = m_key.toString();
+diff --git a/src/dxvk/dxvk_shader_cache.cpp b/src/dxvk/dxvk_shader_cache.cpp
+--- a/src/dxvk/dxvk_shader_cache.cpp
++++ b/src/dxvk/dxvk_shader_cache.cpp
+@@ -7,6 +7,11 @@
+ 
+ namespace dxvk {
+ 
++  /* The cache holds converted shaders, so shaders converted by a build without
++   * our changes to the conversion must not be used: raise the number with them */
++  static constexpr const char* ShaderCacheVersion = DXVK_VERSION "-pogue1";
++
++
+   DxvkShaderCache::Instance DxvkShaderCache::s_instance;
+ 
+   DxvkShaderCache::DxvkShaderCache()
+@@ -187,7 +192,7 @@
+ 
+     LutHeader header = { };
+     header.magic = { 'D', 'X', 'V', 'K' };
+-    header.versionString = DXVK_VERSION;
++    header.versionString = ShaderCacheVersion;
+ 
+     if (!writeHeader(m_lutFile, header)) {
+       Logger::warn(str::format("Failed to write cache header: ", path + m_filePaths.lutFile));
+@@ -210,9 +215,9 @@
+       return false;
+     }
+ 
+-    if (header.versionString != DXVK_VERSION) {
++    if (header.versionString != ShaderCacheVersion) {
+       Logger::warn(str::format("Cache was created with DXVK version ", header.versionString,
+-        ", but current version is ", DXVK_VERSION, ". Discarding old cache."));
++        ", but current version is ", ShaderCacheVersion, ". Discarding old cache."));
+       return false;
+     }
+ 
