@@ -1,0 +1,64 @@
+Subject: mshtml, wine.inf: HTML applications (.hta) open with mshta.
+
+Nothing was registered for them, so starting one (a double click, a program, a shortcut) did nothing. As on Windows the
+32-bit mshta runs them: the ActiveX controls they use are mostly 32-bit. Their type, application/hta, which files have now
+and web servers may send, is HTML to mshta; elsewhere it still goes to the program for it.
+
+diff --git a/dlls/mshtml/navigate.c b/dlls/mshtml/navigate.c
+--- a/dlls/mshtml/navigate.c
++++ b/dlls/mshtml/navigate.c
+@@ -694,6 +694,15 @@
+     return hres;
+ }
+ 
++/* mshta shows HTML applications, which are HTML; to a browser they are files for another program */
++static BOOL is_hta_mime(nsChannelBSC *This, const WCHAR *mime, size_t len)
++{
++    static const WCHAR htaW[] = L"application/hta";
++
++    return This->is_doc_channel && This->bsc.window && is_hta_window(This->bsc.window->base.outer_window) &&
++        len == ARRAY_SIZE(htaW) - 1 && !wcsnicmp(mime, htaW, len);
++}
++
+ static void parse_content_type(nsChannelBSC *This, const WCHAR *value)
+ {
+     const WCHAR *ptr, *beg, *end;
+@@ -712,7 +721,7 @@
+             if(!iswspace(*beg))
+                 break;
+ 
+-        if((content_type = strndupWtoU(beg, end - beg))) {
++        if((content_type = is_hta_mime(This, beg, end - beg) ? strdup("text/html") : strndupWtoU(beg, end - beg))) {
+             free(This->nschannel->content_type);
+             This->nschannel->content_type = content_type;
+             strlwr(content_type);
+@@ -1718,6 +1727,8 @@
+ 
+     switch(status_code) {
+     case BINDSTATUS_MIMETYPEAVAILABLE:
++        if(status_text && is_hta_mime(This, status_text, wcslen(status_text)))
++            status_text = L"text/html";
+         if(This->is_doc_channel && !is_supported_doc_mime(status_text)) {
+             FIXME("External MIME: %s\n", debugstr_w(status_text));
+ 
+diff --git a/loader/wine.inf.in b/loader/wine.inf.in
+--- a/loader/wine.inf.in
++++ b/loader/wine.inf.in
+@@ -236,6 +236,8 @@
+ HKCR,.cpl,,2,"cplfile"
+ HKCR,.crt,,2,"CERFile"
+ HKCR,.hlp,,2,"hlpfile"
++HKCR,.hta,,2,"htafile"
++HKCR,.hta,"Content Type",2,"application/hta"
+ HKCR,.inf,,2,"inffile"
+ HKCR,.ini,,2,"inifile"
+ HKCR,.lnk,,2,"lnkfile"
+@@ -271,6 +273,8 @@
+ HKCR,folder\shellnew,"MenuText",,"@%11%\shell32.dll,-180"
+ HKCR,hlpfile,,2,"Help File"
+ HKCR,hlpfile\shell\open\command,,2,"""%11%\winhlp32.exe"" ""%1"""
++HKCR,htafile,,2,"HTML Application"
++HKCR,htafile\shell\open\command,,2,"""%16425%\mshta.exe"" ""%1"" %*"
+ HKCR,htmlfile\shell\open\command,,2,"""%11%\winebrowser.exe"" ""%1"""
+ HKCR,inffile,,2,"Setup Information"
+ HKCR,inffile\shell\install\command,,2,"%11%\rundll32.exe setupapi,InstallHinfSection DefaultInstall 132 %1"

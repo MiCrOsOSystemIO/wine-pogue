@@ -1,0 +1,5 @@
+<html><head><hta:application id="app"><script language="jscript">
+window.onload = function () {
+  var f = new ActiveXObject("Scripting.FileSystemObject").CreateTextFile("C:\\args.txt", true); f.WriteLine(app.commandLine); f.Close(); window.close();
+};
+</script></head><body></body></html>
