@@ -1,0 +1,81 @@
+Subject: twinapi.appcore: the mouse's left button is a finger in Windows Phone 8.1 apps
+
+The phone has no mouse, and Unity's games there (Dead Trigger 2) take only pointers of the touch device, so clicks did
+nothing. While the left button is held, CoreWindow's pointer events are those of a finger: entered and pressed, moved,
+released and exited. Moving without the button, the other buttons and the wheel stay the mouse's.
+diff --git a/dlls/twinapi.appcore/core_input_gen.c b/dlls/twinapi.appcore/core_input_gen.c
+--- a/dlls/twinapi.appcore/core_input_gen.c
++++ b/dlls/twinapi.appcore/core_input_gen.c
+@@ -1599,6 +1599,8 @@
+     releasing_capture = FALSE;
+ }
+ 
++#define MOUSE_FINGER_ID 0x7e02   /* the pointer id of the finger the mouse's left button is in a phone app */
++
+ static void raise_pointer(ICoreWindow *sender, int ev, struct pointer_data *d)
+ {
+     static int warned;
+@@ -2465,6 +2467,31 @@
+         case WM_MOUSEHWHEEL: ev = EV_PWHEEL; d.wheel = (short)HIWORD(wparam); d.horizontal_wheel = TRUE; break;
+         default: ev = EV_PMOVED; d.kind = PointerUpdateKind_Other; break;
+         }
++        /* Windows Phone 8.1 has no mouse, and its games (Unity's: Dead Trigger 2) take only pointers of the touch
++         * device: there the left button is a finger, touching while it is held. The rest stays the mouse's. */
++        if (core_phone_81_app())
++        {
++            static BOOL finger_down;
++            BOOL press = msg == WM_LBUTTONDOWN && !finger_down, lift = finger_down && !(keys & MK_LBUTTON);
++            struct pointer_data f = d, e;
++
++            if (press || lift || (finger_down && msg == WM_MOUSEMOVE))
++            {
++                f.touch_id = MOUSE_FINGER_ID;
++                f.left = !lift;
++                f.right = f.middle = f.x1 = f.x2 = FALSE;
++                f.kind = press ? PointerUpdateKind_LeftButtonPressed : lift ? PointerUpdateKind_LeftButtonReleased :
++                         PointerUpdateKind_Other;
++                e = f;
++                e.left = FALSE;
++                e.kind = PointerUpdateKind_Other;
++                finger_down = !lift;
++                if (press) raise_pointer(sender, EV_PENTERED, &e);
++                raise_pointer(sender, press ? EV_PPRESSED : lift ? EV_PRELEASED : EV_PMOVED, &f);
++                if (lift) raise_pointer(sender, EV_PEXITED, &e);
++                if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_MOUSEMOVE) return TRUE;
++            }
++        }
+         /* the first message over the window is the pointer entering it (apps that track whether the mouse is in
+          * the window ignore input until PointerEntered); leaving is reported by WM_MOUSELEAVE */
+         if (!pointer_inside && msg != WM_MOUSEWHEEL && msg != WM_MOUSEHWHEEL)
+diff --git a/dlls/twinapi.appcore/manifest.c b/dlls/twinapi.appcore/manifest.c
+--- a/dlls/twinapi.appcore/manifest.c
++++ b/dlls/twinapi.appcore/manifest.c
+@@ -184,6 +184,17 @@
+     return mode;
+ }
+ 
++/* a Windows Phone 8.1 Store app: phone mode with a manifest from before Windows 10 */
++BOOL core_phone_81_app(void)
++{
++    static int ret = -1;
++
++    if (ret >= 0) return ret;
++    InitOnceExecuteOnce(&manifest_once, load_manifest, NULL, NULL);
++    return (ret = core_phone_mode() && manifest && strstr(manifest, "schemas.microsoft.com/appx/2014/phone/manifest") &&
++                  !strstr(manifest, "schemas.microsoft.com/appx/manifest/foundation/windows10"));
++}
++
+ /* Phone mode's window is upright unless the app only turns sideways: InitialRotationPreference listing landscape
+  * rotations and no portrait one (a phone game held sideways) */
+ BOOL core_phone_landscape(void)
+diff --git a/dlls/twinapi.appcore/private.h b/dlls/twinapi.appcore/private.h
+--- a/dlls/twinapi.appcore/private.h
++++ b/dlls/twinapi.appcore/private.h
+@@ -244,6 +244,7 @@
+ extern void core_window_title_bar_colors_changed(void);
+ extern void app_display_name(WCHAR *out, UINT32 out_len);
+ extern BOOL core_phone_mode(void);   /* manifest.c */
++extern BOOL core_phone_81_app(void);
+ extern void core_phone_rotation_preferences(UINT32 prefs);   /* core_gen.c */
+ extern UINT32 core_phone_orientation(void);
+ extern BOOL core_view_rotated(void);   /* core_gen.c: a Windows Phone 8.0 app's portrait screen shown sideways */

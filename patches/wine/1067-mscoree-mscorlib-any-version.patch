@@ -1,0 +1,96 @@
+Subject: mscoree: .NET apps may refer to mscorlib 255.255.255.255
+
+That is the version Windows Runtime metadata refers to, and assemblies made for Windows Phone 8.1 can have it too
+(Unity's UnityEngine.dll in Dead Trigger 2). The phone's CLR takes its mscorlib for any version; .NET Core 3.1 wants a
+file at least as new, and its mscorlib.dll, which only forwards types, is 4.0.0.0. The runtime is given a copy of that
+file with the high version, made next to it at the first start.
+diff --git a/dlls/mscoree/coreclr.c b/dlls/mscoree/coreclr.c
+--- a/dlls/mscoree/coreclr.c
++++ b/dlls/mscoree/coreclr.c
+@@ -147,12 +147,64 @@
+     return ret;
+ }
+ 
++/* .NET Core's mscorlib.dll only forwards its types to System.Private.CoreLib, as version 4.0.0.0. Assemblies made for
++ * Windows Phone 8.1 can refer to mscorlib 255.255.255.255, the version Windows Runtime metadata uses (Unity's
++ * UnityEngine.dll does, in Dead Trigger 2): the phone's CLR takes its mscorlib for any version, .NET Core only when
++ * the file's version is as high. So the runtime gets a copy of the file with that version, which serves all. */
++static BOOL any_version_mscorlib( const WCHAR *dir, WCHAR *path, DWORD len )
++{
++    /* the start of its Assembly table row: hash algorithm SHA1, version 4.0.0.0 */
++    static const BYTE row[] = { 0x04, 0x80, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0 };
++    static const BYTE version[] = { 255, 0, 255, 0, 255, 0, 255, 0 };
++    WCHAR source[MAX_PATH], temp[MAX_PATH];
++    DWORD size, count, i, pos = 0, found = 0;
++    BYTE *data = NULL;
++    BOOL ret = FALSE;
++    HANDLE file;
++
++    if (swprintf( path, len, L"%s\\wine-pogue\\mscorlib.dll", dir ) < 0) return FALSE;
++    if (GetFileAttributesW( path ) != INVALID_FILE_ATTRIBUTES) return TRUE;
++    if (swprintf( source, ARRAY_SIZE(source), L"%s\\mscorlib.dll", dir ) < 0 ||
++        swprintf( temp, ARRAY_SIZE(temp), L"%s\\wine-pogue\\mscorlib.%04lx", dir, GetCurrentProcessId() ) < 0) return FALSE;
++
++    file = CreateFileW( source, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL );
++    if (file == INVALID_HANDLE_VALUE) return FALSE;
++    size = GetFileSize( file, NULL );
++    if (size != INVALID_FILE_SIZE && size > sizeof(row) && (data = malloc( size )) &&
++        ReadFile( file, data, size, &count, NULL ) && count == size)
++    {
++        for (i = 0; i <= size - sizeof(row); i++)
++            if (!memcmp( data + i, row, sizeof(row) )) { pos = i; found++; }
++    }
++    CloseHandle( file );
++
++    if (found == 1)
++    {
++        memcpy( data + pos + 4, version, sizeof(version) );
++        swprintf( source, ARRAY_SIZE(source), L"%s\\wine-pogue", dir );
++        CreateDirectoryW( source, NULL );
++        file = CreateFileW( temp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL );
++        if (file != INVALID_HANDLE_VALUE)
++        {
++            ret = WriteFile( file, data, size, &count, NULL ) && count == size;
++            CloseHandle( file );
++            /* another app starting at the same time may have made it first */
++            if (ret && !MoveFileW( temp, path )) ret = GetFileAttributesW( path ) != INVALID_FILE_ATTRIBUTES;
++            DeleteFileW( temp );
++        }
++    }
++    if (!ret) WARN( "no mscorlib.dll for any version made in %s\n", debugstr_w(dir) );
++    free( data );
++    return ret;
++}
++
+ /* the runtime's own assemblies: its *.dll files, but not the native ones */
+ static WCHAR *trusted_assemblies( const WCHAR *dir )
+ {
+     static const WCHAR *const native[] = { L"api-ms-win-", L"clr", L"coreclr", L"dbgshim", L"hostfxr", L"hostpolicy",
+                                            L"Microsoft.DiaSymReader.Native", L"mscor", L"ucrtbase" };
+-    WCHAR pattern[MAX_PATH], *list = NULL, *tmp;
++    WCHAR pattern[MAX_PATH], mscorlib[MAX_PATH], *list = NULL, *tmp;
++    const WCHAR *path;
+     WIN32_FIND_DATAW data;
+     size_t used = 0, size = 0, len;
+     unsigned int i;
+@@ -165,14 +217,18 @@
+         for (i = 0; i < ARRAY_SIZE(native); i++)
+             if (!wcsnicmp( data.cFileName, native[i], wcslen( native[i] ) )) break;
+         if (i < ARRAY_SIZE(native) && wcsicmp( data.cFileName, L"mscorlib.dll" )) continue;
+-        len = wcslen( dir ) + 1 + wcslen( data.cFileName ) + 1;
++        path = NULL;
++        if (!wcsicmp( data.cFileName, L"mscorlib.dll" ) && any_version_mscorlib( dir, mscorlib, ARRAY_SIZE(mscorlib) ))
++            path = mscorlib;
++        len = path ? wcslen( path ) + 1 : wcslen( dir ) + 1 + wcslen( data.cFileName ) + 1;
+         if (used + len + 1 > size)
+         {
+             size = max( size * 2, used + len + 4096 );
+             if (!(tmp = realloc( list, size * sizeof(WCHAR) ))) break;
+             list = tmp;
+         }
+-        used += swprintf( list + used, size - used, L"%s\\%s;", dir, data.cFileName );
++        if (path) used += swprintf( list + used, size - used, L"%s;", path );
++        else used += swprintf( list + used, size - used, L"%s\\%s;", dir, data.cFileName );
+     } while (FindNextFileW( find, &data ));
+     FindClose( find );
+     return list;
