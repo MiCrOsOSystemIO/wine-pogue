@@ -1,0 +1,106 @@
+Subject: pogueweb: The helper does not wait for the disk.
+
+Chromium writes its new databases through to the disk before a page's first request, so with a busy disk (a game being
+copied) a new app's page did nothing for tens of seconds. fsync and fdatasync succeed at once in the helper.
+WINE_UWP_WEBENGINE_SYNC=1 keeps them.
+
+diff --git a/dlls/pogueweb/unixlib.c b/dlls/pogueweb/unixlib.c
+--- a/dlls/pogueweb/unixlib.c
++++ b/dlls/pogueweb/unixlib.c
+@@ -28,6 +28,7 @@
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <poll.h>
++#include <pthread.h>
+ #include <signal.h>
+ #include <spawn.h>
+ #include <stdarg.h>
+@@ -43,6 +44,13 @@
+ #include <sys/time.h>
+ #include <sys/wait.h>
+ #include <unistd.h>
++#ifdef __linux__
++# include <stddef.h>
++# include <sys/prctl.h>
++# include <linux/audit.h>
++# include <linux/filter.h>
++# include <linux/seccomp.h>
++#endif
+ 
+ #include "ntstatus.h"
+ #define WIN32_NO_STATUS
+@@ -199,6 +207,65 @@
+     return pid;
+ }
+ 
++/* The helper's calls to have its files written to the disk now (fsync, fdatasync) succeed at once. Chromium has its new
++ * databases (cookies, storage, ...) written that way before a page's first request, which takes as long as everything else
++ * waiting to be written: tens of seconds while games are being copied, with a page that does nothing. The files are safe
++ * from the helper's end either way; after a power cut Chromium makes a damaged one again. */
++static void skip_disk_syncs(void)
++{
++#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
++#ifdef __x86_64__
++    static const unsigned int arch = AUDIT_ARCH_X86_64;
++#else
++    static const unsigned int arch = AUDIT_ARCH_AARCH64;
++#endif
++    struct sock_filter filter[] =
++    {
++        BPF_STMT( BPF_LD | BPF_W | BPF_ABS, offsetof( struct seccomp_data, arch ) ),
++        BPF_JUMP( BPF_JMP | BPF_JEQ | BPF_K, arch, 0, 4 ),
++        BPF_STMT( BPF_LD | BPF_W | BPF_ABS, offsetof( struct seccomp_data, nr ) ),
++        BPF_JUMP( BPF_JMP | BPF_JEQ | BPF_K, __NR_fsync, 1, 0 ),
++        BPF_JUMP( BPF_JMP | BPF_JEQ | BPF_K, __NR_fdatasync, 0, 1 ),
++        BPF_STMT( BPF_RET | BPF_K, SECCOMP_RET_ERRNO ),       /* error 0: done */
++        BPF_STMT( BPF_RET | BPF_K, SECCOMP_RET_ALLOW ),
++    };
++    struct sock_fprog program = { ARRAY_SIZE(filter), filter };
++
++    if (!prctl( PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0 )) prctl( PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program );
++#endif
++}
++
++struct helper_start { const char *const *argv; char **env; const int *fds; pid_t pid; int err; };
++
++static void *start_helper_thread( void *arg )
++{
++    struct helper_start *start = arg;
++
++    skip_disk_syncs();
++    start->pid = start_program( start->argv, start->env, start->fds );
++    start->err = errno;
++    return NULL;
++}
++
++/* from a thread of its own, as a filter belongs to a thread and what it starts, for good */
++static pid_t start_helper( const char *const *argv, char **env, const int *fds )
++{
++    struct helper_start start = { argv, env, fds, -1, 0 };
++    sigset_t all, old;
++    pthread_t thread;
++    int err;
++
++    if (getenv( "WINE_UWP_WEBENGINE_SYNC" )) return start_program( argv, env, fds );
++    sigfillset( &all );
++    pthread_sigmask( SIG_BLOCK, &all, &old );
++    err = pthread_create( &thread, NULL, start_helper_thread, &start );
++    pthread_sigmask( SIG_SETMASK, &old, NULL );
++    if (err) return start_program( argv, env, fds );
++    pthread_join( thread, NULL );
++    errno = start.err;
++    return start.pid;
++}
++
+ /* a descriptor out of the way of those start_program() gives the child */
+ static int move_up( int fd )
+ {
+@@ -423,7 +490,7 @@
+         fds[n] = profile_fd;
+         if (profile_fd != -1) { fds[n + 1] = 5; n += 2; }
+         fds[n] = -1;
+-        pid = start_program( argv, env, fds );
++        pid = start_helper( argv, env, fds );
+         params->result = pid == -1 ? errno : 0;
+         close( pair[1] );
+         if (pid == -1) { close( pair[0] ); break; }

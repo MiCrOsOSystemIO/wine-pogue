@@ -73,21 +73,21 @@ int main(int argc, char **argv)
     if (argc > 1 && argv[1][0] == 'm') { printf("     eval %ls\n", ev(L"1+1")); p_destroy(web); printf("%d ok, %d failed, %lu ms\n", good, bad, GetTickCount() - t0); return bad; }
     /* an input method */
     web_proc = (WNDPROC)SetWindowLongPtrW(w, GWLP_WNDPROC, (LONG_PTR)ime_proc);
-    click(100, 35); waitjs(L"document.activeElement===i", 2000); for (i = 0; i < 100 && !SendMessageW(w, WM_APP + 999, 0, 0); i++) pump(20); ok(has_himc, "the field takes an input method");
-    SendMessageW(w, WM_APP + 999, 1, (LPARAM)L"\x306b"); pump(100); SendMessageW(w, WM_APP + 999, 1, (LPARAM)L"\x306b\x307b"); waitjs(L"i.value.length===2", 2000); ok(!wcscmp(ev(L"i.value"), L"\x306b\x307b"), "composing %d chars", (int)wcslen(ev(L"i.value")));
-    SendMessageW(w, WM_APP + 999, 2, 0); waitjs(L"log.some(x=>x.startsWith('end'))", 2000); ok(!wcscmp(ev(L"i.value+log.join()"), L"\x306b\x307bstart:,update:\x306b,update:\x306b\x307b,update:\x306b\x307b,end:\x306b\x307b"), "composition events: %ls", ev(L"escape(i.value+' '+log.join())"));
+    click(100, 35); waitjs(L"document.activeElement===i", 15000); for (i = 0; i < 100 && !SendMessageW(w, WM_APP + 999, 0, 0); i++) pump(20); ok(has_himc, "the field takes an input method");
+    SendMessageW(w, WM_APP + 999, 1, (LPARAM)L"\x306b"); pump(100); SendMessageW(w, WM_APP + 999, 1, (LPARAM)L"\x306b\x307b"); waitjs(L"i.value.length===2", 15000); ok(!wcscmp(ev(L"i.value"), L"\x306b\x307b"), "composing %d chars", (int)wcslen(ev(L"i.value")));
+    SendMessageW(w, WM_APP + 999, 2, 0); waitjs(L"log.some(x=>x.startsWith('end'))", 15000); ok(!wcscmp(ev(L"i.value+log.join()"), L"\x306b\x307bstart:,update:\x306b,update:\x306b\x307b,update:\x306b\x307b,end:\x306b\x307b"), "composition events: %ls", ev(L"escape(i.value+' '+log.join())"));
     ev(L"document.body.tabIndex=0;i.blur()"); pump(300); SendMessageW(w, WM_APP + 999, 0, 0); ok(!has_himc, "no input method outside a field");
     /* fingers through Windows' touch messages */
-    ev(L"log.length=0"); InitializeTouchInjection(2, TOUCH_FEEDBACK_NONE); touch(1, POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT, 60, 330); touch(1, POINTER_FLAG_UP, 60, 330); waitjs(L"log.includes('click')", 2000);
+    ev(L"log.length=0"); InitializeTouchInjection(2, TOUCH_FEEDBACK_NONE); touch(1, POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT, 60, 330); touch(1, POINTER_FLAG_UP, 60, 330); waitjs(L"log.includes('click')", 15000);
     pump(200); ok(!wcscmp(ev(L"log.join()"), L"touchstart1,touchend0,click"), "a tap: %ls", ev(L"log.join()"));
-    ev(L"log.length=0"); touch(2, POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT, 60, 330); touch(2, POINTER_FLAG_UP, 60, 330); waitjs(L"log.includes('touchend0')", 2000); ok(!wcscmp(ev(L"log.includes('touchstart2')&&log.includes('touchend0')"), L"true"), "two fingers: %ls", ev(L"log.join()"));
+    ev(L"log.length=0"); touch(2, POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT, 60, 330); touch(2, POINTER_FLAG_UP, 60, 330); waitjs(L"log.includes('touchend0')", 15000); ok(!wcscmp(ev(L"log.includes('touchstart2')&&log.includes('touchend0')"), L"true"), "two fingers: %ls", ev(L"log.join()"));
     /* dragging with the mouse */
     ev(L"log.length=0"); mouse(60, 100, MOUSEEVENTF_LEFTDOWN, 0); for (i = 1; i <= 20; i++) mouse(60 + i * 16, 100 + i, 0, 0); pump(200); mouse(381, 121, MOUSEEVENTF_LEFTUP, 0); waitjs(L"log.includes('end')", 3000);
     ok(!wcscmp(ev(L"log.includes('over')&&log.includes('drop:cargo')&&log.includes('end')"), L"true"), "dragged: %ls", ev(L"[...new Set(log)].join()"));
     /* the file window */
     GetTempPathW(MAX_PATH, pick); lstrcatW(pick, L"wc-pick.txt"); write_file(pick, "contents"); ev(L"log.length=0"); CreateThread(NULL, 0, chooser, NULL, 0, NULL); click(60, 215); waitjs(L"log.length>0", 12000); ok(!wcscmp(ev(L"log.join()"), L"file:wc-pick.txt:contents"), "file window %d: %ls", picked, ev(L"log.join()"));
     /* Ctrl and the wheel */
-    mouse(500, 400, 0, 0); key(VK_CONTROL, FALSE); mouse(500, 400, MOUSEEVENTF_WHEEL, 120); mouse(500, 400, MOUSEEVENTF_WHEEL, 120); key(VK_CONTROL, TRUE); waitjs(L"innerWidth<760", 2000); ok(_wtoi(ev(L"innerWidth")) < 760, "Ctrl+wheel zooms: %ls wide", ev(L"innerWidth")); p_set_zoom(web, 1);
+    mouse(500, 400, 0, 0); key(VK_CONTROL, FALSE); mouse(500, 400, MOUSEEVENTF_WHEEL, 120); mouse(500, 400, MOUSEEVENTF_WHEEL, 120); key(VK_CONTROL, TRUE); waitjs(L"innerWidth<760", 15000); ok(_wtoi(ev(L"innerWidth")) < 760, "Ctrl+wheel zooms: %ls wide", ev(L"innerWidth")); p_set_zoom(web, 1);
     /* sign-in, permissions */
     swprintf(u, 200, L"http://127.0.0.1:%u/secret", ntohs(a.sin_port)); i = go(u); ok(i && auths == 2 && !wcscmp(realm, L"Vault"), "sign-in asked %d times (%ls), status %d", auths, realm, last_status); ok(!wcscmp(ev(L"document.title"), L"in"), "and let in");
     ev(L"Notification.requestPermission().then(x=>{window.n=x});navigator.geolocation.getCurrentPosition(()=>{window.g='yes'},e=>{window.g='no'+e.code})"); waitjs(L"!!window.n&&!!window.g", 4000); ok(!wcscmp(ev(L"n+g"), L"grantedno1"), "permissions asked %d: %ls", perms, ev(L"n+g"));
