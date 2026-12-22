@@ -1,0 +1,112 @@
+Subject: bcrypt: DES and 3DES keys that are too long are cut, as AES keys were.
+
+BCryptGenerateSymmetricKey failed with an internal error for a DES key of more than 8 bytes. Windows uses the first 8
+(24 for 3DES) and only turns down keys that are too short, with STATUS_INVALID_PARAMETER: checked with the
+bcryptprimitives.dll of Windows 11, whose output the new tests expect. Asphalt 8 encrypts what it keeps in the
+PasswordVault with a DES key of 32 bytes; without it, it made a new player with each start and asked for the age and the
+terms again.
+diff --git a/dlls/bcrypt/bcrypt_main.c b/dlls/bcrypt/bcrypt_main.c
+--- a/dlls/bcrypt/bcrypt_main.c
++++ b/dlls/bcrypt/bcrypt_main.c
+@@ -1742,7 +1742,7 @@
+     return STATUS_SUCCESS;
+ }
+ 
+-static NTSTATUS validate_len_aes( const BCRYPT_KEY_LENGTHS_STRUCT *key_lengths, ULONG secret_len, ULONG *ret_len )
++static NTSTATUS validate_key_len( const BCRYPT_KEY_LENGTHS_STRUCT *key_lengths, ULONG secret_len, ULONG *ret_len )
+ {
+     ULONG size;
+ 
+@@ -1784,16 +1784,9 @@
+     {
+     case ALG_ID_DES:
+     case ALG_ID_3DES:
+-        if ((status = alloc_symmetric_key( key, alg->chain_mode, secret, secret_len )))
+-        {
+-            destroy_key( key );
+-            return status;
+-        }
+-        break;
+-
+     case ALG_ID_AES:
+     case ALG_ID_AES_GMAC:
+-        if ((status = validate_len_aes( &key_lengths, secret_len, &secret_len )) ||
++        if ((status = validate_key_len( &key_lengths, secret_len, &secret_len )) ||
+             (status = alloc_symmetric_key( key, alg->chain_mode, secret, secret_len )))
+         {
+             destroy_key( key );
+diff --git a/dlls/bcrypt/tests/bcrypt.c b/dlls/bcrypt/tests/bcrypt.c
+--- a/dlls/bcrypt/tests/bcrypt.c
++++ b/dlls/bcrypt/tests/bcrypt.c
+@@ -882,6 +882,63 @@
+     ok(ret == STATUS_SUCCESS, "got %#lx\n", ret);
+ }
+ 
++static void test_key_lengths(void)
++{
++    static const UCHAR plain[16] = "0123456789abcde";
++    static const struct
++    {
++        const WCHAR *alg;
++        ULONG min, max;
++        UCHAR expect[16];
++    }
++    tests[] =
++    {
++        {BCRYPT_DES_ALGORITHM, 8, 8,
++         {0x30,0x34,0x0e,0x3a,0x1c,0x78,0xd2,0xfc,0xed,0xb7,0x1f,0xcb,0x5a,0xb2,0x02,0xaa}},
++        {BCRYPT_3DES_ALGORITHM, 24, 24,
++         {0x4b,0x54,0x83,0x80,0x24,0xe5,0x82,0x7a,0x77,0xbe,0xda,0x15,0x69,0x7d,0x5f,0x95}},
++        {BCRYPT_AES_ALGORITHM, 16, 32,
++         {0xee,0x45,0xb6,0x6b,0xfb,0xf4,0x4d,0x0e,0xec,0xca,0x7d,0xb5,0x3f,0xfe,0x02,0xe4}},
++    };
++    UCHAR secret[40], in[16], out[16];
++    BCRYPT_ALG_HANDLE alg;
++    BCRYPT_KEY_HANDLE key;
++    ULONG i, len, size;
++    NTSTATUS ret;
++
++    for (i = 0; i < sizeof(secret); i++) secret[i] = i * 7 + 3;
++
++    for (i = 0; i < ARRAY_SIZE(tests); i++)
++    {
++        winetest_push_context( "%s", wine_dbgstr_w(tests[i].alg) );
++        ret = BCryptOpenAlgorithmProvider(&alg, tests[i].alg, NULL, 0);
++        ok(!ret, "got %#lx\n", ret);
++        ret = BCryptSetProperty(alg, BCRYPT_CHAINING_MODE, (UCHAR *)BCRYPT_CHAIN_MODE_ECB, sizeof(BCRYPT_CHAIN_MODE_ECB), 0);
++        ok(!ret, "got %#lx\n", ret);
++
++        key = NULL;
++        ret = BCryptGenerateSymmetricKey(alg, &key, NULL, 0, secret, tests[i].min - 1, 0);
++        ok(ret == STATUS_INVALID_PARAMETER, "got %#lx\n", ret);
++
++        /* a longer key is cut to the longest there is */
++        for (len = tests[i].max; len <= sizeof(secret); len += 8)
++        {
++            ret = BCryptGenerateSymmetricKey(alg, &key, NULL, 0, secret, len, 0);
++            ok(!ret, "len %lu: got %#lx\n", len, ret);
++            if (ret) continue;
++            memcpy(in, plain, sizeof(in));
++            memset(out, 0, sizeof(out));
++            ret = BCryptEncrypt(key, in, sizeof(in), NULL, NULL, 0, out, sizeof(out), &size, 0);
++            ok(!ret, "len %lu: got %#lx\n", len, ret);
++            ok(size == sizeof(out), "len %lu: got %lu\n", len, size);
++            ok(!memcmp(out, tests[i].expect, sizeof(out)), "len %lu: wrong data\n", len);
++            BCryptDestroyKey(key);
++        }
++        BCryptCloseAlgorithmProvider(alg, 0);
++        winetest_pop_context();
++    }
++}
++
+ static void test_BCryptGenerateSymmetricKey(void)
+ {
+     static UCHAR secret[] =
+@@ -5782,6 +5839,7 @@
+     test_3des();
+     test_aes();
+     test_BCryptGenerateSymmetricKey();
++    test_key_lengths();
+     test_BCryptEncrypt();
+     test_BCryptDecrypt();
+     test_key_import_export();
