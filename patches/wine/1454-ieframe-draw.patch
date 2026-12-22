@@ -1,0 +1,32 @@
+Subject: ieframe: IViewObject::Draw draws the document.
+
+It said S_OK and drew nothing: apps that take a picture of a page (thumbnails, printing) got a black one.
+
+diff --git a/dlls/ieframe/view.c b/dlls/ieframe/view.c
+--- a/dlls/ieframe/view.c
++++ b/dlls/ieframe/view.c
+@@ -57,10 +57,22 @@
+         ULONG_PTR dwContinue)
+ {
+     WebBrowser *This = impl_from_IViewObject2(iface);
+-    FIXME("(%p)->(%ld %ld %p %p %p %p %p %p %p %08Ix)\n", This, dwDrawAspect, lindex,
++    IViewObject *view;
++    HRESULT hres;
++
++    TRACE("(%p)->(%ld %ld %p %p %p %p %p %p %p %08Ix)\n", This, dwDrawAspect, lindex,
+             pvAspect, ptd, hdcTargetDev, hdcDraw, lprcBounds, lprcWBounds, pfnContinue,
+             dwContinue);
+-    return S_OK;
++
++    if(!This->doc_host.document)
++        return S_OK;
++    hres = IUnknown_QueryInterface(This->doc_host.document, &IID_IViewObject, (void**)&view);
++    if(FAILED(hres))
++        return S_OK;
++    hres = IViewObject_Draw(view, dwDrawAspect, lindex, pvAspect, ptd, hdcTargetDev, hdcDraw,
++            lprcBounds, lprcWBounds, pfnContinue, dwContinue);
++    IViewObject_Release(view);
++    return hres;
+ }
+ 
+ static HRESULT WINAPI ViewObject_GetColorSet(IViewObject2 *iface, DWORD dwAspect,
