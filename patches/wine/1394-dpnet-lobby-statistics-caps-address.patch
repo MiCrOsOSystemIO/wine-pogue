@@ -1,0 +1,1291 @@
+Subject: dpnet: lobby registration, connection statistics, capabilities, address functions, thread pool
+
+Everything in dpnet that only pretended to work now does its job. RegisterLobby (client, peer and server) ties a session to a lobby connection: the lobby client is told when the session is up (hosting or connected), could not be joined, ends, is terminated or changes host (DPLSESSION_*), and unregistering works. GetConnectionInfo reports what the connection did: bytes and packets sent and received (guaranteed and not), messages by priority, and the round trip time, measured with a ping once a second together with the throughput and its peak. GetCaps/SetCaps keep the connect timeout, retries and keep alive time (the connect timeout is what a join waits for the host's answer), and GetSPCaps/SetSPCaps work for the server as for the client and peer. The address object's SetEqual, IsEqual, Clear, Get/SetUserData, Get/SetDevice and BuildFromDirectPlay4Address (DirectPlay 4 compound addresses for TCP/IP, IPX, modem and serial providers) are implemented, and GetComponentByIndex checks its bounds. The thread pool object keeps the thread counts per processor and sends the application's handler the create and destroy thread messages; the class factory answers QueryInterface and counts LockServer calls for DllCanUnloadNow.
+diff --git a/dlls/dpnet/address.c b/dlls/dpnet/address.c
+--- a/dlls/dpnet/address.c
++++ b/dlls/dpnet/address.c
+@@ -58,6 +58,33 @@
+     return TRUE;
+ }
+ 
++static void clear_components(IDirectPlay8AddressImpl *This)
++{
++    DWORD i;
++
++    for(i=0; i < This->comp_count; i++)
++    {
++        struct component *entry = This->components[i];
++
++        switch(entry->type)
++        {
++            case DPNA_DATATYPE_STRING:
++                free(entry->data.string);
++                break;
++            case DPNA_DATATYPE_STRING_ANSI:
++                free(entry->data.ansi);
++                break;
++            case DPNA_DATATYPE_BINARY:
++                free(entry->data.binary);
++                break;
++        }
++
++        free(entry->name);
++        free(entry);
++    }
++    This->comp_count = 0;
++}
++
+ static inline IDirectPlay8AddressImpl *impl_from_IDirectPlay8Address(IDirectPlay8Address *iface)
+ {
+     return CONTAINING_RECORD(iface, IDirectPlay8AddressImpl, IDirectPlay8Address_iface);
+@@ -96,31 +123,9 @@
+ 
+     if (!ref)
+     {
+-        struct component *entry;
+-        DWORD i;
+-
+-        for(i=0; i < This->comp_count; i++)
+-        {
+-            entry = This->components[i];
+-
+-            switch(entry->type)
+-            {
+-                case DPNA_DATATYPE_STRING:
+-                    free(entry->data.string);
+-                    break;
+-                case DPNA_DATATYPE_STRING_ANSI:
+-                    free(entry->data.ansi);
+-                    break;
+-                case DPNA_DATATYPE_BINARY:
+-                    free(entry->data.binary);
+-                    break;
+-            }
+-
+-            free(entry->name);
+-            free(entry);
+-        }
+-
++        clear_components(This);
+         free(This->components);
++        free(This->user_data);
+         free(This);
+     }
+     return ref;
+@@ -306,24 +311,100 @@
+ static HRESULT WINAPI IDirectPlay8AddressImpl_SetEqual(IDirectPlay8Address *iface,
+         IDirectPlay8Address *pdpaAddress)
+ {
+-  IDirectPlay8AddressImpl *This = impl_from_IDirectPlay8Address(iface);
+-  TRACE("(%p, %p): stub\n", This, pdpaAddress);
+-  return DPN_OK; 
++    IDirectPlay8AddressImpl *This = impl_from_IDirectPlay8Address(iface);
++    IDirectPlay8AddressImpl *other;
++    DWORD i, count;
++    HRESULT hr;
++
++    TRACE("(%p, %p)\n", This, pdpaAddress);
++
++    if (!pdpaAddress) return DPNERR_INVALIDOBJECT;
++    other = impl_from_IDirectPlay8Address(pdpaAddress);
++    if (other == This) return DPN_OK;
++
++    clear_components(This);
++    This->init = other->init;
++    This->SP_guid = other->SP_guid;
++    free(This->user_data);
++    This->user_data = NULL;
++    This->user_data_size = 0;
++    if (other->user_data)
++    {
++        This->user_data = malloc(other->user_data_size);
++        if (!This->user_data) return E_OUTOFMEMORY;
++        memcpy(This->user_data, other->user_data, other->user_data_size);
++        This->user_data_size = other->user_data_size;
++    }
++
++    count = other->comp_count;
++    for (i = 0; i < count; i++)
++    {
++        struct component *entry = other->components[i];
++        const void *data;
++
++        switch (entry->type)
++        {
++            case DPNA_DATATYPE_DWORD: data = &entry->data.value; break;
++            case DPNA_DATATYPE_GUID: data = &entry->data.guid; break;
++            case DPNA_DATATYPE_STRING: data = entry->data.string; break;
++            case DPNA_DATATYPE_STRING_ANSI: data = entry->data.ansi; break;
++            default: data = entry->data.binary; break;
++        }
++        hr = IDirectPlay8Address_AddComponent(iface, entry->name, data, entry->size, entry->type);
++        if (FAILED(hr)) return hr;
++    }
++    return DPN_OK;
++}
++
++static BOOL component_equal(const struct component *a, const struct component *b)
++{
++    if (a->type != b->type || a->size != b->size) return FALSE;
++    switch (a->type)
++    {
++        case DPNA_DATATYPE_DWORD: return a->data.value == b->data.value;
++        case DPNA_DATATYPE_GUID: return IsEqualGUID(&a->data.guid, &b->data.guid);
++        case DPNA_DATATYPE_STRING: return !wcsicmp(a->data.string, b->data.string);
++        case DPNA_DATATYPE_STRING_ANSI: return !stricmp(a->data.ansi, b->data.ansi);
++        default: return !memcmp(a->data.binary, b->data.binary, a->size);
++    }
+ }
+ 
++/* two addresses are equal when they have the same components (names without regard to case) */
+ static HRESULT WINAPI IDirectPlay8AddressImpl_IsEqual(IDirectPlay8Address *iface,
+         IDirectPlay8Address *pdpaAddress)
+ {
+-  IDirectPlay8AddressImpl *This = impl_from_IDirectPlay8Address(iface);
+-  TRACE("(%p, %p): stub\n", This, pdpaAddress);
+-  return DPN_OK; 
++    IDirectPlay8AddressImpl *This = impl_from_IDirectPlay8Address(iface);
++    IDirectPlay8AddressImpl *other;
++    DWORD i, j;
++
++    TRACE("(%p, %p)\n", This, pdpaAddress);
++
++    if (!pdpaAddress) return DPNERR_INVALIDOBJECT;
++    other = impl_from_IDirectPlay8Address(pdpaAddress);
++    if (other->comp_count != This->comp_count) return DPNSUCCESS_NOTEQUAL;
++    for (i = 0; i < This->comp_count; i++)
++    {
++        for (j = 0; j < other->comp_count; j++)
++            if (!wcsicmp(This->components[i]->name, other->components[j]->name)) break;
++        if (j == other->comp_count || !component_equal(This->components[i], other->components[j]))
++            return DPNSUCCESS_NOTEQUAL;
++    }
++    return DPNSUCCESS_EQUAL;
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8AddressImpl_Clear(IDirectPlay8Address *iface)
+ {
+-  IDirectPlay8AddressImpl *This = impl_from_IDirectPlay8Address(iface);
+-  TRACE("(%p): stub\n", This);
+-  return DPN_OK; 
++    IDirectPlay8AddressImpl *This = impl_from_IDirectPlay8Address(iface);
++
++    TRACE("(%p)\n", This);
++
++    clear_components(This);
++    This->init = FALSE;
++    memset(&This->SP_guid, 0, sizeof(This->SP_guid));
++    free(This->user_data);
++    This->user_data = NULL;
++    This->user_data_size = 0;
++    return DPN_OK;
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8AddressImpl_GetURLW(IDirectPlay8Address *iface, WCHAR *url, DWORD *length)
+@@ -434,9 +515,20 @@
+ static HRESULT WINAPI IDirectPlay8AddressImpl_GetUserData(IDirectPlay8Address *iface,
+         void *pvUserData, DWORD *pdwBufferSize)
+ {
+-  IDirectPlay8AddressImpl *This = impl_from_IDirectPlay8Address(iface);
+-  TRACE("(%p): stub\n", This);
+-  return DPN_OK; 
++    IDirectPlay8AddressImpl *This = impl_from_IDirectPlay8Address(iface);
++
++    TRACE("(%p, %p, %p)\n", This, pvUserData, pdwBufferSize);
++
++    if (!pdwBufferSize) return DPNERR_INVALIDPOINTER;
++    if (!This->user_data) { *pdwBufferSize = 0; return DPNERR_DOESNOTEXIST; }
++    if (!pvUserData || *pdwBufferSize < This->user_data_size)
++    {
++        *pdwBufferSize = This->user_data_size;
++        return DPNERR_BUFFERTOOSMALL;
++    }
++    memcpy(pvUserData, This->user_data, This->user_data_size);
++    *pdwBufferSize = This->user_data_size;
++    return DPN_OK;
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8AddressImpl_SetSP(IDirectPlay8Address *iface,
+@@ -460,16 +552,29 @@
+ static HRESULT WINAPI IDirectPlay8AddressImpl_SetUserData(IDirectPlay8Address *iface,
+         const void *const pvUserData, const DWORD dwDataSize)
+ {
+-  IDirectPlay8AddressImpl *This = impl_from_IDirectPlay8Address(iface);
+-  TRACE("(%p): stub\n", This);
+-  return DPN_OK; 
++    IDirectPlay8AddressImpl *This = impl_from_IDirectPlay8Address(iface);
++    void *copy = NULL;
++
++    TRACE("(%p, %p, %lu)\n", This, pvUserData, dwDataSize);
++
++    if (dwDataSize && !pvUserData) return DPNERR_INVALIDPOINTER;
++    if (dwDataSize)
++    {
++        copy = malloc(dwDataSize);
++        if (!copy) return E_OUTOFMEMORY;
++        memcpy(copy, pvUserData, dwDataSize);
++    }
++    free(This->user_data);
++    This->user_data = copy;
++    This->user_data_size = dwDataSize;
++    return DPN_OK;
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8AddressImpl_GetNumComponents(IDirectPlay8Address *iface,
+         DWORD *pdwNumComponents)
+ {
+     IDirectPlay8AddressImpl *This = impl_from_IDirectPlay8Address(iface);
+-    TRACE("(%p): stub\n", This);
++    TRACE("(%p)\n", This);
+ 
+     if(!pdwNumComponents)
+         return DPNERR_INVALIDPOINTER;
+@@ -550,7 +655,7 @@
+         return DPNERR_INVALIDPOINTER;
+     }
+ 
+-    if(dwComponentID > This->comp_count)
++    if(dwComponentID >= This->comp_count)
+     {
+         WARN("dwComponentID out of range\n");
+         return DPNERR_DOESNOTEXIST;
+@@ -722,26 +827,108 @@
+     return DPN_OK;
+ }
+ 
+-static HRESULT WINAPI IDirectPlay8AddressImpl_GetDevice(IDirectPlay8Address *iface, GUID *pDevGuid) {
+-  IDirectPlay8AddressImpl *This = impl_from_IDirectPlay8Address(iface);
+-  TRACE("(%p): stub\n", This);
+-  return DPN_OK; 
++static HRESULT WINAPI IDirectPlay8AddressImpl_GetDevice(IDirectPlay8Address *iface, GUID *pDevGuid)
++{
++    IDirectPlay8AddressImpl *This = impl_from_IDirectPlay8Address(iface);
++    DWORD i;
++
++    TRACE("(%p, %p)\n", This, pDevGuid);
++
++    if (!pDevGuid) return DPNERR_INVALIDPOINTER;
++    for (i = 0; i < This->comp_count; i++)
++    {
++        struct component *entry = This->components[i];
++        if (!wcsicmp(entry->name, DPNA_KEY_DEVICE) && entry->type == DPNA_DATATYPE_GUID)
++        {
++            *pDevGuid = entry->data.guid;
++            return DPN_OK;
++        }
++    }
++    return DPNERR_DOESNOTEXIST;
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8AddressImpl_SetDevice(IDirectPlay8Address *iface,
+         const GUID *const devGuid)
+ {
+-  IDirectPlay8AddressImpl *This = impl_from_IDirectPlay8Address(iface);
+-  TRACE("(%p, %s): stub\n", This, debugstr_guid(devGuid));
+-  return DPN_OK; 
++    TRACE("(%p, %s)\n", iface, debugstr_guid(devGuid));
++
++    if (!devGuid) return DPNERR_INVALIDPOINTER;
++    return IDirectPlay8Address_AddComponent(iface, DPNA_KEY_DEVICE, devGuid, sizeof(GUID), DPNA_DATATYPE_GUID);
+ }
+ 
++/* a DirectPlay 1-7 address is a series of chunks: a GUID saying what it is, its size and the data */
+ static HRESULT WINAPI IDirectPlay8AddressImpl_BuildFromDirectPlay4Address(IDirectPlay8Address *iface,
+         void *pvAddress, DWORD dwDataSize)
+ {
+-  IDirectPlay8AddressImpl *This = impl_from_IDirectPlay8Address(iface);
+-  TRACE("(%p): stub\n", This);
+-  return DPN_OK; 
++    /* the chunk types of a DirectPlay 1-7 address (dplobby.h) */
++    static const GUID aid_sp = { 0x07d916c0, 0xe0af, 0x11cf, { 0x9c, 0x4e, 0x00, 0xa0, 0xc9, 0x05, 0x42, 0x5e } };
++    static const GUID aid_phone = { 0x78ec89a0, 0xe0af, 0x11cf, { 0x9c, 0x4e, 0x00, 0xa0, 0xc9, 0x05, 0x42, 0x5e } };
++    static const GUID aid_phonew = { 0xba5a7a70, 0x9dbf, 0x11d0, { 0x9c, 0xc1, 0x00, 0xa0, 0xc9, 0x05, 0x42, 0x5e } };
++    static const GUID aid_modem = { 0xf6dcc200, 0xa2fe, 0x11d0, { 0x9c, 0x4f, 0x00, 0xa0, 0xc9, 0x05, 0x42, 0x5e } };
++    static const GUID aid_modemw = { 0x01fd92e0, 0xa2ff, 0x11d0, { 0x9c, 0x4f, 0x00, 0xa0, 0xc9, 0x05, 0x42, 0x5e } };
++    static const GUID aid_inet = { 0xc4a54da0, 0xe0af, 0x11cf, { 0x9c, 0x4e, 0x00, 0xa0, 0xc9, 0x05, 0x42, 0x5e } };
++    static const GUID aid_inetw = { 0xe63232a0, 0x9dbf, 0x11d0, { 0x9c, 0xc1, 0x00, 0xa0, 0xc9, 0x05, 0x42, 0x5e } };
++    static const GUID aid_port = { 0xe4524541, 0x8ea5, 0x11d1, { 0x8a, 0x96, 0x00, 0x60, 0x97, 0xb0, 0x14, 0x11 } };
++    static const GUID sp_tcpip = { 0x36e95ee0, 0x8577, 0x11cf, { 0x96, 0x0c, 0x00, 0x80, 0xc7, 0x53, 0x4e, 0x82 } };
++    static const GUID sp_ipx = { 0x685bc400, 0x9d2c, 0x11cf, { 0xa9, 0xcd, 0x00, 0xaa, 0x00, 0x68, 0x86, 0xe3 } };
++    static const GUID sp_modem = { 0x44eaa760, 0xcb68, 0x11cf, { 0x9c, 0x4e, 0x00, 0xa0, 0xc9, 0x05, 0x42, 0x5e } };
++    static const GUID sp_serial = { 0x0f1d6860, 0x88d9, 0x11cf, { 0x9c, 0x4e, 0x00, 0xa0, 0xc9, 0x05, 0x42, 0x5e } };
++    IDirectPlay8AddressImpl *This = impl_from_IDirectPlay8Address(iface);
++    const BYTE *p = pvAddress, *end;
++    HRESULT hr = DPN_OK;
++    BOOL have_sp = FALSE;
++
++    TRACE("(%p, %p, %lu)\n", This, pvAddress, dwDataSize);
++
++    if (!pvAddress || !dwDataSize) return DPNERR_INVALIDPOINTER;
++    end = p + dwDataSize;
++    clear_components(This);
++    This->init = FALSE;
++
++    while (p + sizeof(GUID) + sizeof(DWORD) <= end)
++    {
++        const GUID *type = (const GUID *)p;
++        DWORD size = *(const DWORD *)(p + sizeof(GUID));
++        const BYTE *data = p + sizeof(GUID) + sizeof(DWORD);
++
++        if (size > (DWORD)(end - data)) return DPNERR_INVALIDADDRESSFORMAT;
++        if (IsEqualGUID(type, &aid_sp) && size == sizeof(GUID))
++        {
++            const GUID *sp = (const GUID *)data, *new_sp = NULL;
++
++            if (IsEqualGUID(sp, &sp_tcpip)) new_sp = &CLSID_DP8SP_TCPIP;
++            else if (IsEqualGUID(sp, &sp_ipx)) new_sp = &CLSID_DP8SP_IPX;
++            else if (IsEqualGUID(sp, &sp_modem)) new_sp = &CLSID_DP8SP_MODEM;
++            else if (IsEqualGUID(sp, &sp_serial)) new_sp = &CLSID_DP8SP_SERIAL;
++            if (!new_sp) return DPNERR_INVALIDADDRESSFORMAT;
++            hr = IDirectPlay8Address_SetSP(iface, new_sp);
++            have_sp = TRUE;
++        }
++        else if (IsEqualGUID(type, &aid_inet) || IsEqualGUID(type, &aid_modem) || IsEqualGUID(type, &aid_phone))
++        {
++            WCHAR name[256];
++            int n = MultiByteToWideChar(CP_ACP, 0, (const char *)data, size, name, ARRAY_SIZE(name) - 1);
++            name[n] = 0;
++            if (n && name[n - 1]) name[n - 1] = 0;
++            hr = IDirectPlay8Address_AddComponent(iface, IsEqualGUID(type, &aid_inet) ? DPNA_KEY_HOSTNAME : DPNA_KEY_PHONENUMBER,
++                                                  name, (lstrlenW(name) + 1) * sizeof(WCHAR), DPNA_DATATYPE_STRING);
++        }
++        else if (IsEqualGUID(type, &aid_inetw) || IsEqualGUID(type, &aid_modemw) || IsEqualGUID(type, &aid_phonew))
++        {
++            WCHAR name[256];
++            DWORD n = min(size / sizeof(WCHAR), ARRAY_SIZE(name) - 1);
++            memcpy(name, data, n * sizeof(WCHAR));
++            name[n] = 0;
++            hr = IDirectPlay8Address_AddComponent(iface, IsEqualGUID(type, &aid_inetw) ? DPNA_KEY_HOSTNAME : DPNA_KEY_PHONENUMBER,
++                                                  name, (lstrlenW(name) + 1) * sizeof(WCHAR), DPNA_DATATYPE_STRING);
++        }
++        else if (IsEqualGUID(type, &aid_port) && size == sizeof(DWORD))
++            hr = IDirectPlay8Address_AddComponent(iface, DPNA_KEY_PORT, data, sizeof(DWORD), DPNA_DATATYPE_DWORD);
++        /* the other chunks (the total size, a lobby provider) say nothing a DirectPlay 8 address holds */
++        if (FAILED(hr)) return hr;
++        p = data + size;
++    }
++    return have_sp ? DPN_OK : DPNERR_INVALIDADDRESSFORMAT;
+ }
+ 
+ static const IDirectPlay8AddressVtbl DirectPlay8Address_Vtbl =
+diff --git a/dlls/dpnet/client.c b/dlls/dpnet/client.c
+--- a/dlls/dpnet/client.c
++++ b/dlls/dpnet/client.c
+@@ -217,73 +217,46 @@
+         DPN_CAPS * const pdpCaps, const DWORD dwFlags)
+ {
+     IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
+-    if (!pdpCaps) return E_POINTER;
+-    pdpCaps->dwFlags = 0;
+-    pdpCaps->dwConnectTimeout = 60000;
+-    pdpCaps->dwConnectRetries = 14;
+-    pdpCaps->dwTimeoutUntilKeepAlive = 60000;
+-    return DPN_OK;
++    return dpn_get_caps(This->dpn, pdpCaps, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ClientImpl_SetCaps(IDirectPlay8Client *iface,
+         const DPN_CAPS * const pdpCaps, const DWORD dwFlags)
+ {
+     IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
+-    return DPN_OK;
++    return dpn_set_caps(This->dpn, pdpCaps, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ClientImpl_SetSPCaps(IDirectPlay8Client *iface,
+         const GUID * const pguidSP, const DPN_SP_CAPS * const pdpspCaps, const DWORD dwFlags)
+ {
+     IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
+-
+-    TRACE("(%p)->(%p,%p,%lx): stub\n", iface, pguidSP, pdpspCaps, dwFlags);
+-
+-    if(!This->msghandler || pdpspCaps->dwSize != sizeof(DPN_SP_CAPS))
+-        return DPNERR_INVALIDPARAM;
+-
+-    /* Only dwSystemBufferSize is set by this call. */
+-    This->spcaps.dwSystemBufferSize = pdpspCaps->dwSystemBufferSize;
+-
+-    return DPN_OK;
++    return dpn_set_sp_caps(This->dpn, pguidSP, pdpspCaps, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ClientImpl_GetSPCaps(IDirectPlay8Client *iface,
+         const GUID * const pguidSP, DPN_SP_CAPS * const pdpspCaps, const DWORD dwFlags)
+ {
+     IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
+-
+-    TRACE("(%p)->(%p,%p,%lx)\n", This, pguidSP, pdpspCaps, dwFlags);
+-
+-    if(!This->msghandler)
+-        return DPNERR_UNINITIALIZED;
+-
+-    if(pdpspCaps->dwSize != sizeof(DPN_SP_CAPS))
+-    {
+-        return DPNERR_INVALIDPARAM;
+-    }
+-
+-    *pdpspCaps = This->spcaps;
+-
+-    return DPN_OK;
++    return dpn_get_sp_caps(This->dpn, pguidSP, pdpspCaps, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ClientImpl_GetConnectionInfo(IDirectPlay8Client *iface,
+         DPN_CONNECTION_INFO * const pdpConnectionInfo, const DWORD dwFlags)
+ {
+     IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
+-    if (!pdpConnectionInfo) return E_POINTER;
+-    memset(((BYTE *)pdpConnectionInfo) + sizeof(DWORD), 0, pdpConnectionInfo->dwSize - sizeof(DWORD));
+-    return DPN_OK;
++    return dpn_get_connection_info(This->dpn, 0, pdpConnectionInfo, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ClientImpl_RegisterLobby(IDirectPlay8Client *iface,
+         const DPNHANDLE dpnHandle,
+         struct IDirectPlay8LobbiedApplication * const pIDP8LobbiedApplication, const DWORD dwFlags)
+ {
+-  IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
+-  FIXME("(%p):(%lx): Stub\n", This, dwFlags);
+-  return DPN_OK; 
++    IDirectPlay8ClientImpl *This = impl_from_IDirectPlay8Client(iface);
++
++    TRACE("(%p)->(%Iu,%p,%lx)\n", This, (DWORD_PTR)dpnHandle, pIDP8LobbiedApplication, (DWORD)dwFlags);
++
++    return dpn_register_lobby(This->dpn, dpnHandle, pIDP8LobbiedApplication, dwFlags);
+ }
+ 
+ static const IDirectPlay8ClientVtbl DirectPlay8Client_Vtbl;
+diff --git a/dlls/dpnet/dpnet_main.c b/dlls/dpnet/dpnet_main.c
+--- a/dlls/dpnet/dpnet_main.c
++++ b/dlls/dpnet/dpnet_main.c
+@@ -84,7 +84,7 @@
+ HRESULT WINAPI DirectPlay8Create(REFGUID lpGUID, LPVOID *ppvInt, LPUNKNOWN punkOuter)
+ {
+     HRESULT hr = E_INVALIDARG;
+-    TRACE("(%s, %p, %p): stub\n", debugstr_guid(lpGUID), ppvInt, punkOuter);
++    TRACE("(%s, %p, %p)\n", debugstr_guid(lpGUID), ppvInt, punkOuter);
+ 
+     if (!ppvInt)
+         return E_POINTER;
+@@ -123,10 +123,20 @@
+   return CONTAINING_RECORD(iface, IClassFactoryImpl, IClassFactory_iface);
+ }
+ 
++static ULONG WINAPI DICF_AddRef(LPCLASSFACTORY iface);
++
+ static HRESULT WINAPI DICF_QueryInterface(LPCLASSFACTORY iface,REFIID riid,LPVOID *ppobj) {
+   IClassFactoryImpl *This = impl_from_IClassFactory(iface);
+ 
+-  FIXME("(%p)->(%s,%p),stub!\n",This,debugstr_guid(riid),ppobj);
++  TRACE("(%p)->(%s,%p)\n",This,debugstr_guid(riid),ppobj);
++  if (!ppobj) return E_POINTER;
++  if (IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IClassFactory))
++  {
++    DICF_AddRef(iface);
++    *ppobj = iface;
++    return S_OK;
++  }
++  *ppobj = NULL;
+   return E_NOINTERFACE;
+ }
+ 
+@@ -151,9 +161,20 @@
+   return This->pfnCreateInstanceFactory(riid, ppobj);
+ }
+ 
++/* the factories are static and the DLL is only unloaded by DllCanUnloadNow, which counts them */
++static LONG server_locks;
++
++HRESULT WINAPI DllCanUnloadNow(void)
++{
++    /* the factories are static: only a lock on one keeps the DLL */
++    return server_locks ? S_FALSE : S_OK;
++}
++
+ static HRESULT WINAPI DICF_LockServer(LPCLASSFACTORY iface,BOOL dolock) {
+   IClassFactoryImpl *This = impl_from_IClassFactory(iface);
+-  FIXME("(%p)->(%d),stub!\n",This,dolock);
++  TRACE("(%p)->(%d)\n",This,dolock);
++  if (dolock) InterlockedIncrement(&server_locks);
++  else InterlockedDecrement(&server_locks);
+   return S_OK;
+ }
+ 
+diff --git a/dlls/dpnet/peer.c b/dlls/dpnet/peer.c
+--- a/dlls/dpnet/peer.c
++++ b/dlls/dpnet/peer.c
+@@ -110,7 +110,7 @@
+ {
+     IDirectPlay8PeerImpl* This = impl_from_IDirectPlay8Peer(iface);
+ 
+-    TRACE("(%p)->(%p,%p,%lx): stub\n", iface, pvUserContext, pfn, dwFlags);
++    TRACE("(%p)->(%p,%p,%lx)\n", iface, pvUserContext, pfn, dwFlags);
+ 
+     if(!pfn)
+         return DPNERR_INVALIDPARAM;
+@@ -441,72 +441,45 @@
+         const DWORD dwFlags)
+ {
+     IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
+-    if (!pdpCaps) return E_POINTER;
+-    pdpCaps->dwFlags = 0;
+-    pdpCaps->dwConnectTimeout = 60000;
+-    pdpCaps->dwConnectRetries = 14;
+-    pdpCaps->dwTimeoutUntilKeepAlive = 60000;
+-    return DPN_OK;
++    return dpn_get_caps(This->dpn, pdpCaps, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_SetCaps(IDirectPlay8Peer *iface, const DPN_CAPS * const pdpCaps,
+         const DWORD dwFlags)
+ {
+     IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
+-    return DPN_OK;
++    return dpn_set_caps(This->dpn, pdpCaps, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_SetSPCaps(IDirectPlay8Peer *iface, const GUID * const pguidSP,
+         const DPN_SP_CAPS * const pdpspCaps, const DWORD dwFlags )
+ {
+-    IDirectPlay8PeerImpl* This = impl_from_IDirectPlay8Peer(iface);
+-
+-    TRACE("(%p)->(%p,%p,%lx): stub\n", iface, pguidSP, pdpspCaps, dwFlags);
+-
+-    if(!This->msghandler || pdpspCaps->dwSize != sizeof(DPN_SP_CAPS))
+-        return DPNERR_INVALIDPARAM;
+-
+-    /* Only dwSystemBufferSize is set by this call. */
+-    This->spcaps.dwSystemBufferSize = pdpspCaps->dwSystemBufferSize;
+-
+-    return DPN_OK;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return dpn_set_sp_caps(This->dpn, pguidSP, pdpspCaps, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_GetSPCaps(IDirectPlay8Peer *iface, const GUID * const pguidSP,
+         DPN_SP_CAPS * const pdpspCaps, const DWORD dwFlags)
+ {
+-    IDirectPlay8PeerImpl* This = impl_from_IDirectPlay8Peer(iface);
+-
+-    TRACE("(%p)->(%p,%p,%lx)\n", This, pguidSP, pdpspCaps, dwFlags);
+-
+-    if(!This->msghandler)
+-        return DPNERR_UNINITIALIZED;
+-
+-    if(pdpspCaps->dwSize != sizeof(DPN_SP_CAPS))
+-    {
+-        return DPNERR_INVALIDPARAM;
+-    }
+-
+-    *pdpspCaps = This->spcaps;
+-
+-    return DPN_OK;
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++    return dpn_get_sp_caps(This->dpn, pguidSP, pdpspCaps, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_GetConnectionInfo(IDirectPlay8Peer *iface, const DPNID dpnid,
+         DPN_CONNECTION_INFO * const pdpConnectionInfo, const DWORD dwFlags)
+ {
+     IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
+-    if (!pdpConnectionInfo) return E_POINTER;
+-    memset(((BYTE *)pdpConnectionInfo) + sizeof(DWORD), 0, pdpConnectionInfo->dwSize - sizeof(DWORD));
+-    return DPN_OK;
++    return dpn_get_connection_info(This->dpn, dpnid, pdpConnectionInfo, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_RegisterLobby(IDirectPlay8Peer *iface, const DPNHANDLE dpnHandle,
+         struct IDirectPlay8LobbiedApplication * const pIDP8LobbiedApplication, const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%lx,%p,%lx): stub\n", iface, dpnHandle, pIDP8LobbiedApplication, dwFlags);
++    IDirectPlay8PeerImpl *This = impl_from_IDirectPlay8Peer(iface);
++
++    TRACE("(%p)->(%Iu,%p,%lx)\n", This, (DWORD_PTR)dpnHandle, pIDP8LobbiedApplication, (DWORD)dwFlags);
+ 
+-    return DPNERR_GENERIC;
++    return dpn_register_lobby(This->dpn, dpnHandle, pIDP8LobbiedApplication, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8PeerImpl_TerminateSession(IDirectPlay8Peer *iface, void * const pvTerminateData,
+diff --git a/dlls/dpnet/server.c b/dlls/dpnet/server.c
+--- a/dlls/dpnet/server.c
++++ b/dlls/dpnet/server.c
+@@ -303,49 +303,42 @@
+ static HRESULT WINAPI IDirectPlay8ServerImpl_GetCaps(IDirectPlay8Server *iface, DPN_CAPS *pdpCaps, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    if (!pdpCaps) return E_POINTER;
+-    pdpCaps->dwFlags = 0;
+-    pdpCaps->dwConnectTimeout = 60000;
+-    pdpCaps->dwConnectRetries = 14;
+-    pdpCaps->dwTimeoutUntilKeepAlive = 60000;
+-    return DPN_OK;
++    return dpn_get_caps(This->dpn, pdpCaps, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_SetCaps(IDirectPlay8Server *iface, const DPN_CAPS *pdpCaps, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    return DPN_OK;
++    return dpn_set_caps(This->dpn, pdpCaps, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_SetSPCaps(IDirectPlay8Server *iface, const GUID *pguidSP, const DPN_SP_CAPS *pdpspCaps, DWORD dwFlags )
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%p %p %ld)\n", This, pguidSP, pdpspCaps, dwFlags);
+-    return E_NOTIMPL;
++    return dpn_set_sp_caps(This->dpn, pguidSP, pdpspCaps, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_GetSPCaps(IDirectPlay8Server *iface, const GUID *pguidSP, DPN_SP_CAPS *pdpspCaps, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%p %p %ld)\n", This, pguidSP, pdpspCaps, dwFlags);
+-    return E_NOTIMPL;
++    return dpn_get_sp_caps(This->dpn, pguidSP, pdpspCaps, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_GetConnectionInfo(IDirectPlay8Server *iface, DPNID dpnid,
+                                             DPN_CONNECTION_INFO *pdpConnectionInfo, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    if (!pdpConnectionInfo) return E_POINTER;
+-    memset(((BYTE *)pdpConnectionInfo) + sizeof(DWORD), 0, pdpConnectionInfo->dwSize - sizeof(DWORD));
+-    return DPN_OK;
++    return dpn_get_connection_info(This->dpn, dpnid, pdpConnectionInfo, dwFlags);
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ServerImpl_RegisterLobby(IDirectPlay8Server *iface, DPNHANDLE dpnHandle,
+                                             struct IDirectPlay8LobbiedApplication *pIDP8LobbiedApplication, DWORD dwFlags)
+ {
+     IDirectPlay8ServerImpl *This = impl_from_IDirectPlay8Server(iface);
+-    FIXME("(%p)->(%ld %p %ld)\n", This, dpnHandle, pIDP8LobbiedApplication, dwFlags);
+-    return E_NOTIMPL;
++
++    TRACE("(%p)->(%Iu,%p,%lx)\n", This, (DWORD_PTR)dpnHandle, pIDP8LobbiedApplication, (DWORD)dwFlags);
++
++    return dpn_register_lobby(This->dpn, dpnHandle, pIDP8LobbiedApplication, dwFlags);
+ }
+ 
+ static const IDirectPlay8ServerVtbl DirectPlay8ServerVtbl;
+diff --git a/dlls/dpnet/session.c b/dlls/dpnet/session.c
+--- a/dlls/dpnet/session.c
++++ b/dlls/dpnet/session.c
+@@ -58,6 +58,7 @@
+     M_APPDESC, M_GROUP_ADD, M_GROUP_DEL, M_GROUP_JOIN, M_GROUP_LEAVE,
+     M_REQ_GROUP_CREATE, M_REQ_GROUP_DEL, M_REQ_GROUP_JOIN, M_REQ_GROUP_LEAVE,
+     M_REHELLO,
++    M_PING, M_PONG,
+ };
+ 
+ /* ---------- serialisation ---------- */
+@@ -140,6 +141,17 @@
+ 
+ struct dpn;
+ 
++/* what GetConnectionInfo reports about a connection */
++struct dpn_stats
++{
++    DWORD bytes_sent_g, pkts_sent_g, bytes_sent_ng, pkts_sent_ng;
++    DWORD bytes_recv_g, pkts_recv_g, bytes_recv_ng, pkts_recv_ng;
++    DWORD msgs_sent_hi, msgs_sent_norm, msgs_sent_low, msgs_recv;
++    DWORD rtt;                   /* round trip, in ms (0 until the first answer) */
++    DWORD throughput, peak;      /* bytes per second, over the last second */
++    DWORD window_bytes, window_tick;
++};
++
+ struct dpn_conn
+ {
+     struct list entry;
+@@ -154,6 +166,7 @@
+     HANDLE answer_event;
+     struct wbuf answer;
+     WORD answer_type;
++    struct dpn_stats st;
+ };
+ 
+ struct dpn_player
+@@ -249,6 +262,14 @@
+         void *ctx;
+     } voice[4];
+ 
++    /* the lobbied application interface the session reports its state to (RegisterLobby) */
++    IDirectPlay8LobbiedApplication *lobby_app;
++    DPNHANDLE lobby_handle;
++
++    DPN_CAPS caps;
++    DPN_SP_CAPS spcaps;
++    HANDLE ping_thread, ping_stop;
++
+     /* message handler calls: one thread, in order */
+     CRITICAL_SECTION cb_cs;
+     struct list cb_queue;
+@@ -263,15 +284,33 @@
+ 
+ static HRESULT dpn_send_frame( struct dpn_conn *c, WORD type, const void *data, DWORD len );
+ static void voice_event( struct dpn *s, DWORD event, DPNID id );
++static void stop_ping( struct dpn *s );
+ 
+ /* ---------- message handler calls ---------- */
+ 
+ #define DPN_VOICE_MSG   0x7fff0001
+ #define DPN_VOICE_EVT   0x7fff0002
++#define DPN_LOBBY_STATUS 0x7fff0003
+ struct voice_msg { DPNID from; DWORD len; DWORD event; BYTE data[1]; };
+ 
+ static HRESULT call_handler( struct dpn *s, DWORD msgid, void *msg )
+ {
++    if (msgid == DPN_LOBBY_STATUS)
++    {
++        IDirectPlay8LobbiedApplication *app;
++        DPNHANDLE handle;
++        EnterCriticalSection( &s->cs );
++        app = s->lobby_app;
++        handle = s->lobby_handle;
++        if (app) IDirectPlay8LobbiedApplication_AddRef( app );
++        LeaveCriticalSection( &s->cs );
++        if (app)
++        {
++            IDirectPlay8LobbiedApplication_UpdateStatus( app, handle, *(DWORD *)msg, 0 );
++            IDirectPlay8LobbiedApplication_Release( app );
++        }
++        return DPN_OK;
++    }
+     if (msgid == DPN_VOICE_MSG || msgid == DPN_VOICE_EVT)
+     {
+         struct voice_msg *v = msg;
+@@ -544,6 +583,16 @@
+     if (c->dead) return DPNERR_CONNECTIONLOST;
+     EnterCriticalSection( &c->send_cs );
+     ok = tcp_send_all( c->sock, head, sizeof(head) ) && tcp_send_all( c->sock, data, len );
++    if (ok && type == M_DATA && len >= 12)
++    {
++        /* from, to and the send flags come first */
++        DWORD flags = ((const DWORD *)data)[2];
++        if (flags & DPNSEND_GUARANTEED) { c->st.bytes_sent_g += len; c->st.pkts_sent_g++; }
++        else { c->st.bytes_sent_ng += len; c->st.pkts_sent_ng++; }
++        if (flags & DPNSEND_PRIORITY_HIGH) c->st.msgs_sent_hi++;
++        else if (flags & DPNSEND_PRIORITY_LOW) c->st.msgs_sent_low++;
++        else c->st.msgs_sent_norm++;
++    }
+     LeaveCriticalSection( &c->send_cs );
+     return ok ? DPN_OK : DPNERR_CONNECTIONLOST;
+ }
+@@ -698,9 +747,54 @@
+ #define DPN_VOICE_MAGIC "WVC1"
+ 
+ /* tells DirectPlay Voice (if it uses this session) that a player or the session went away */
++/* tells the lobby client (if the session was registered with a lobby connection) how the session is doing */
++static void lobby_status( struct dpn *s, DWORD status )
++{
++    DWORD *m;
++    if (!s->lobby_app) return;
++    m = malloc( sizeof(*m) );
++    if (!m) return;
++    *m = status;
++    cb_async( s, DPN_LOBBY_STATUS, m, free_msg );
++}
++
++HRESULT dpn_register_lobby( struct dpn *s, DPNHANDLE handle, IDirectPlay8LobbiedApplication *app, DWORD flags )
++{
++    HRESULT hr = DPN_OK;
++
++    if (flags != DPNLOBBY_REGISTER && flags != DPNLOBBY_UNREGISTER) return DPNERR_INVALIDFLAGS;
++    if (!s->handler) return DPNERR_UNINITIALIZED;
++    EnterCriticalSection( &s->cs );
++    if (flags == DPNLOBBY_REGISTER)
++    {
++        if (!handle || !app) hr = DPNERR_INVALIDPARAM;
++        else if (s->lobby_app) hr = DPNERR_ALREADYREGISTERED;
++        else
++        {
++            IDirectPlay8LobbiedApplication_AddRef( app );
++            s->lobby_app = app;
++            s->lobby_handle = handle;
++            /* a session that is already going on is reported at once */
++            if (s->hosting || s->connected) lobby_status( s, DPLSESSION_CONNECTED );
++        }
++    }
++    else if (!s->lobby_app || s->lobby_handle != handle || ( app && app != s->lobby_app )) hr = DPNERR_NOTREGISTERED;
++    else
++    {
++        IDirectPlay8LobbiedApplication_Release( s->lobby_app );
++        s->lobby_app = NULL;
++        s->lobby_handle = 0;
++    }
++    LeaveCriticalSection( &s->cs );
++    if (SUCCEEDED( hr )) cb_flush( s );
++    return hr;
++}
++
+ static void voice_event( struct dpn *s, DWORD event, DPNID id )
+ {
+     struct voice_msg *v;
++    if (event == 2) lobby_status( s, DPLSESSION_TERMINATED );
++    else if (event == 3) lobby_status( s, id == s->local_id ? DPLSESSION_HOSTMIGRATEDHERE : DPLSESSION_HOSTMIGRATED );
+     if (!s->voice[0].event && !s->voice[1].event && !s->voice[2].event && !s->voice[3].event) return;
+     v = calloc( 1, sizeof(*v) );
+     if (!v) return;
+@@ -1261,6 +1355,30 @@
+         if (!buf) break;
+         if (!tcp_recv_all( c->sock, buf, head[0] )) { free( buf ); break; }
+         r.p = buf; r.len = head[0]; r.pos = 0; r.err = FALSE;
++        if (head[1] == M_PING)
++        {
++            /* answered with what was sent, so the sender can time it */
++            dpn_send_frame( c, M_PONG, buf, head[0] );
++            free( buf );
++            continue;
++        }
++        if (head[1] == M_PONG)
++        {
++            if (head[0] >= sizeof(DWORD))
++            {
++                DWORD rtt = GetTickCount() - *(DWORD *)buf;
++                c->st.rtt = c->st.rtt ? ( c->st.rtt * 3 + rtt ) / 4 : rtt;
++            }
++            free( buf );
++            continue;
++        }
++        if (head[1] == M_DATA && head[0] >= 12)
++        {
++            DWORD flags = ((DWORD *)buf)[2];
++            if (flags & DPNSEND_GUARANTEED) { c->st.bytes_recv_g += head[0]; c->st.pkts_recv_g++; }
++            else { c->st.bytes_recv_ng += head[0]; c->st.pkts_recv_ng++; }
++            c->st.msgs_recv++;
++        }
+         if (is_host_side) host_handle_frame( c, (WORD)head[1], &r );
+         else client_handle_frame( c, (WORD)head[1], &r );
+         free( buf );
+@@ -1716,6 +1834,11 @@
+     list_init( &s->cb_queue );
+     s->listen_sock = s->enum_sock = INVALID_SOCKET;
+     s->next_id = 0x10001;
++    s->caps.dwSize = sizeof(DPN_CAPS);
++    s->caps.dwConnectTimeout = 60000;
++    s->caps.dwConnectRetries = 14;
++    s->caps.dwTimeoutUntilKeepAlive = 60000;
++    init_dpn_sp_caps( &s->spcaps );
+     return s;
+ }
+ 
+@@ -1749,6 +1872,7 @@
+     was_active = s->hosting || s->connected;
+     if (s->closing) { LeaveCriticalSection( &s->cs ); return DPNERR_ALREADYCLOSING; }
+     s->closing = TRUE;
++    if (was_active) lobby_status( s, DPLSESSION_DISCONNECTED );
+ 
+     if (s->hosting && term_data)
+     {
+@@ -1766,6 +1890,7 @@
+     LeaveCriticalSection( &s->cs );
+ 
+     stop_ops( s );
++    stop_ping( s );
+ 
+     if (GetCurrentThreadId() != s->cb_thread_id)
+     {
+@@ -1847,11 +1972,168 @@
+     LIST_FOR_EACH_ENTRY_SAFE( b, bn, &s->buffers, struct buffer_ref, entry ) { list_remove( &b->entry ); free( b->data ); free( b ); }
+     free( s->info_name );
+     free( s->info_data );
++    if (s->lobby_app) IDirectPlay8LobbiedApplication_Release( s->lobby_app );
+     DeleteCriticalSection( &s->cs );
+     DeleteCriticalSection( &s->cb_cs );
+     free( s );
+ }
+ 
++/* every second each connection is timed with a ping and its throughput over that second is worked out */
++static DWORD WINAPI ping_thread_proc( void *param )
++{
++    struct dpn *s = param;
++
++    while (WaitForSingleObject( s->ping_stop, 1000 ) == WAIT_TIMEOUT)
++    {
++        struct dpn_conn *c;
++        DWORD now = GetTickCount();
++
++        EnterCriticalSection( &s->cs );
++        LIST_FOR_EACH_ENTRY( c, &s->conns, struct dpn_conn, entry )
++        {
++            DWORD total = c->st.bytes_sent_g + c->st.bytes_sent_ng + c->st.bytes_recv_g + c->st.bytes_recv_ng;
++            if (c->dead) continue;
++            if (c->st.window_tick)
++            {
++                DWORD dt = now - c->st.window_tick;
++                if (dt) c->st.throughput = (DWORD)( (ULONGLONG)( total - c->st.window_bytes ) * 1000 / dt );
++                if (c->st.throughput > c->st.peak) c->st.peak = c->st.throughput;
++            }
++            c->st.window_tick = now;
++            c->st.window_bytes = total;
++            dpn_send_frame( c, M_PING, &now, sizeof(now) );
++        }
++        LeaveCriticalSection( &s->cs );
++    }
++    return 0;
++}
++
++static void start_ping( struct dpn *s )
++{
++    if (s->ping_thread) return;
++    s->ping_stop = CreateEventW( NULL, TRUE, FALSE, NULL );
++    s->ping_thread = CreateThread( NULL, 0, ping_thread_proc, s, 0, NULL );
++}
++
++static void stop_ping( struct dpn *s )
++{
++    HANDLE t, e;
++    EnterCriticalSection( &s->cs );
++    t = s->ping_thread; e = s->ping_stop;
++    s->ping_thread = s->ping_stop = NULL;
++    LeaveCriticalSection( &s->cs );
++    if (!t) return;
++    SetEvent( e );
++    if (GetCurrentThreadId() != GetThreadId( t )) WaitForSingleObject( t, 3000 );
++    CloseHandle( t );
++    CloseHandle( e );
++}
++
++HRESULT dpn_get_caps( struct dpn *s, DPN_CAPS *caps, DWORD flags )
++{
++    if (!caps) return DPNERR_INVALIDPOINTER;
++    if (caps->dwSize != sizeof(DPN_CAPS) && caps->dwSize != sizeof(DPN_CAPS_EX)) return DPNERR_INVALIDPARAM;
++    if (flags) return DPNERR_INVALIDFLAGS;
++    if (!s->handler) return DPNERR_UNINITIALIZED;
++    EnterCriticalSection( &s->cs );
++    caps->dwFlags = s->caps.dwFlags;
++    caps->dwConnectTimeout = s->caps.dwConnectTimeout;
++    caps->dwConnectRetries = s->caps.dwConnectRetries;
++    caps->dwTimeoutUntilKeepAlive = s->caps.dwTimeoutUntilKeepAlive;
++    LeaveCriticalSection( &s->cs );
++    return DPN_OK;
++}
++
++HRESULT dpn_set_caps( struct dpn *s, const DPN_CAPS *caps, DWORD flags )
++{
++    if (!caps) return DPNERR_INVALIDPOINTER;
++    if (caps->dwSize != sizeof(DPN_CAPS) && caps->dwSize != sizeof(DPN_CAPS_EX)) return DPNERR_INVALIDPARAM;
++    if (flags) return DPNERR_INVALIDFLAGS;
++    if (!s->handler) return DPNERR_UNINITIALIZED;
++    if (!caps->dwConnectTimeout || !caps->dwConnectRetries || !caps->dwTimeoutUntilKeepAlive) return DPNERR_INVALIDPARAM;
++    EnterCriticalSection( &s->cs );
++    s->caps.dwConnectTimeout = caps->dwConnectTimeout;
++    s->caps.dwConnectRetries = caps->dwConnectRetries;
++    s->caps.dwTimeoutUntilKeepAlive = caps->dwTimeoutUntilKeepAlive;
++    LeaveCriticalSection( &s->cs );
++    return DPN_OK;
++}
++
++/* the service providers there are: TCP/IP, and IPX which is carried over the same lines */
++static BOOL known_sp( const GUID *sp )
++{
++    return sp && ( IsEqualGUID( sp, &CLSID_DP8SP_TCPIP ) || IsEqualGUID( sp, &CLSID_DP8SP_IPX ) );
++}
++
++HRESULT dpn_get_sp_caps( struct dpn *s, const GUID *sp, DPN_SP_CAPS *caps, DWORD flags )
++{
++    if (!caps || !sp) return DPNERR_INVALIDPOINTER;
++    if (caps->dwSize != sizeof(DPN_SP_CAPS)) return DPNERR_INVALIDPARAM;
++    if (flags) return DPNERR_INVALIDFLAGS;
++    if (!s->handler) return DPNERR_UNINITIALIZED;
++    if (!known_sp( sp )) return DPNERR_DOESNOTEXIST;
++    EnterCriticalSection( &s->cs );
++    *caps = s->spcaps;
++    LeaveCriticalSection( &s->cs );
++    return DPN_OK;
++}
++
++HRESULT dpn_set_sp_caps( struct dpn *s, const GUID *sp, const DPN_SP_CAPS *caps, DWORD flags )
++{
++    if (!caps || !sp) return DPNERR_INVALIDPOINTER;
++    if (caps->dwSize != sizeof(DPN_SP_CAPS)) return DPNERR_INVALIDPARAM;
++    if (flags) return DPNERR_INVALIDFLAGS;
++    if (!s->handler) return DPNERR_UNINITIALIZED;
++    if (!known_sp( sp )) return DPNERR_DOESNOTEXIST;
++    EnterCriticalSection( &s->cs );
++    /* only the number of threads and the system buffer can be set; the buffer is the one of the sockets */
++    s->spcaps.dwNumThreads = caps->dwNumThreads ? caps->dwNumThreads : s->spcaps.dwNumThreads;
++    s->spcaps.dwBuffersPerThread = caps->dwBuffersPerThread ? caps->dwBuffersPerThread : s->spcaps.dwBuffersPerThread;
++    s->spcaps.dwSystemBufferSize = caps->dwSystemBufferSize;
++    LeaveCriticalSection( &s->cs );
++    return DPN_OK;
++}
++
++HRESULT dpn_get_connection_info( struct dpn *s, DPNID id, DPN_CONNECTION_INFO *info, DWORD flags )
++{
++    struct dpn_conn *c = NULL;
++    struct dpn_player *p;
++    HRESULT hr = DPN_OK;
++
++    if (!info) return DPNERR_INVALIDPOINTER;
++    if (info->dwSize != sizeof(*info) || flags) return DPNERR_INVALIDPARAM;
++    if (!s->handler) return DPNERR_UNINITIALIZED;
++    EnterCriticalSection( &s->cs );
++    if (!s->hosting && !s->connected) hr = DPNERR_NOCONNECTION;
++    else if (s->role == DPN_ROLE_CLIENT) c = s->host_conn;      /* the server is the only other end */
++    else if (!( p = find_player( s, id ) ) || ( p->flags & DPNPLAYER_LOCAL )) hr = DPNERR_INVALIDPLAYER;
++    else c = s->hosting ? p->conn : s->host_conn;   /* a peer that is not the host only has a line to the host */
++    if (SUCCEEDED( hr ) && !c) hr = DPNERR_INVALIDPLAYER;
++    if (SUCCEEDED( hr ))
++    {
++        struct dpn_stats *st = &c->st;
++        memset( (BYTE *)info + sizeof(DWORD), 0, sizeof(*info) - sizeof(DWORD) );
++        info->dwRoundTripLatencyMS = st->rtt;
++        info->dwThroughputBPS = st->throughput;
++        info->dwPeakThroughputBPS = st->peak;
++        info->dwBytesSentGuaranteed = st->bytes_sent_g;
++        info->dwPacketsSentGuaranteed = st->pkts_sent_g;
++        info->dwBytesSentNonGuaranteed = st->bytes_sent_ng;
++        info->dwPacketsSentNonGuaranteed = st->pkts_sent_ng;
++        info->dwMessagesTransmittedHighPriority = st->msgs_sent_hi;
++        info->dwMessagesTransmittedNormalPriority = st->msgs_sent_norm;
++        info->dwMessagesTransmittedLowPriority = st->msgs_sent_low;
++        info->dwBytesReceivedGuaranteed = st->bytes_recv_g;
++        info->dwPacketsReceivedGuaranteed = st->pkts_recv_g;
++        info->dwBytesReceivedNonGuaranteed = st->bytes_recv_ng;
++        info->dwPacketsReceivedNonGuaranteed = st->pkts_recv_ng;
++        info->dwMessagesReceived = st->msgs_recv;
++        /* the lines are TCP: nothing is retried by the application or dropped on the way */
++    }
++    LeaveCriticalSection( &s->cs );
++    return hr;
++}
++
+ /* ---------- API: hosting ---------- */
+ 
+ /* A session that listens asks the router (UPnP) to forward its ports, so that players outside the local
+@@ -1988,6 +2270,8 @@
+         if (p) notify_create_player( s, p );
+     }
+     s->accept_thread = CreateThread( NULL, 0, accept_thread_proc, s, 0, NULL );
++    start_ping( s );
++    lobby_status( s, DPLSESSION_CONNECTED );
+     LeaveCriticalSection( &s->cs );
+ 
+     cb_flush( s );
+@@ -2358,7 +2642,8 @@
+     w_dw( &w, s->role == DPN_ROLE_PEER && s->listen_sock != INVALID_SOCKET ? s->port : 0 );
+     send_wbuf( c, M_HELLO, &w );
+ 
+-    if (WaitForSingleObject( c->answer_event, 15000 ) != WAIT_OBJECT_0 || !c->answer.p)
++    /* the host's answer to the join is waited for as long as SetCaps allows (the connect timeout) */
++    if (WaitForSingleObject( c->answer_event, s->caps.dwConnectTimeout ) != WAIT_OBJECT_0 || !c->answer.p)
+     {
+         hr = c->dead ? DPNERR_NOCONNECTION : DPNERR_TIMEDOUT;
+         goto fail;
+@@ -2397,6 +2682,7 @@
+         s->local_id = my_id;
+         s->host_id = host_id;
+         s->connected = TRUE;
++        start_ping( s );
+ 
+         /* the players already there, the host first */
+         n = r_dw( &r );
+@@ -2490,6 +2776,9 @@
+     cc.pvUserContext = o->async_context;
+     hr = do_connect( o, &cc, &reply );
+     cc.hResultCode = hr;
++    EnterCriticalSection( &s->cs );
++    lobby_status( s, SUCCEEDED( hr ) ? DPLSESSION_CONNECTED : DPLSESSION_COULDNOTCONNECT );
++    LeaveCriticalSection( &s->cs );
+     cb_sync( s, DPN_MSGID_CONNECT_COMPLETE, &cc );
+     free( reply );
+     o->result = hr;
+diff --git a/dlls/dpnet/threadpool.c b/dlls/dpnet/threadpool.c
+--- a/dlls/dpnet/threadpool.c
++++ b/dlls/dpnet/threadpool.c
+@@ -76,6 +76,18 @@
+     return RefCount;
+ }
+ 
++static void *threadpool_context;
++static CRITICAL_SECTION threadpool_cs;
++static CRITICAL_SECTION_DEBUG threadpool_cs_debug =
++{
++    0, 0, &threadpool_cs,
++    { &threadpool_cs_debug.ProcessLocksList, &threadpool_cs_debug.ProcessLocksList },
++      0, 0, { (DWORD_PTR)(__FILE__ ": threadpool_cs") }
++};
++static CRITICAL_SECTION threadpool_cs = { &threadpool_cs_debug, -1, 0, 0, 0, 0 };
++/* how many threads each processor (and all of them, 0xffffffff) has been set to */
++static DWORD threadpool_counts[64];
++
+ /* IDirectPlay8ThreadPool interface follows */
+ static HRESULT WINAPI IDirectPlay8ThreadPoolImpl_Initialize(IDirectPlay8ThreadPool *iface,
+         void * const pvUserContext, const PFNDPNMESSAGEHANDLER pfn, const DWORD dwFlags)
+@@ -87,25 +99,60 @@
+     if(!pfn)
+         return DPNERR_INVALIDPARAM;
+ 
++    EnterCriticalSection( &threadpool_cs );
+     if(threadpool_msghandler)
++    {
++        LeaveCriticalSection( &threadpool_cs );
+         return DPNERR_ALREADYINITIALIZED;
++    }
+ 
+     threadpool_msghandler  = pfn;
++    threadpool_context = pvUserContext;
++    LeaveCriticalSection( &threadpool_cs );
+ 
+     return DPN_OK;
+ }
+ 
++static DWORD processors(void)
++{
++    SYSTEM_INFO si;
++    GetSystemInfo( &si );
++    return si.dwNumberOfProcessors > 64 ? 64 : si.dwNumberOfProcessors;
++}
++
++static void tp_message( DWORD msgid, void *msg )
++{
++    if (threadpool_msghandler) threadpool_msghandler( threadpool_context, msgid, msg );
++}
++
+ static HRESULT WINAPI IDirectPlay8ThreadPoolImpl_Close(IDirectPlay8ThreadPool *iface,
+         const DWORD dwFlags)
+ {
+     IDirectPlay8ThreadPoolImpl *This = impl_from_IDirectPlay8ThreadPool(iface);
++    DWORD i, n = processors();
+ 
+-    FIXME("(%p)->(%lx)\n", This, dwFlags);
++    TRACE("(%p)->(%lx)\n", This, dwFlags);
+ 
++    EnterCriticalSection( &threadpool_cs );
+     if(!threadpool_msghandler)
++    {
++        LeaveCriticalSection( &threadpool_cs );
+         return DPNERR_UNINITIALIZED;
++    }
+ 
++    /* the application is told about every thread going away */
++    for (i = 0; i < n; i++)
++    {
++        while (threadpool_counts[i])
++        {
++            DPNMSG_DESTROY_THREAD m = { sizeof(m), i, threadpool_context };
++            threadpool_counts[i]--;
++            tp_message( DPN_MSGID_DESTROY_THREAD, &m );
++        }
++    }
+     threadpool_msghandler = NULL;
++    threadpool_context = NULL;
++    LeaveCriticalSection( &threadpool_cs );
+ 
+     return DPN_OK;
+ }
+@@ -113,28 +160,78 @@
+ static HRESULT WINAPI IDirectPlay8ThreadPoolImpl_GetThreadCount(IDirectPlay8ThreadPool *iface,
+         const DWORD dwProcessorNum, DWORD * const pdwNumThreads, const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%lx,%p,%lx): stub\n", iface, dwProcessorNum, pdwNumThreads, dwFlags);
+-    *pdwNumThreads = 0;
++    DWORD i, n = processors(), total = 0;
++
++    TRACE("(%p)->(%lx,%p,%lx)\n", iface, dwProcessorNum, pdwNumThreads, dwFlags);
++
++    if (!pdwNumThreads) return DPNERR_INVALIDPOINTER;
++    if (dwFlags) return DPNERR_INVALIDFLAGS;
++    if (dwProcessorNum != 0xffffffff && dwProcessorNum >= n) return DPNERR_INVALIDPARAM;
++    EnterCriticalSection( &threadpool_cs );
++    if (!threadpool_msghandler)
++    {
++        LeaveCriticalSection( &threadpool_cs );
++        return DPNERR_UNINITIALIZED;
++    }
++    if (dwProcessorNum == 0xffffffff) for (i = 0; i < n; i++) total += threadpool_counts[i];
++    else total = threadpool_counts[dwProcessorNum];
++    LeaveCriticalSection( &threadpool_cs );
++    *pdwNumThreads = total;
+     return DPN_OK;
+ }
+ 
+ static HRESULT WINAPI IDirectPlay8ThreadPoolImpl_SetThreadCount(IDirectPlay8ThreadPool *iface,
+         const DWORD dwProcessorNum, const DWORD dwNumThreads, const DWORD dwFlags)
+ {
+-    FIXME("(%p)->(%lx,%lx,%lx): stub\n", iface, dwProcessorNum, dwNumThreads, dwFlags);
++    DWORD i, first, last, n = processors();
++
++    TRACE("(%p)->(%lx,%lx,%lx)\n", iface, dwProcessorNum, dwNumThreads, dwFlags);
++
++    if (dwFlags) return DPNERR_INVALIDFLAGS;
++    if (dwProcessorNum != 0xffffffff && dwProcessorNum >= n) return DPNERR_INVALIDPARAM;
++    EnterCriticalSection( &threadpool_cs );
++    if (!threadpool_msghandler)
++    {
++        LeaveCriticalSection( &threadpool_cs );
++        return DPNERR_UNINITIALIZED;
++    }
++    first = dwProcessorNum == 0xffffffff ? 0 : dwProcessorNum;
++    last = dwProcessorNum == 0xffffffff ? n - 1 : dwProcessorNum;
++    for (i = first; i <= last; i++)
++    {
++        while (threadpool_counts[i] < dwNumThreads)
++        {
++            DPNMSG_CREATE_THREAD m = { sizeof(m), 0, i, threadpool_context };
++            threadpool_counts[i]++;
++            tp_message( DPN_MSGID_CREATE_THREAD, &m );
++        }
++        while (threadpool_counts[i] > dwNumThreads)
++        {
++            DPNMSG_DESTROY_THREAD m = { sizeof(m), i, threadpool_context };
++            threadpool_counts[i]--;
++            tp_message( DPN_MSGID_DESTROY_THREAD, &m );
++        }
++    }
++    LeaveCriticalSection( &threadpool_cs );
+     return DPN_OK;
+ }
+ 
++/* the sessions run on their own threads, so there is never work waiting for the application to do; the call
++   gives the time slice back like an idle pool does */
+ static HRESULT WINAPI IDirectPlay8ThreadPoolImpl_DoWork(IDirectPlay8ThreadPool *iface,
+         const DWORD dwAllowedTimeSlice, const DWORD dwFlags)
+ {
+-    static BOOL Run = FALSE;
+-
+-    if(!Run)
+-        FIXME("(%p)->(%lx,%lx): stub\n", iface, dwAllowedTimeSlice, dwFlags);
+-
+-    Run = TRUE;
++    TRACE("(%p)->(%lx,%lx)\n", iface, dwAllowedTimeSlice, dwFlags);
+ 
++    if (dwFlags) return DPNERR_INVALIDFLAGS;
++    EnterCriticalSection( &threadpool_cs );
++    if (!threadpool_msghandler)
++    {
++        LeaveCriticalSection( &threadpool_cs );
++        return DPNERR_UNINITIALIZED;
++    }
++    LeaveCriticalSection( &threadpool_cs );
++    if (dwAllowedTimeSlice && dwAllowedTimeSlice != INFINITE) Sleep( dwAllowedTimeSlice < 10 ? dwAllowedTimeSlice : 10 );
+     return DPN_OK;
+ }
+ 
+diff --git a/dlls/dpnet/dpnet_private.h b/dlls/dpnet/dpnet_private.h
+--- a/dlls/dpnet/dpnet_private.h
++++ b/dlls/dpnet/dpnet_private.h
+@@ -92,6 +92,8 @@
+     GUID SP_guid;
+     BOOL init;
+ 
++    void *user_data;
++    DWORD user_data_size;
+     struct component **components;
+     DWORD comp_count;
+     DWORD comp_array_size;
+@@ -170,6 +172,12 @@
+ extern HRESULT dpn_get_host_player(struct dpn *s, DPNID *id);
+ extern HRESULT dpn_get_server_info(struct dpn *s, DPN_PLAYER_INFO *info, DWORD *size, DWORD flags);
+ 
++extern HRESULT dpn_get_caps(struct dpn *s, DPN_CAPS *caps, DWORD flags);
++extern HRESULT dpn_set_caps(struct dpn *s, const DPN_CAPS *caps, DWORD flags);
++extern HRESULT dpn_get_sp_caps(struct dpn *s, const GUID *sp, DPN_SP_CAPS *caps, DWORD flags);
++extern HRESULT dpn_set_sp_caps(struct dpn *s, const GUID *sp, const DPN_SP_CAPS *caps, DWORD flags);
++extern HRESULT dpn_get_connection_info(struct dpn *s, DPNID id, DPN_CONNECTION_INFO *info, DWORD flags);
++extern HRESULT dpn_register_lobby(struct dpn *s, DPNHANDLE handle, IDirectPlay8LobbiedApplication *app, DWORD flags);
+ extern struct dpn *dpn_from_peer_object( IUnknown *obj );
+ extern struct dpn *dpn_from_client_object( IUnknown *obj );
+ extern struct dpn *dpn_from_server_object( IUnknown *obj );
