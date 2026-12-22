@@ -7,7 +7,7 @@ for as long as it runs. A Realms lookup soon after another now takes five second
 diff --git a/dlls/ws2_32/protocol.c b/dlls/ws2_32/protocol.c
 --- a/dlls/ws2_32/protocol.c
 +++ b/dlls/ws2_32/protocol.c
-@@ -126,6 +126,38 @@
+@@ -126,6 +126,25 @@
      return len > host_len && name[len - host_len - 1] == '.' && !_strnicmp( name + len - host_len, host, host_len );
  }
  
@@ -30,6 +30,21 @@ diff --git a/dlls/ws2_32/protocol.c b/dlls/ws2_32/protocol.c
 +    return TRUE;
 +}
 +
+ static BOOL is_ad_host( const char *name )
+ {
+     static int enabled = -1;
+@@ -146,6 +165,7 @@
+         }
+         else enabled = 0;
+     }
++    if (is_telemetry_host( name )) return TRUE;
+     if (!enabled || !name) return FALSE;
+     len = strlen( name );
+     if (len && name[len - 1] == '.') len--;
+@@ -193,6 +213,19 @@
+     return FALSE;   /* AF_UNIX and the like stay on this computer */
+ }
+ 
 +/* Minecraft asks its Realms service again as soon as a request has failed, several times a second for as long as it
 + * runs. The first lookup fails at once, and one soon after another takes a moment to fail, as an unreachable server's. */
 +static void realms_retry_delay( const char *name )
@@ -43,36 +58,14 @@ diff --git a/dlls/ws2_32/protocol.c b/dlls/ws2_32/protocol.c
 +    if (prev && (DWORD)(now - prev) < 10000) Sleep( 5000 );
 +}
 +
- static BOOL is_ad_host( const char *name )
- {
-     static int enabled = -1;
-@@ -457,7 +489,7 @@
+ /* A lookup that fails because the network is blocked takes a moment to fail, as it does with a cable out, rather than
+  * at once: Microsoft's casual games open "Downloading Game Data" and close it as soon as their Xbox Live requests
+  * have failed, which, instantly, is before the prompt has finished opening, and it then never closes. Only the first
+@@ -208,6 +241,7 @@
+     unsigned int i;
+     BOOL first = TRUE;
  
-     if ((fake_ip.s_addr = gamespy_fake_host( node ))) node = inet_ntop( AF_INET, &fake_ip, fake_node, sizeof(fake_node) );   /* the fake GameSpy (gamespy.c) answers on this computer */
- 
--    if (is_ad_host( node ))
-+    if (is_ad_host( node ) || is_telemetry_host( node ))
-     {
-         SetLastError( WSAHOST_NOT_FOUND );
-         return WSAHOST_NOT_FOUND;
-@@ -466,6 +498,7 @@
-     if (is_offline_host( node ) || is_faked_minecraft_host( node ) || net_blocked_name( node ))
-     {
-         blocked_lookup_delay( node );
-+        realms_retry_delay( node );
-         SetLastError( WSAHOST_NOT_FOUND );
-         return WSAHOST_NOT_FOUND;
-     }
-@@ -1251,6 +1284,12 @@
- 
-     if ((fake_ip.s_addr = gamespy_fake_host( name ))) name = inet_ntop( AF_INET, &fake_ip, fake_name, sizeof(fake_name) );
- 
-+    if (is_telemetry_host( name ))
-+    {
-+        SetLastError( WSAHOST_NOT_FOUND );
-+        return NULL;
-+    }
-+
-     if (is_ad_host( name ) || is_offline_host( name ) || is_faked_minecraft_host( name ) || net_blocked_name( name ))
-     {
-         if (!is_ad_host( name )) blocked_lookup_delay( name );
++    realms_retry_delay( name );
+     if (!net_blocked() || !name) return;
+     AcquireSRWLockExclusive( &lock );
+     for (i = 0; i < count; i++) if (!_stricmp( seen[i], name )) first = FALSE;
