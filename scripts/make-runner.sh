@@ -107,6 +107,8 @@ find "$OUT/bin" -type f -exec sh -c 'file -b "$2" | grep -q ELF && "$1" --strip-
 find "$OUT/lib/wine" -path '*-windows/*' -type f \( -iname '*.dll' -o -iname '*.exe' -o -iname '*.sys' -o -iname '*.drv' \
     -o -iname '*.acm' -o -iname '*.ocx' -o -iname '*.cpl' -o -iname '*.tlb' -o -iname '*.ax' -o -iname '*.ds' \) \
     -exec "$STRIP" --strip-debug {} + 2>/dev/null || true
+# llvm-strip refuses the 32-bit DLLs of our own that GNU ld linked
+[ "$HOST" = aarch64 ] && for dll in dxgi d3d11 d3d10core openal32 soft_oal; do strip --strip-debug "$W32/$dll.dll"; done
 
 info "Adding the UWP helper, the apps' defaults and the licences"
 mkdir -p "$OUT/share/wine/uwp/apps" "$OUT/licenses"
