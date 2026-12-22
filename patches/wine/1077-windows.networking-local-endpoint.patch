@@ -1,0 +1,440 @@
+Subject: windows.networking: endpoint pairs have this computer's address, whose HostName has an IPInformation.
+
+GetEndpointPairsAsync gave pairs without a local host name, and HostName.IPInformation was always null. Phone apps find out
+what connection they are on that way (pair.LocalHostName.IPInformation.NetworkAdapter). The local address is now the one
+the system's routes choose for the remote one, and the names that are addresses of this computer give their prefix length
+and network adapter; the others still give null, as in Windows.
+
+diff --git a/dlls/windows.networking.hostname/Makefile.in b/dlls/windows.networking.hostname/Makefile.in
+--- a/dlls/windows.networking.hostname/Makefile.in
++++ b/dlls/windows.networking.hostname/Makefile.in
+@@ -1,8 +1,9 @@
+ MODULE  = windows.networking.hostname.dll
+-IMPORTS = combase
++IMPORTS = combase iphlpapi ws2_32
+ 
+ SOURCES = \
+ 	classes.idl \
+ 	endpointpair.c \
+ 	hostname.c \
++	ipinformation.c \
+ 	main.c
+diff --git a/dlls/windows.networking.hostname/hostname.c b/dlls/windows.networking.hostname/hostname.c
+--- a/dlls/windows.networking.hostname/hostname.c
++++ b/dlls/windows.networking.hostname/hostname.c
+@@ -202,10 +202,12 @@
+ 
+ static HRESULT WINAPI hostname_get_IPInformation( IHostName *iface, IIPInformation **value )
+ {
+-    /* TODO: network adapter / prefix length for IP address names. */
+-    FIXME( "iface %p, value %p semi-stub: no IP information.\n", iface, value );
+-    *value = NULL;
+-    return S_OK;
++    struct hostname *impl = impl_from_IHostName( iface );
++
++    TRACE( "iface %p, value %p.\n", iface, value );
++
++    if (!value) return E_POINTER;
++    return ip_information_create( WindowsGetStringRawBuffer( impl->raw_name, NULL ), value );
+ }
+ 
+ static HRESULT WINAPI hostname_get_RawName( IHostName *iface, HSTRING *value )
+diff --git a/dlls/windows.networking.hostname/ipinformation.c b/dlls/windows.networking.hostname/ipinformation.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/windows.networking.hostname/ipinformation.c
+@@ -0,0 +1,197 @@
++/* WinRT Windows.Networking.Connectivity.IPInformation: the adapter and the prefix length of one of this computer's addresses
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdarg.h>
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
++#include "winsock2.h"
++#include "ws2tcpip.h"
++#include "iphlpapi.h"
++
++#include "private.h"
++#include "roapi.h"
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(hostname);
++
++struct ip_information
++{
++    IIPInformation IIPInformation_iface;
++    LONG ref;
++    BYTE prefix;
++};
++
++static inline struct ip_information *impl_from_IIPInformation( IIPInformation *iface )
++{
++    return CONTAINING_RECORD( iface, struct ip_information, IIPInformation_iface );
++}
++
++static HRESULT WINAPI ip_information_QueryInterface( IIPInformation *iface, REFIID iid, void **out )
++{
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) ||
++        IsEqualGUID( iid, &IID_IAgileObject ) || IsEqualGUID( iid, &IID_IIPInformation ))
++    {
++        IIPInformation_AddRef( (*out = iface) );
++        return S_OK;
++    }
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI ip_information_AddRef( IIPInformation *iface )
++{
++    return InterlockedIncrement( &impl_from_IIPInformation( iface )->ref );
++}
++
++static ULONG WINAPI ip_information_Release( IIPInformation *iface )
++{
++    struct ip_information *impl = impl_from_IIPInformation( iface );
++    ULONG ref = InterlockedDecrement( &impl->ref );
++    if (!ref) free( impl );
++    return ref;
++}
++
++static HRESULT WINAPI ip_information_GetIids( IIPInformation *iface, ULONG *count, IID **iids )
++{
++    if (!(*iids = CoTaskMemAlloc( sizeof(**iids) ))) return E_OUTOFMEMORY;
++    **iids = IID_IIPInformation;
++    *count = 1;
++    return S_OK;
++}
++
++static HRESULT WINAPI ip_information_GetRuntimeClassName( IIPInformation *iface, HSTRING *name )
++{
++    static const WCHAR class_name[] = L"Windows.Networking.Connectivity.IPInformation";
++    return WindowsCreateString( class_name, wcslen( class_name ), name );
++}
++
++static HRESULT WINAPI ip_information_GetTrustLevel( IIPInformation *iface, TrustLevel *level )
++{
++    *level = BaseTrust;
++    return S_OK;
++}
++
++/* the adapter of the internet connection, the one adapter windows.networking.connectivity knows */
++static HRESULT WINAPI ip_information_get_NetworkAdapter( IIPInformation *iface, INetworkAdapter **value )
++{
++    static const WCHAR class_name[] = L"Windows.Networking.Connectivity.NetworkInformation";
++    INetworkInformationStatics *statics;
++    IConnectionProfile *profile = NULL;
++    HSTRING str;
++    HRESULT hr;
++
++    TRACE( "iface %p, value %p.\n", iface, value );
++    if (!value) return E_POINTER;
++    *value = NULL;
++    if (FAILED(hr = WindowsCreateString( class_name, wcslen( class_name ), &str ))) return hr;
++    hr = RoGetActivationFactory( str, &IID_INetworkInformationStatics, (void **)&statics );
++    WindowsDeleteString( str );
++    if (FAILED(hr)) return hr;
++    hr = INetworkInformationStatics_GetInternetConnectionProfile( statics, &profile );
++    INetworkInformationStatics_Release( statics );
++    if (SUCCEEDED(hr) && profile)
++    {
++        hr = IConnectionProfile_get_NetworkAdapter( profile, value );
++        IConnectionProfile_Release( profile );
++    }
++    return hr;
++}
++
++static HRESULT WINAPI ip_information_get_PrefixLength( IIPInformation *iface, IReference_BYTE **value )
++{
++    static const WCHAR class_name[] = L"Windows.Foundation.PropertyValue";
++    IPropertyValueStatics *statics;
++    IInspectable *boxed;
++    HSTRING str;
++    HRESULT hr;
++
++    TRACE( "iface %p, value %p.\n", iface, value );
++    if (!value) return E_POINTER;
++    *value = NULL;
++    if (FAILED(hr = WindowsCreateString( class_name, wcslen( class_name ), &str ))) return hr;
++    hr = RoGetActivationFactory( str, &IID_IPropertyValueStatics, (void **)&statics );
++    WindowsDeleteString( str );
++    if (FAILED(hr)) return hr;
++    hr = IPropertyValueStatics_CreateUInt8( statics, impl_from_IIPInformation( iface )->prefix, &boxed );
++    IPropertyValueStatics_Release( statics );
++    if (FAILED(hr)) return hr;
++    hr = IInspectable_QueryInterface( boxed, &IID_IReference_BYTE, (void **)value );
++    IInspectable_Release( boxed );
++    return hr;
++}
++
++static const struct IIPInformationVtbl ip_information_vtbl =
++{
++    ip_information_QueryInterface,
++    ip_information_AddRef,
++    ip_information_Release,
++    /* IInspectable methods */
++    ip_information_GetIids,
++    ip_information_GetRuntimeClassName,
++    ip_information_GetTrustLevel,
++    /* IIPInformation methods */
++    ip_information_get_NetworkAdapter,
++    ip_information_get_PrefixLength,
++};
++
++/* the prefix length of an address of this computer, or -1 */
++static int local_address_prefix( const WCHAR *name )
++{
++    static const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
++    IP_ADAPTER_ADDRESSES *addrs = NULL, *a;
++    IP_ADAPTER_UNICAST_ADDRESS *u;
++    struct in6_addr in6;
++    struct in_addr in;
++    ULONG family, size = 0;
++    int prefix = -1;
++
++    if (InetPtonW( AF_INET, name, &in ) == 1) family = AF_INET;
++    else if (InetPtonW( AF_INET6, name, &in6 ) == 1) family = AF_INET6;
++    else return -1;
++
++    if (GetAdaptersAddresses( family, flags, NULL, NULL, &size ) != ERROR_BUFFER_OVERFLOW) return -1;
++    if (!(addrs = malloc( size ))) return -1;
++    if (GetAdaptersAddresses( family, flags, NULL, addrs, &size )) size = 0;
++    for (a = size ? addrs : NULL; a && prefix < 0; a = a->Next)
++        for (u = a->FirstUnicastAddress; u && prefix < 0; u = u->Next)
++        {
++            const SOCKADDR *sa = u->Address.lpSockaddr;
++            if (sa->sa_family != family) continue;
++            if (family == AF_INET ? !memcmp( &((const SOCKADDR_IN *)sa)->sin_addr, &in, sizeof(in) )
++                                  : !memcmp( &((const SOCKADDR_IN6 *)sa)->sin6_addr, &in6, sizeof(in6) ))
++                prefix = u->OnLinkPrefixLength;
++        }
++    free( addrs );
++    return prefix;
++}
++
++/* only this computer's own addresses have one: NULL for any other name */
++HRESULT ip_information_create( const WCHAR *name, IIPInformation **out )
++{
++    struct ip_information *impl;
++    int prefix = local_address_prefix( name );
++
++    *out = NULL;
++    if (prefix < 0) return S_OK;
++    if (!(impl = calloc( 1, sizeof(*impl) ))) return E_OUTOFMEMORY;
++    impl->IIPInformation_iface.lpVtbl = &ip_information_vtbl;
++    impl->ref = 1;
++    impl->prefix = prefix;
++    *out = &impl->IIPInformation_iface;
++    TRACE( "%s: prefix length %d.\n", debugstr_w( name ), prefix );
++    return S_OK;
++}
+diff --git a/dlls/windows.networking.hostname/private.h b/dlls/windows.networking.hostname/private.h
+--- a/dlls/windows.networking.hostname/private.h
++++ b/dlls/windows.networking.hostname/private.h
+@@ -39,6 +39,8 @@
+ extern IActivationFactory *hostname_factory;
+ extern IActivationFactory *endpoint_pair_factory;
+ 
++extern HRESULT ip_information_create( const WCHAR *name, IIPInformation **out );
++
+ #define DEFINE_IINSPECTABLE_( pfx, iface_type, impl_type, impl_from, iface_mem, expr )             \
+     static inline impl_type *impl_from( iface_type *iface )                                        \
+     {                                                                                              \
+diff --git a/dlls/windows.networking.hostname/tests/Makefile.in b/dlls/windows.networking.hostname/tests/Makefile.in
+--- a/dlls/windows.networking.hostname/tests/Makefile.in
++++ b/dlls/windows.networking.hostname/tests/Makefile.in
+@@ -1,5 +1,5 @@
+ TESTDLL = windows.networking.hostname.dll
+-IMPORTS = combase
++IMPORTS = combase iphlpapi
+ 
+ SOURCES = \
+ 	hostname.c
+diff --git a/dlls/windows.networking.hostname/tests/hostname.c b/dlls/windows.networking.hostname/tests/hostname.c
+--- a/dlls/windows.networking.hostname/tests/hostname.c
++++ b/dlls/windows.networking.hostname/tests/hostname.c
+@@ -19,8 +19,11 @@
+ #include "initguid.h"
+ #include <stdarg.h>
+ 
++#include "winsock2.h"
+ #include "windef.h"
+ #include "winbase.h"
++#include "ws2ipdef.h"
++#include "iphlpapi.h"
+ #include "winstring.h"
+ 
+ #include "roapi.h"
+@@ -29,6 +32,7 @@
+ #define WIDL_using_Windows_Foundation_Collections
+ #include "windows.foundation.h"
+ #define WIDL_using_Windows_Networking
++#define WIDL_using_Windows_Networking_Connectivity
+ #include "windows.networking.connectivity.h"
+ 
+ #include "wine/test.h"
+@@ -113,6 +117,90 @@
+     ok( ref == 1, "got ref %ld.\n", ref );
+ }
+ 
++/* only this computer's own addresses have an adapter and a prefix length */
++static void test_IPInformation(void)
++{
++    static const WCHAR class_name[] = L"Windows.Networking.HostName";
++    static const WCHAR *others[] = { L"192.0.2.1", L"2001:db8::1", L"example.com" };
++    IP_ADAPTER_ADDRESSES *addrs = NULL, *a;
++    IP_ADAPTER_UNICAST_ADDRESS *u = NULL;
++    IHostNameFactory *factory;
++    IIPInformation *info;
++    IReference_BYTE *prefix;
++    INetworkAdapter *adapter;
++    IHostName *name;
++    WCHAR address[64];
++    ULONG size = 0;
++    BYTE value;
++    HSTRING str;
++    HRESULT hr;
++    int i;
++
++    hr = WindowsCreateString( class_name, wcslen( class_name ), &str );
++    ok( hr == S_OK, "got hr %#lx.\n", hr );
++    hr = RoGetActivationFactory( str, &IID_IHostNameFactory, (void **)&factory );
++    WindowsDeleteString( str );
++    if (FAILED(hr))
++    {
++        win_skip( "HostName not available, hr %#lx.\n", hr );
++        return;
++    }
++
++    for (i = 0; i < ARRAY_SIZE(others); i++)
++    {
++        winetest_push_context( "%s", wine_dbgstr_w( others[i] ) );
++        WindowsCreateString( others[i], wcslen( others[i] ), &str );
++        hr = IHostNameFactory_CreateHostName( factory, str, &name );
++        ok( hr == S_OK, "got hr %#lx.\n", hr );
++        info = (void *)0xdeadbeef;
++        hr = IHostName_get_IPInformation( name, &info );
++        ok( hr == S_OK, "got hr %#lx.\n", hr );
++        ok( !info, "got %p.\n", info );
++        IHostName_Release( name );
++        WindowsDeleteString( str );
++        winetest_pop_context();
++    }
++
++    GetAdaptersAddresses( AF_INET, 0, NULL, NULL, &size );
++    addrs = malloc( size );
++    if (!addrs || GetAdaptersAddresses( AF_INET, 0, NULL, addrs, &size )) size = 0;
++    for (a = size ? addrs : NULL; a; a = a->Next)
++        if (a->IfType != IF_TYPE_SOFTWARE_LOOPBACK && a->OperStatus == IfOperStatusUp && (u = a->FirstUnicastAddress)) break;
++    if (u)
++    {
++        const BYTE *b = (const BYTE *)&((SOCKADDR_IN *)u->Address.lpSockaddr)->sin_addr;
++
++        swprintf( address, ARRAY_SIZE(address), L"%u.%u.%u.%u", b[0], b[1], b[2], b[3] );
++        WindowsCreateString( address, wcslen( address ), &str );
++        hr = IHostNameFactory_CreateHostName( factory, str, &name );
++        ok( hr == S_OK, "got hr %#lx.\n", hr );
++        WindowsDeleteString( str );
++        info = NULL;
++        hr = IHostName_get_IPInformation( name, &info );
++        ok( hr == S_OK, "got hr %#lx.\n", hr );
++        ok( !!info, "got no information.\n" );
++        if (info)
++        {
++            check_interface( info, &IID_IAgileObject );
++            hr = IIPInformation_get_PrefixLength( info, &prefix );
++            ok( hr == S_OK, "got hr %#lx.\n", hr );
++            hr = IReference_BYTE_get_Value( prefix, &value );
++            ok( hr == S_OK, "got hr %#lx.\n", hr );
++            ok( value == u->OnLinkPrefixLength, "got %u, expected %u.\n", value, u->OnLinkPrefixLength );
++            IReference_BYTE_Release( prefix );
++            adapter = NULL;
++            hr = IIPInformation_get_NetworkAdapter( info, &adapter );
++            ok( hr == S_OK, "got hr %#lx.\n", hr );
++            if (adapter) INetworkAdapter_Release( adapter );
++            IIPInformation_Release( info );
++        }
++        IHostName_Release( name );
++    }
++    else skip( "no network.\n" );
++    free( addrs );
++    IHostNameFactory_Release( factory );
++}
++
+ START_TEST(hostname)
+ {
+     HRESULT hr;
+@@ -121,6 +209,7 @@
+     ok( hr == S_OK, "RoInitialize failed, hr %#lx\n", hr );
+ 
+     test_HostnameStatics();
++    test_IPInformation();
+ 
+     RoUninitialize();
+ }
+diff --git a/dlls/windows.networking/endpointpairs.c b/dlls/windows.networking/endpointpairs.c
+--- a/dlls/windows.networking/endpointpairs.c
++++ b/dlls/windows.networking/endpointpairs.c
+@@ -291,15 +291,37 @@
+     WCHAR service[64];
+ };
+ 
+-static HRESULT pair_create( IEndpointPairFactory *factory, const WCHAR *host, const WCHAR *service, IEndpointPair **out )
++/* this computer's address on the way to another one, by the system's routes (nothing is sent) */
++static IHostName *local_host( const ADDRINFOW *ai )
++{
++    WCHAR address[INET6_ADDRSTRLEN];
++    SOCKADDR_STORAGE addr = {0};
++    int len = sizeof(addr);
++    IHostName *host = NULL;
++    SOCKET s;
++
++    if (ai->ai_addrlen > sizeof(addr)) return NULL;
++    memcpy( &addr, ai->ai_addr, ai->ai_addrlen );
++    if (!SS_PORT( &addr )) SS_PORT( &addr ) = htons( 80 );
++    if ((s = socket( ai->ai_family, SOCK_DGRAM, IPPROTO_UDP )) == INVALID_SOCKET) return NULL;
++    if (!connect( s, (SOCKADDR *)&addr, ai->ai_addrlen ) && !getsockname( s, (SOCKADDR *)&addr, &len ) &&
++        !GetNameInfoW( (SOCKADDR *)&addr, len, address, ARRAY_SIZE(address), NULL, 0, NI_NUMERICHOST ))
++        hostname_create( address, &host );
++    closesocket( s );
++    return host;
++}
++
++static HRESULT pair_create( IEndpointPairFactory *factory, const ADDRINFOW *ai, const WCHAR *host, const WCHAR *service,
++                            IEndpointPair **out )
+ {
+     HSTRING service_str = NULL, empty = NULL;
+-    IHostName *remote;
++    IHostName *remote, *local;
+     HRESULT hr;
+ 
+     if (FAILED(hr = hostname_create( host, &remote ))) return hr;
+     WindowsCreateString( service, wcslen( service ), &service_str );
+-    hr = IEndpointPairFactory_CreateEndpointPair( factory, NULL, empty, remote, service_str, out );
++    hr = IEndpointPairFactory_CreateEndpointPair( factory, (local = local_host( ai )), empty, remote, service_str, out );
++    if (local) IHostName_Release( local );
+     WindowsDeleteString( service_str );
+     IHostName_Release( remote );
+     return hr;
+@@ -365,7 +387,7 @@
+             if (same) break;
+         }
+         if (i < count) continue;
+-        if (SUCCEEDED(pair_create( factory, address, ctx->service, &pairs->items[count] ))) count++;
++        if (SUCCEEDED(pair_create( factory, ai, address, ctx->service, &pairs->items[count] ))) count++;
+     }
+     if (list) FreeAddrInfoW( list );
+     pairs->count = count;
