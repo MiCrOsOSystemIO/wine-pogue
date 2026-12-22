@@ -1,0 +1,362 @@
+Subject: dpnet: DirectPlay Voice can use a session as its transport
+
+DirectPlay Voice sends its messages through the DirectPlay 8 session the application already has. dpnet now lets voice objects attach to a peer, client or server object (private exports DPNVoiceAttach/Detach/Send/Info/EnumPlayers/GroupMembers): messages whose first four bytes are "WVC1" are handed to the attached voice objects, in order on the thread that calls the application, and never reach the application's own handler (nor are they delivered at all to a player that has no voice object); a player leaving, the session ending and a new host are reported to them too. Up to four voice objects (a client and a server on the host) attach to one session.
+diff --git a/dlls/dpnet/session.c b/dlls/dpnet/session.c
+--- a/dlls/dpnet/session.c
++++ b/dlls/dpnet/session.c
+@@ -234,6 +234,14 @@
+     SOCKADDR_IN host_addr;
+     HANDLE migrate_thread;
+ 
++    /* DirectPlay Voice rides on the session: its messages never reach the application */
++    struct dpn_voice_hook
++    {
++        void (CALLBACK *recv)( void *ctx, DPNID from, const void *data, DWORD len );
++        void (CALLBACK *event)( void *ctx, DWORD event, DPNID id );
++        void *ctx;
++    } voice[4];
++
+     /* message handler calls: one thread, in order */
+     CRITICAL_SECTION cb_cs;
+     struct list cb_queue;
+@@ -247,11 +255,31 @@
+ };
+ 
+ static HRESULT dpn_send_frame( struct dpn_conn *c, WORD type, const void *data, DWORD len );
++static void voice_event( struct dpn *s, DWORD event, DPNID id );
+ 
+ /* ---------- message handler calls ---------- */
+ 
++#define DPN_VOICE_MSG   0x7fff0001
++#define DPN_VOICE_EVT   0x7fff0002
++struct voice_msg { DPNID from; DWORD len; DWORD event; BYTE data[1]; };
++
+ static HRESULT call_handler( struct dpn *s, DWORD msgid, void *msg )
+ {
++    if (msgid == DPN_VOICE_MSG || msgid == DPN_VOICE_EVT)
++    {
++        struct voice_msg *v = msg;
++        struct dpn_voice_hook hooks[4];
++        DWORD i;
++        EnterCriticalSection( &s->cs );
++        memcpy( hooks, s->voice, sizeof(hooks) );
++        LeaveCriticalSection( &s->cs );
++        for (i = 0; i < ARRAY_SIZE(hooks); i++)
++        {
++            if (msgid == DPN_VOICE_MSG && hooks[i].recv) hooks[i].recv( hooks[i].ctx, v->from, v->data, v->len );
++            else if (msgid == DPN_VOICE_EVT && hooks[i].event) hooks[i].event( hooks[i].ctx, v->event, v->from );
++        }
++        return DPN_OK;
++    }
+     if (!s->handler) return DPN_OK;
+     return s->handler( s->context, msgid, msg );
+ }
+@@ -641,6 +669,7 @@
+     w_dw( &w, s->desc.dwCurrentPlayers );
+     if (s->role == DPN_ROLE_PEER) host_broadcast( s, M_PLAYER_DEL, &w, p->conn );
+     free( w.p );
++    voice_event( s, 1, p->id );
+     if (s->role != DPN_ROLE_CLIENT) notify_destroy_player( s, p, reason );
+     free_player( p );
+ }
+@@ -659,10 +688,40 @@
+ 
+ static void free_receive( void *msg ) { free( msg ); }
+ 
++#define DPN_VOICE_MAGIC "WVC1"
++
++/* tells DirectPlay Voice (if it uses this session) that a player or the session went away */
++static void voice_event( struct dpn *s, DWORD event, DPNID id )
++{
++    struct voice_msg *v;
++    if (!s->voice[0].event && !s->voice[1].event && !s->voice[2].event && !s->voice[3].event) return;
++    v = calloc( 1, sizeof(*v) );
++    if (!v) return;
++    v->from = id;
++    v->event = event;
++    cb_async( s, DPN_VOICE_EVT, v, free_msg );
++}
++
+ static void deliver_local( struct dpn *s, DPNID from, const void *data, DWORD len )
+ {
+     struct dpn_player *p = find_player( s, from );
+-    DPNMSG_RECEIVE *m = calloc( 1, sizeof(*m) + len );
++    DPNMSG_RECEIVE *m;
++
++    if (len >= 4 && !memcmp( data, DPN_VOICE_MAGIC, 4 ))
++    {
++        /* a voice message: for DirectPlay Voice if it uses this session, and never for the application */
++        struct voice_msg *v;
++        if (!s->voice[0].recv && !s->voice[1].recv && !s->voice[2].recv && !s->voice[3].recv) return;
++        v = calloc( 1, sizeof(*v) + len );
++        if (!v) return;
++        v->from = from;
++        v->len = len;
++        memcpy( v->data, data, len );
++        cb_async( s, DPN_VOICE_MSG, v, free_msg );
++        return;
++    }
++
++    m = calloc( 1, sizeof(*m) + len );
+     if (!m) return;
+     m->dwSize = sizeof(*m);
+     m->dpnidSender = from;
+@@ -1080,6 +1139,7 @@
+             list_remove( &p->entry );
+             drop_player_from_groups( s, id );
+             s->desc.dwCurrentPlayers = cur;
++            voice_event( s, 1, p->id );
+             if (s->role == DPN_ROLE_PEER) notify_destroy_player( s, p, reason );
+             free_player( p );
+         }
+@@ -1156,6 +1216,7 @@
+         void *data = r_blob_dup( r, &len );
+         DPNMSG_TERMINATE_SESSION *m = calloc( 1, sizeof(*m) );
+         s->connected = FALSE;
++        voice_event( s, 2, 0 );
+         if (m)
+         {
+             m->dwSize = sizeof(*m);
+@@ -1222,6 +1283,7 @@
+             DPNMSG_TERMINATE_SESSION *m = calloc( 1, sizeof(*m) );
+             struct dpn_player *p, *next;
+             s->connected = FALSE;
++            voice_event( s, 2, 0 );
+             if (m)
+             {
+                 m->dwSize = sizeof(*m);
+@@ -1437,6 +1499,7 @@
+             list_remove( &old->entry );
+             drop_player_from_groups( s, old->id );
+             if (s->desc.dwCurrentPlayers) s->desc.dwCurrentPlayers--;
++            voice_event( s, 1, old->id );
+             notify_destroy_player( s, old, DPNDESTROYPLAYERREASON_CONNECTIONLOST );
+             free_player( old );
+         }
+@@ -1450,6 +1513,7 @@
+         {
+             DPNMSG_TERMINATE_SESSION *t = calloc( 1, sizeof(*t) );
+             s->connected = FALSE;
++            voice_event( s, 2, 0 );
+             if (t)
+             {
+                 t->dwSize = sizeof(*t);
+@@ -1460,6 +1524,7 @@
+         }
+         best->flags |= DPNPLAYER_HOST;
+         s->host_id = best->id;
++        voice_event( s, 3, best->id );
+         m = calloc( 1, sizeof(*m) );
+         if (m)
+         {
+@@ -1510,6 +1575,125 @@
+     return 0;
+ }
+ 
++/* ---------- DirectPlay Voice's view of a session ---------- */
++
++static struct dpn *dpn_from_object( IUnknown *obj )
++{
++    struct dpn *s = dpn_from_peer_object( obj );
++    if (!s) s = dpn_from_server_object( obj );
++    if (!s) s = dpn_from_client_object( obj );
++    return s;
++}
++
++/* The object is a DirectPlay 8 peer, client or server. Messages whose first four bytes are "WVC1" go to recv,
++ * a player leaving (event 1), the session ending (2) and a new host (3) to event, both in order on the
++ * thread that calls the application. */
++HRESULT WINAPI DPNVoiceAttach( IUnknown *obj, void (CALLBACK *recv)( void *, DPNID, const void *, DWORD ),
++                               void (CALLBACK *event)( void *, DWORD, DPNID ), void *ctx, void **handle )
++{
++    struct dpn *s = dpn_from_object( obj );
++    HRESULT hr = S_OK;
++    DWORD i;
++
++    if (!s) return E_NOINTERFACE;
++    EnterCriticalSection( &s->cs );
++    for (i = 0; i < ARRAY_SIZE(s->voice) && s->voice[i].recv; i++) ;
++    if (i == ARRAY_SIZE(s->voice)) hr = E_ACCESSDENIED;
++    else
++    {
++        s->voice[i].recv = recv; s->voice[i].event = event; s->voice[i].ctx = ctx;
++        *handle = &s->voice[i];
++    }
++    LeaveCriticalSection( &s->cs );
++    return hr;
++}
++
++/* the handle of an attachment is its slot: the session is found by the object that attached */
++void WINAPI DPNVoiceDetach( IUnknown *obj, void *handle )
++{
++    struct dpn *s = dpn_from_object( obj );
++    struct dpn_voice_hook *h = handle;
++    if (!s) return;
++    EnterCriticalSection( &s->cs );
++    memset( h, 0, sizeof(*h) );
++    LeaveCriticalSection( &s->cs );
++    cb_flush( s );
++}
++
++/* sends bytes to one player, a group, or (to 0) everybody; it fails when the session is not connected */
++HRESULT WINAPI DPNVoiceSend( IUnknown *obj, DPNID to, const void *data, DWORD len, BOOL guaranteed )
++{
++    struct dpn *s = dpn_from_object( obj );
++    DWORD flags;
++    if (!s) return E_NOINTERFACE;
++    DPN_BUFFER_DESC b;
++    DPNHANDLE h;
++    b.pBufferData = (BYTE *)data;
++    b.dwBufferSize = len;
++    flags = DPNSEND_NOCOMPLETE | ( guaranteed ? DPNSEND_GUARANTEED : 0 );
++    /* a client of a server only knows the server, which is what a message to nobody in particular goes to */
++    if (s->role == DPN_ROLE_CLIENT && to == s->host_id) to = 0;
++    if (to != s->local_id) flags |= DPNSEND_NOLOOPBACK;
++    return dpn_send( s, to, &b, 1, 0, NULL, &h, flags );
++}
++
++/* flags: 1 this computer hosts, 2 the session is client/server, 4 the session migrates its host, 8 this object is a client */
++HRESULT WINAPI DPNVoiceInfo( IUnknown *obj, DPNID *local, DPNID *host, DWORD *flags )
++{
++    struct dpn *s = dpn_from_object( obj );
++    if (!s) return E_NOINTERFACE;
++    EnterCriticalSection( &s->cs );
++    *local = s->local_id;
++    *host = s->host_id;
++    *flags = ( s->hosting ? 1 : 0 ) | ( s->desc.dwFlags & DPNSESSION_CLIENT_SERVER ? 2 : 0 ) |
++             ( s->desc.dwFlags & DPNSESSION_MIGRATE_HOST ? 4 : 0 ) | ( s->role == DPN_ROLE_CLIENT ? 8 : 0 );
++    LeaveCriticalSection( &s->cs );
++    return S_OK;
++}
++
++/* the members of a group of the session (fails when the id is no group this computer knows) */
++HRESULT WINAPI DPNVoiceGroupMembers( IUnknown *obj, DPNID group, DPNID *ids, DWORD *count )
++{
++    struct dpn *s = dpn_from_object( obj );
++    struct dpn_group *g;
++    HRESULT hr = S_OK;
++    DWORD n;
++
++    if (!s) return E_NOINTERFACE;
++    EnterCriticalSection( &s->cs );
++    g = find_group( s, group );
++    if (!g) hr = DPNERR_INVALIDGROUP;
++    else
++    {
++        n = g->nmembers;
++        if (n > *count || !ids) hr = DPNERR_BUFFERTOOSMALL;
++        else memcpy( ids, g->members, n * sizeof(DPNID) );
++        *count = n;
++    }
++    LeaveCriticalSection( &s->cs );
++    return hr;
++}
++
++HRESULT WINAPI DPNVoiceEnumPlayers( IUnknown *obj, DPNID *ids, DWORD *count )
++{
++    struct dpn *s = dpn_from_object( obj );
++    struct dpn_player *p;
++    DWORD n = 0;
++    HRESULT hr = S_OK;
++
++    if (!s) return E_NOINTERFACE;
++    EnterCriticalSection( &s->cs );
++    LIST_FOR_EACH_ENTRY( p, &s->players, struct dpn_player, entry )
++    {
++        if (n < *count && ids) ids[n] = p->id;
++        n++;
++    }
++    if (n > *count) hr = DPNERR_BUFFERTOOSMALL;
++    *count = n;
++    LeaveCriticalSection( &s->cs );
++    return hr;
++}
++
+ struct dpn *dpn_create( enum dpn_role role )
+ {
+     struct dpn *s = calloc( 1, sizeof(*s) );
+diff --git a/dlls/dpnet/peer.c b/dlls/dpnet/peer.c
+--- a/dlls/dpnet/peer.c
++++ b/dlls/dpnet/peer.c
+@@ -516,6 +516,16 @@
+     return dpn_close(This->dpn, pvTerminateData, dwTerminateDataSize);
+ }
+ 
++static const IDirectPlay8PeerVtbl DirectPlay8Peer_Vtbl;
++
++/* the session engine behind an object the application created, or NULL (used by DirectPlay Voice) */
++struct dpn *dpn_from_peer_object( IUnknown *obj )
++{
++    IDirectPlay8Peer *iface = (IDirectPlay8Peer *)obj;
++    if (!obj || IsBadReadPtr( obj, sizeof(void *) ) || iface->lpVtbl != &DirectPlay8Peer_Vtbl) return NULL;
++    return impl_from_IDirectPlay8Peer( iface )->dpn;
++}
++
+ static const IDirectPlay8PeerVtbl DirectPlay8Peer_Vtbl =
+ {
+     IDirectPlay8PeerImpl_QueryInterface,
+diff --git a/dlls/dpnet/client.c b/dlls/dpnet/client.c
+--- a/dlls/dpnet/client.c
++++ b/dlls/dpnet/client.c
+@@ -286,6 +286,15 @@
+   return DPN_OK; 
+ }
+ 
++static const IDirectPlay8ClientVtbl DirectPlay8Client_Vtbl;
++
++struct dpn *dpn_from_client_object( IUnknown *obj )
++{
++    IDirectPlay8Client *iface = (IDirectPlay8Client *)obj;
++    if (!obj || IsBadReadPtr( obj, sizeof(void *) ) || iface->lpVtbl != &DirectPlay8Client_Vtbl) return NULL;
++    return impl_from_IDirectPlay8Client( iface )->dpn;
++}
++
+ static const IDirectPlay8ClientVtbl DirectPlay8Client_Vtbl =
+ {
+     IDirectPlay8ClientImpl_QueryInterface,
+diff --git a/dlls/dpnet/server.c b/dlls/dpnet/server.c
+--- a/dlls/dpnet/server.c
++++ b/dlls/dpnet/server.c
+@@ -348,6 +348,15 @@
+     return E_NOTIMPL;
+ }
+ 
++static const IDirectPlay8ServerVtbl DirectPlay8ServerVtbl;
++
++struct dpn *dpn_from_server_object( IUnknown *obj )
++{
++    IDirectPlay8Server *iface = (IDirectPlay8Server *)obj;
++    if (!obj || IsBadReadPtr( obj, sizeof(void *) ) || iface->lpVtbl != &DirectPlay8ServerVtbl) return NULL;
++    return impl_from_IDirectPlay8Server( iface )->dpn;
++}
++
+ static const IDirectPlay8ServerVtbl DirectPlay8ServerVtbl =
+ {
+     IDirectPlay8ServerImpl_QueryInterface,
+diff --git a/dlls/dpnet/dpnet_private.h b/dlls/dpnet/dpnet_private.h
+--- a/dlls/dpnet/dpnet_private.h
++++ b/dlls/dpnet/dpnet_private.h
+@@ -170,6 +170,10 @@
+ extern HRESULT dpn_get_host_player(struct dpn *s, DPNID *id);
+ extern HRESULT dpn_get_server_info(struct dpn *s, DPN_PLAYER_INFO *info, DWORD *size, DWORD flags);
+ 
++extern struct dpn *dpn_from_peer_object( IUnknown *obj );
++extern struct dpn *dpn_from_client_object( IUnknown *obj );
++extern struct dpn *dpn_from_server_object( IUnknown *obj );
++
+ extern void init_dpn_sp_caps(DPN_SP_CAPS *dpnspcaps);
+ extern void init_winsock(void);
+ extern HRESULT enum_services_providers(const GUID * const service, DPN_SERVICE_PROVIDER_INFO * const info_buffer,
+diff --git a/dlls/dpnet/dpnet.spec b/dlls/dpnet/dpnet.spec
+--- a/dlls/dpnet/dpnet.spec
++++ b/dlls/dpnet/dpnet.spec
+@@ -3,3 +3,9 @@
+ @ stdcall -private DllGetClassObject(ptr ptr ptr)
+ @ stdcall -private DllRegisterServer()
+ @ stdcall -private DllUnregisterServer()
++@ stdcall -private DPNVoiceAttach(ptr ptr ptr ptr ptr)
++@ stdcall -private DPNVoiceDetach(ptr ptr)
++@ stdcall -private DPNVoiceSend(ptr long ptr long long)
++@ stdcall -private DPNVoiceInfo(ptr ptr ptr ptr)
++@ stdcall -private DPNVoiceEnumPlayers(ptr ptr ptr)
++@ stdcall -private DPNVoiceGroupMembers(ptr long ptr ptr)

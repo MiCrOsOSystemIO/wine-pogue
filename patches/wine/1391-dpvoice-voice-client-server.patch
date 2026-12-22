@@ -1,0 +1,3287 @@
+Subject: dpvoice: DirectPlay Voice client, server and audio set-up test
+
+IDirectPlayVoiceServer and IDirectPlayVoiceClient work over DirectPlay 8 (peer, client and server objects): a voice session of the four kinds (peer to peer, mixing, forwarding, echo) with players, transmit targets (players, groups, everybody, or chosen by the server), muting, record and playback volume, voice activation (automatic, with a level that adapts to the room, or manual), echo suppression, input/output/per-player level notifications, the notification mask and 3D sound buffers (a player's voice is written into the application's buffer). The voice is carried by G.711 (compression type "none", 64 kbit/s) and IMA ADPCM (32 kbit/s); every other compression type an application may ask for (including the default one) is carried by ADPCM, since both ends are this implementation. When the DirectPlay host leaves and the session migrates its host, the clients ask the new host for the session again and the computer that became host sets up a voice server (DVMSGID_LOCALHOSTSETUP, DVMSGID_HOSTMIGRATED). Voice is recorded and played with the default wave devices; with WINE_DPVOICE_NULLAUDIO set there are no devices (the microphone makes a tone or silence), for computers without sound. CheckAudioSetup tells whether playback and recording can be opened. DirectPlayVoiceCreate and the class factory are completed, and the tests no longer expect a missing implementation.
+diff --git a/dlls/dpvoice/Makefile.in b/dlls/dpvoice/Makefile.in
+--- a/dlls/dpvoice/Makefile.in
++++ b/dlls/dpvoice/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = dpvoice.dll
+-IMPORTS   = dxguid uuid
++IMPORTS   = dxguid uuid ole32 winmm user32
+ 
+ EXTRADLLFLAGS = -Wb,--prefer-native
+ 
+@@ -7,7 +7,10 @@
+ VER_PRODUCTVERSION      = 5,3,2600,5512
+ 
+ SOURCES = \
++	audio.c \
+ 	client.c \
++	codec.c \
++	common.c \
+ 	dpvoice.idl \
+ 	main.c \
+ 	server.c
+diff --git a/dlls/dpvoice/audio.c b/dlls/dpvoice/audio.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/dpvoice/audio.c
+@@ -0,0 +1,190 @@
++/*
++ * DirectPlay Voice: recording and playing the voice
++ *
++ * The microphone and the speakers are the system's default wave devices. With WINE_DPVOICE_NULLAUDIO set
++ * (to "tone" for a steady tone, anything else for silence) there are no devices at all: the microphone makes
++ * the tone or silence in real time and the voice that arrives is dropped after it was measured, for a computer
++ * that has no sound (a dedicated server, a build machine) and for tests.
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ */
++
++#include "voice_priv.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(dpvoice);
++
++#define IN_BUFFERS  6
++#define OUT_BUFFERS 10
++
++struct adev
++{
++    BOOL null_mode, tone;
++    HWAVEIN in;
++    HWAVEOUT out;
++    HANDLE in_event;
++    WAVEHDR in_hdr[IN_BUFFERS];
++    short in_buf[IN_BUFFERS][VOICE_FRAME];
++    int in_next;
++    WAVEHDR out_hdr[OUT_BUFFERS];
++    short out_buf[OUT_BUFFERS][VOICE_FRAME];
++    BOOL out_used[OUT_BUFFERS];
++    /* a microphone made of time */
++    DWORD next_tick;
++    double phase;
++};
++
++static const WAVEFORMATEX voice_format = { WAVE_FORMAT_PCM, 1, VOICE_RATE, VOICE_RATE * 2, 2, 16, 0 };
++
++BOOL adev_null_mode( void )
++{
++    char buf[16];
++    return GetEnvironmentVariableA( "WINE_DPVOICE_NULLAUDIO", buf, sizeof(buf) ) > 0;
++}
++
++BOOL adev_can_capture( void ) { return adev_null_mode() || waveInGetNumDevs() > 0; }
++BOOL adev_can_playback( void ) { return adev_null_mode() || waveOutGetNumDevs() > 0; }
++
++struct adev *adev_create( void )
++{
++    struct adev *d = calloc( 1, sizeof(*d) );
++    char buf[16];
++
++    if (!d) return NULL;
++    d->null_mode = adev_null_mode();
++    if (d->null_mode)
++    {
++        GetEnvironmentVariableA( "WINE_DPVOICE_NULLAUDIO", buf, sizeof(buf) );
++        d->tone = !strcmp( buf, "tone" );
++    }
++    return d;
++}
++
++HRESULT adev_open_capture( struct adev *d )
++{
++    MMRESULT mr;
++    int i;
++
++    if (d->null_mode) { d->next_tick = GetTickCount(); return S_OK; }
++    if (!waveInGetNumDevs()) return DVERR_RECORDSYSTEMERROR;
++    d->in_event = CreateEventW( NULL, FALSE, FALSE, NULL );
++    mr = waveInOpen( &d->in, WAVE_MAPPER, &voice_format, (DWORD_PTR)d->in_event, 0, CALLBACK_EVENT );
++    if (mr != MMSYSERR_NOERROR)
++    {
++        WARN( "waveInOpen failed: %u\n", mr );
++        CloseHandle( d->in_event );
++        d->in_event = NULL;
++        return DVERR_RECORDSYSTEMERROR;
++    }
++    for (i = 0; i < IN_BUFFERS; i++)
++    {
++        d->in_hdr[i].lpData = (char *)d->in_buf[i];
++        d->in_hdr[i].dwBufferLength = sizeof(d->in_buf[i]);
++        waveInPrepareHeader( d->in, &d->in_hdr[i], sizeof(WAVEHDR) );
++        waveInAddBuffer( d->in, &d->in_hdr[i], sizeof(WAVEHDR) );
++    }
++    d->in_next = 0;
++    waveInStart( d->in );
++    return S_OK;
++}
++
++HRESULT adev_open_playback( struct adev *d )
++{
++    MMRESULT mr;
++    int i;
++
++    if (d->null_mode) return S_OK;
++    if (!waveOutGetNumDevs()) return DVERR_PLAYBACKSYSTEMERROR;
++    mr = waveOutOpen( &d->out, WAVE_MAPPER, &voice_format, 0, 0, CALLBACK_NULL );
++    if (mr != MMSYSERR_NOERROR)
++    {
++        WARN( "waveOutOpen failed: %u\n", mr );
++        return DVERR_PLAYBACKSYSTEMERROR;
++    }
++    for (i = 0; i < OUT_BUFFERS; i++)
++    {
++        d->out_hdr[i].lpData = (char *)d->out_buf[i];
++        d->out_hdr[i].dwBufferLength = sizeof(d->out_buf[i]);
++        waveOutPrepareHeader( d->out, &d->out_hdr[i], sizeof(WAVEHDR) );
++    }
++    return S_OK;
++}
++
++BOOL adev_read( struct adev *d, short *frame, HANDLE stop )
++{
++    if (d->null_mode)
++    {
++        int i;
++        int wait = (int)( d->next_tick - GetTickCount() );
++
++        if (wait > 0 && WaitForSingleObject( stop, wait ) == WAIT_OBJECT_0) return FALSE;
++        d->next_tick += VOICE_FRAME_MS;
++        if ((int)( GetTickCount() - d->next_tick ) > 200) d->next_tick = GetTickCount();
++        for (i = 0; i < VOICE_FRAME; i++)
++        {
++            frame[i] = d->tone ? (short)( 12000 * sin( d->phase ) ) : 0;
++            d->phase += 2 * M_PI * 600 / VOICE_RATE;
++            if (d->phase > 2 * M_PI) d->phase -= 2 * M_PI;
++        }
++        return WaitForSingleObject( stop, 0 ) != WAIT_OBJECT_0;
++    }
++    else
++    {
++        HANDLE h[2] = { stop, d->in_event };
++        WAVEHDR *hdr = &d->in_hdr[d->in_next];
++
++        while (!( hdr->dwFlags & WHDR_DONE ))
++            if (WaitForMultipleObjects( 2, h, FALSE, INFINITE ) == WAIT_OBJECT_0) return FALSE;
++        memcpy( frame, d->in_buf[d->in_next], sizeof(d->in_buf[0]) );
++        hdr->dwFlags &= ~WHDR_DONE;
++        waveInAddBuffer( d->in, hdr, sizeof(WAVEHDR) );
++        d->in_next = ( d->in_next + 1 ) % IN_BUFFERS;
++        return TRUE;
++    }
++}
++
++void adev_write( struct adev *d, const short *frame )
++{
++    int i;
++
++    if (d->null_mode || !d->out) return;
++    for (i = 0; i < OUT_BUFFERS; i++)
++        if (!d->out_used[i] || ( d->out_hdr[i].dwFlags & WHDR_DONE ))
++        {
++            memcpy( d->out_buf[i], frame, sizeof(d->out_buf[0]) );
++            d->out_hdr[i].dwFlags &= ~WHDR_DONE;
++            d->out_used[i] = TRUE;
++            waveOutWrite( d->out, &d->out_hdr[i], sizeof(WAVEHDR) );
++            return;
++        }
++    /* the device is behind: the frame is dropped rather than delaying everything after it */
++}
++
++void adev_close( struct adev *d )
++{
++    int i;
++
++    if (d->in)
++    {
++        waveInReset( d->in );
++        for (i = 0; i < IN_BUFFERS; i++) waveInUnprepareHeader( d->in, &d->in_hdr[i], sizeof(WAVEHDR) );
++        waveInClose( d->in );
++        d->in = NULL;
++    }
++    if (d->in_event) { CloseHandle( d->in_event ); d->in_event = NULL; }
++    if (d->out)
++    {
++        waveOutReset( d->out );
++        for (i = 0; i < OUT_BUFFERS; i++) waveOutUnprepareHeader( d->out, &d->out_hdr[i], sizeof(WAVEHDR) );
++        waveOutClose( d->out );
++        d->out = NULL;
++    }
++}
++
++void adev_destroy( struct adev *d )
++{
++    adev_close( d );
++    free( d );
++}
+diff --git a/dlls/dpvoice/client.c b/dlls/dpvoice/client.c
+--- a/dlls/dpvoice/client.c
++++ b/dlls/dpvoice/client.c
+@@ -18,44 +18,847 @@
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
+ 
+-#include <stdarg.h>
++#include "voice_priv.h"
+ 
+-#define COBJMACROS
+-#include "windef.h"
+-#include "winbase.h"
+-#include "wingdi.h"
+-#include "winuser.h"
+-#include "objbase.h"
++WINE_DEFAULT_DEBUG_CHANNEL(dpvoice);
+ 
+-#include "wine/debug.h"
++#define SPK_QUEUE 20
++#define CONNECT_TIMEOUT 8000
+ 
+-#include "dvoice.h"
+-#include "dvoice_private.h"
++struct vplayer
++{
++    struct list entry;
++    DVID id;
++    DWORD flags;
++    void *context;
++};
+ 
+-WINE_DEFAULT_DEBUG_CHANNEL(dpvoice);
++/* somebody whose voice is arriving */
++struct speaker
++{
++    struct list entry;
++    DVID id;                          /* 0: the mix of a mixing session */
++    short queue[SPK_QUEUE][VOICE_FRAME];
++    int head, count;
++    BOOL primed, speaking;
++    DWORD last_rx;
++    int peak;
++    /* a sound buffer of the application this voice is played into (3D sound) */
++    IDirectSoundBuffer *dsb;
++    IDirectSound3DBuffer *ds3d;
++    DWORD wpos, bufsize;
++    WAVEFORMATEX fmt;
++    BOOL playing;
++};
++
++enum cstate { CS_IDLE, CS_CONNECTING, CS_CONNECTED, CS_LOST };
+ 
+ typedef struct IDirectPlayVoiceClientImpl
+ {
+     IDirectPlayVoiceClient IDirectPlayVoiceClient_iface;
+     LONG ref;
+-} IDirectPlayVoiceClientImpl;
+ 
+-typedef struct IDirectPlayVoiceTestImpl
++    CRITICAL_SECTION cs;
++    struct notifier nt;
++    struct transport tr;
++    BOOL initialized;
++    enum cstate state;
++    DWORD local, host;
++    DVSESSIONDESC desc;
++    enum voice_codec codec;
++    DVCLIENTCONFIG cfg;
++    DVSOUNDDEVICECONFIG sdc;
++    BOOL half_duplex;
++    struct list players, speakers;
++    DVID *targets;
++    DWORD ntargets;
++    BOOL targets_set, server_targets;
++    void *local_context;
++
++    /* the answer to HELLO */
++    HANDLE welcome;
++    HRESULT welcome_hr;
++
++    /* audio */
++    struct adev *adev;
++    HANDLE stop, capture_thread, play_thread;
++    DWORD out_seq;
++    int in_peak_period, out_peak_period;
++    DWORD in_level_tick, out_level_tick;
++    BOOL recording;             /* the voice is being sent */
++    int hangover;
++    int noise;                  /* the level of the room, 0..99 */
++    int echo_hold;
++    HANDLE migrate_thread;
++    DWORD flags;                /* the transport's flags (TF_...) */
++} vclient_t;
++
++static inline vclient_t *impl_from_IDirectPlayVoiceClient(IDirectPlayVoiceClient *iface)
++{
++    return CONTAINING_RECORD(iface, vclient_t, IDirectPlayVoiceClient_iface);
++}
++
++/* ---- helpers ---- */
++
++static struct vplayer *find_player( vclient_t *c, DVID id )
++{
++    struct vplayer *p;
++    LIST_FOR_EACH_ENTRY( p, &c->players, struct vplayer, entry ) if (p->id == id) return p;
++    return NULL;
++}
++
++static struct speaker *find_speaker( vclient_t *c, DVID id )
++{
++    struct speaker *s;
++    LIST_FOR_EACH_ENTRY( s, &c->speakers, struct speaker, entry ) if (s->id == id) return s;
++    return NULL;
++}
++
++static void free_speaker( struct speaker *s )
+ {
+-    IDirectPlayVoiceTest IDirectPlayVoiceTest_iface;
+-    LONG ref;
+-} IDirectPlayVoiceTestImpl;
++    if (s->dsb)
++    {
++        if (s->playing) IDirectSoundBuffer_Stop( s->dsb );
++        IDirectSoundBuffer_Release( s->dsb );
++    }
++    if (s->ds3d) IDirectSound3DBuffer_Release( s->ds3d );
++    free( s );
++}
+ 
+-static inline IDirectPlayVoiceClientImpl *impl_from_IDirectPlayVoiceClient(IDirectPlayVoiceClient *iface)
++static void send_to_host( vclient_t *c, const void *msg, DWORD len )
+ {
+-    return CONTAINING_RECORD(iface, IDirectPlayVoiceClientImpl, IDirectPlayVoiceClient_iface);
++    HRESULT hr = transport_send( &c->tr, c->host, msg, len );
++    TRACE( "sent %lu bytes to the voice host %#lx: %#lx\n", len, c->host, hr );
+ }
+ 
+-static inline IDirectPlayVoiceTestImpl *impl_from_IDirectPlayVoiceTest(IDirectPlayVoiceTest *iface)
++static void client_context_store( void *owner, DVID id, void *context )
+ {
+-    return CONTAINING_RECORD(iface, IDirectPlayVoiceTestImpl, IDirectPlayVoiceTest_iface);
++    vclient_t *c = owner;
++    struct vplayer *p;
++    EnterCriticalSection( &c->cs );
++    if ((p = find_player( c, id ))) p->context = context;
++    if (id == c->local) c->local_context = context;
++    LeaveCriticalSection( &c->cs );
++}
++
++static void *local_ctx( vclient_t *c ) { return c->local_context; }
++
++static void post_create( vclient_t *c, struct vplayer *p )
++{
++    struct nitem *item = nitem_new( DVMSGID_CREATEVOICEPLAYER );
++    if (!item) return;
++    item->id = p->id;
++    item->m.create.dwSize = sizeof(item->m.create);
++    item->m.create.dvidPlayer = p->id;
++    item->m.create.dwFlags = p->flags;
++    item->m.create.pvPlayerContext = p->context;
++    notifier_post( &c->nt, item );
++}
++
++static void post_delete( vclient_t *c, struct vplayer *p )
++{
++    struct nitem *item = nitem_new( DVMSGID_DELETEVOICEPLAYER );
++    if (!item) return;
++    item->id = p->id;
++    item->m.delete.dwSize = sizeof(item->m.delete);
++    item->m.delete.dvidPlayer = p->id;
++    item->m.delete.pvPlayerContext = p->context;
++    notifier_post( &c->nt, item );
++}
++
++static void post_simple( vclient_t *c, DWORD type, HRESULT hr )
++{
++    struct nitem *item = nitem_new( type );
++    if (!item) return;
++    item->m.connectresult.dwSize = sizeof(item->m.connectresult);
++    item->m.connectresult.hrResult = hr;
++    notifier_post( &c->nt, item );
++}
++
++static int peak_level( const short *pcm, int n )
++{
++    int i, peak = 0;
++    for (i = 0; i < n; i++) peak = max( peak, abs( pcm[i] ) );
++    return min( 99, peak * 100 / 32768 );
++}
++
++static double gain_of( LONG vol )
++{
++    if (vol <= DSBVOLUME_MIN) return 0.0;
++    if (vol >= 0) return 1.0;
++    return pow( 10.0, vol / 2000.0 );
++}
++
++/* ---- configuration checks ---- */
++
++static HRESULT check_client_config( const DVCLIENTCONFIG *cfg )
++{
++    const DWORD valid = DVCLIENTCONFIG_RECORDMUTE | DVCLIENTCONFIG_PLAYBACKMUTE | DVCLIENTCONFIG_MANUALVOICEACTIVATED |
++                        DVCLIENTCONFIG_AUTORECORDVOLUME | DVCLIENTCONFIG_MUTEGLOBAL | DVCLIENTCONFIG_AUTOVOICEACTIVATED |
++                        DVCLIENTCONFIG_ECHOSUPPRESSION;
++
++    if (!cfg) return DVERR_INVALIDPOINTER;
++    if (cfg->dwSize != sizeof(*cfg)) return DVERR_INVALIDPARAM;
++    if (cfg->dwFlags & ~valid) return DVERR_INVALIDFLAGS;
++    if (( cfg->dwFlags & DVCLIENTCONFIG_MANUALVOICEACTIVATED ) && ( cfg->dwFlags & DVCLIENTCONFIG_AUTOVOICEACTIVATED ))
++        return DVERR_INVALIDFLAGS;
++    if (cfg->dwBufferQuality > DVBUFFERQUALITY_MAX || cfg->dwBufferAggressiveness > DVBUFFERAGGRESSIVENESS_MAX)
++        return DVERR_INVALIDPARAM;
++    if (cfg->dwThreshold != DVTHRESHOLD_DEFAULT && cfg->dwThreshold != DVTHRESHOLD_UNUSED && cfg->dwThreshold > DVTHRESHOLD_MAX)
++        return DVERR_INVALIDPARAM;
++    if (cfg->dwNotifyPeriod && cfg->dwNotifyPeriod < DVNOTIFYPERIOD_MINPERIOD) return DVERR_INVALIDPARAM;
++    if (cfg->lPlaybackVolume < DSBVOLUME_MIN || cfg->lPlaybackVolume > DSBVOLUME_MAX) return DVERR_INVALIDPARAM;
++    if (cfg->lRecordVolume != DVRECORDVOLUME_LAST && ( cfg->lRecordVolume < DSBVOLUME_MIN || cfg->lRecordVolume > DSBVOLUME_MAX ))
++        return DVERR_INVALIDPARAM;
++    return S_OK;
++}
++
++/* ---- the voice arriving ---- */
++
++static void queue_frame( vclient_t *c, DVID from, const struct vm_audio *a, const BYTE *payload )
++{
++    struct speaker *s = find_speaker( c, from );
++    short pcm[VOICE_FRAME];
++
++    if (!s)
++    {
++        s = calloc( 1, sizeof(*s) );
++        if (!s) return;
++        s->id = from;
++        list_add_tail( &c->speakers, &s->entry );
++    }
++    s->last_rx = GetTickCount();
++    if (a->flags & VA_END)
++    {
++        /* what is queued still plays; the speaker is done once it did */
++        s->primed = s->primed || s->count > 0;
++        return;
++    }
++    if (!codec_decode( c->codec, payload, a->len, pcm )) return;
++    if (s->count == SPK_QUEUE) { s->head = ( s->head + 1 ) % SPK_QUEUE; s->count--; }
++    memcpy( s->queue[( s->head + s->count ) % SPK_QUEUE], pcm, sizeof(pcm) );
++    s->count++;
++}
++
++static void handle_welcome( vclient_t *c, const struct vm_welcome *w, DWORD len )
++{
++    DWORD i;
++    const DWORD *list = (const DWORD *)( w + 1 );
++
++    if (c->state != CS_CONNECTING && c->state != CS_CONNECTED) return;
++    if (w->hr)
++    {
++        c->welcome_hr = w->hr;
++        SetEvent( c->welcome );
++        return;
++    }
++    if (len < sizeof(*w) + w->count * 8) return;
++    desc_from_wire( &w->d, &c->desc );
++    codec_for_guid( &c->desc.guidCT, &c->codec );
++    for (i = 0; i < w->count; i++)
++    {
++        DVID id = list[i * 2];
++        struct vplayer *p = find_player( c, id );
++        if (p) continue;
++        p = calloc( 1, sizeof(*p) );
++        if (!p) continue;
++        p->id = id;
++        p->flags = list[i * 2 + 1] | ( id == c->local ? DVPLAYERCAPS_LOCAL : 0 );
++        list_add_tail( &c->players, &p->entry );
++        post_create( c, p );
++    }
++    c->welcome_hr = S_OK;
++    SetEvent( c->welcome );
++}
++
++static void CALLBACK client_recv( void *ctx, DWORD from, const void *data, DWORD len )
++{
++    vclient_t *c = ctx;
++    const struct vm_hdr *h = data;
++
++    if (len < sizeof(*h)) return;
++    EnterCriticalSection( &c->cs );
++    switch (h->type)
++    {
++    case VM_WELCOME:
++        if (len >= sizeof(struct vm_welcome)) handle_welcome( c, data, len );
++        break;
++    case VM_JOIN:
++    {
++        const struct vm_player *m = data;
++        if (c->state == CS_CONNECTED && len >= sizeof(*m) && !find_player( c, m->id ))
++        {
++            struct vplayer *p = calloc( 1, sizeof(*p) );
++            if (!p) break;
++            p->id = m->id;
++            p->flags = m->flags | ( m->id == c->local ? DVPLAYERCAPS_LOCAL : 0 );
++            list_add_tail( &c->players, &p->entry );
++            post_create( c, p );
++        }
++        break;
++    }
++    case VM_LEAVE:
++    {
++        const struct vm_player *m = data;
++        struct vplayer *p;
++        if (len >= sizeof(*m) && ( p = find_player( c, m->id ) ))
++        {
++            struct speaker *s = find_speaker( c, m->id );
++            list_remove( &p->entry );
++            post_delete( c, p );
++            free( p );
++            if (s && !s->dsb) { list_remove( &s->entry ); free_speaker( s ); }
++        }
++        break;
++    }
++    case VM_AUDIO_C:
++    {
++        const struct vm_audio *a = data;
++        if (c->state == CS_CONNECTED && len >= sizeof(*a) && sizeof(*a) + a->ntargets * 4 + a->len <= len)
++            queue_frame( c, a->from, a, (const BYTE *)( a + 1 ) + a->ntargets * 4 );
++        break;
++    }
++    case VM_SETTARGETS:
++    {
++        const struct vm_targets *m = data;
++        if (c->state == CS_CONNECTED && len >= sizeof(*m) && sizeof(*m) + m->n * 4 <= len && m->n <= 64)
++        {
++            struct nitem *item;
++            DWORD n = min( m->n, ARRAY_SIZE(item->targetids) );
++            free( c->targets );
++            c->targets = m->n ? malloc( m->n * sizeof(DVID) ) : NULL;
++            if (c->targets) memcpy( c->targets, m + 1, m->n * sizeof(DVID) );
++            c->ntargets = c->targets ? m->n : 0;
++            c->targets_set = c->server_targets = TRUE;
++            item = nitem_new( DVMSGID_SETTARGETS );
++            if (item)
++            {
++                item->m.targets.dwSize = sizeof(item->m.targets);
++                item->m.targets.dwNumTargets = n;
++                memcpy( item->targetids, m + 1, n * sizeof(DVID) );
++                item->m.targets.pdvidTargets = item->targetids;
++                notifier_post( &c->nt, item );
++            }
++        }
++        break;
++    }
++    case VM_SESSIONDESC:
++    {
++        const struct vm_sdesc *m = data;
++        if (len >= sizeof(*m)) desc_from_wire( &m->d, &c->desc );
++        break;
++    }
++    case VM_SESSIONEND:
++        if (c->state == CS_CONNECTED)
++        {
++            c->state = CS_LOST;
++            SetEvent( c->stop );
++            post_simple( c, DVMSGID_SESSIONLOST, DVERR_SESSIONLOST );
++        }
++        break;
++    }
++    LeaveCriticalSection( &c->cs );
+ }
+ 
++/* ---- the voice leaving ---- */
++
++static void send_frame( vclient_t *c, const short *pcm, BOOL end )
++{
++    BYTE buf[sizeof(struct vm_audio) + 64 * sizeof(DVID) + VOICE_FRAME];
++    struct vm_audio *a = (struct vm_audio *)buf;
++    DVID *targets = (DVID *)( a + 1 );
++    DWORD i;
++
++    memset( a, 0, sizeof(*a) );
++    a->seq = c->out_seq++;
++    a->from = c->local;
++    a->flags = end ? VA_END : 0;
++
++    if (c->desc.dwSessionType == DVSESSIONTYPE_PEER)
++    {
++        BYTE *payload = (BYTE *)a + sizeof(*a);
++        struct vplayer *p;
++
++        vm_init( &a->h, VM_AUDIO_C );
++        a->len = end ? 0 : codec_encode( c->codec, pcm, payload );
++        LIST_FOR_EACH_ENTRY( p, &c->players, struct vplayer, entry )
++        {
++            BOOL want = FALSE;
++            if (p->id == c->local) continue;
++            if (!c->targets_set) want = TRUE;
++            else for (i = 0; i < c->ntargets && !want; i++) want = transport_target_has( &c->tr, c->targets[i], p->id );
++            if (want) transport_send( &c->tr, p->id, buf, sizeof(*a) + a->len );
++        }
++    }
++    else
++    {
++        BYTE *payload;
++
++        vm_init( &a->h, VM_AUDIO_S );
++        if (c->targets_set && !c->server_targets)
++        {
++            a->ntargets = min( c->ntargets, 64 );
++            memcpy( targets, c->targets, a->ntargets * sizeof(DVID) );
++        }
++        payload = (BYTE *)( targets + a->ntargets );
++        a->len = end ? 0 : codec_encode( c->codec, pcm, payload );
++        send_to_host( c, buf, sizeof(*a) + a->ntargets * 4 + a->len );
++    }
++}
++
++static DWORD WINAPI capture_thread( void *param )
++{
++    vclient_t *c = param;
++    short frame[VOICE_FRAME];
++
++    while (adev_read( c->adev, frame, c->stop ))
++    {
++        BOOL talking, transmit_ok;
++        int i, peak;
++        double gain;
++        DWORD period;
++
++        EnterCriticalSection( &c->cs );
++        if (c->state != CS_CONNECTED) { LeaveCriticalSection( &c->cs ); break; }
++
++        /* the record volume (the system's microphone level is not touched) */
++        gain = c->cfg.lRecordVolume == DVRECORDVOLUME_LAST ? 1.0 : gain_of( c->cfg.lRecordVolume );
++        if (gain != 1.0)
++            for (i = 0; i < VOICE_FRAME; i++) frame[i] = (short)max( -32768, min( 32767, (int)( frame[i] * gain ) ) );
++        peak = peak_level( frame, VOICE_FRAME );
++        c->in_peak_period = max( c->in_peak_period, peak );
++
++        if (c->cfg.dwFlags & DVCLIENTCONFIG_MANUALVOICEACTIVATED)
++            talking = TRUE;                                /* the application decides with the targets */
++        else
++        {
++            int threshold;
++            if (c->cfg.dwThreshold == DVTHRESHOLD_DEFAULT || c->cfg.dwThreshold == DVTHRESHOLD_UNUSED)
++                threshold = c->noise * 2 + 6;              /* a little above the room */
++            else
++                threshold = c->cfg.dwThreshold;
++            if (peak > threshold) c->hangover = 15;        /* 300 ms after the last loud frame */
++            else
++            {
++                if (c->hangover > 0) c->hangover--;
++                else c->noise = ( c->noise * 15 + peak ) / 16;
++            }
++            talking = c->hangover > 0;
++        }
++        if (c->cfg.dwFlags & DVCLIENTCONFIG_ECHOSUPPRESSION)
++        {
++            /* the speakers are not heard by the microphone while somebody else is talking */
++            struct speaker *s;
++            LIST_FOR_EACH_ENTRY( s, &c->speakers, struct speaker, entry ) if (s->speaking) c->echo_hold = 5;
++            if (c->echo_hold > 0) { c->echo_hold--; talking = FALSE; }
++        }
++        transmit_ok = !( c->cfg.dwFlags & ( DVCLIENTCONFIG_RECORDMUTE | DVCLIENTCONFIG_MUTEGLOBAL ) ) &&
++                      !( c->targets_set && !c->ntargets );
++        talking = talking && transmit_ok;
++
++        if (talking)
++        {
++            if (!c->recording)
++            {
++                struct nitem *item = nitem_new( DVMSGID_RECORDSTART );
++                c->recording = TRUE;
++                if (item)
++                {
++                    item->m.recstart.dwSize = sizeof(item->m.recstart);
++                    item->m.recstart.dwPeakLevel = peak;
++                    item->m.recstart.pvLocalPlayerContext = local_ctx( c );
++                    notifier_post( &c->nt, item );
++                }
++            }
++            send_frame( c, frame, FALSE );
++        }
++        else if (c->recording)
++        {
++            struct nitem *item = nitem_new( DVMSGID_RECORDSTOP );
++            c->recording = FALSE;
++            send_frame( c, NULL, TRUE );
++            if (item)
++            {
++                item->m.recstop.dwSize = sizeof(item->m.recstop);
++                item->m.recstop.dwPeakLevel = peak;
++                item->m.recstop.pvLocalPlayerContext = local_ctx( c );
++                notifier_post( &c->nt, item );
++            }
++        }
++
++        period = c->cfg.dwNotifyPeriod;
++        if (period && GetTickCount() - c->in_level_tick >= period)
++        {
++            struct nitem *item = notifier_wants( &c->nt, DVMSGID_INPUTLEVEL ) ? nitem_new( DVMSGID_INPUTLEVEL ) : NULL;
++            c->in_level_tick = GetTickCount();
++            if (item)
++            {
++                item->m.input.dwSize = sizeof(item->m.input);
++                item->m.input.dwPeakLevel = c->in_peak_period;
++                item->m.input.lRecordVolume = c->cfg.lRecordVolume == DVRECORDVOLUME_LAST ? 0 : c->cfg.lRecordVolume;
++                item->m.input.pvLocalPlayerContext = local_ctx( c );
++                notifier_post( &c->nt, item );
++            }
++            c->in_peak_period = 0;
++        }
++        LeaveCriticalSection( &c->cs );
++    }
++    return 0;
++}
++
++/* ---- playing: every 20 ms one frame of every voice that has one, added up ---- */
++
++static void write_3d( struct speaker *s, const short *pcm, BOOL have )
++{
++    DWORD play, write, frames_out, bytes, pos, ahead;
++    short *out;
++    void *p1 = NULL, *p2 = NULL;
++    DWORD l1 = 0, l2 = 0;
++    int i, ch;
++    HRESULT hr;
++
++    if (s->fmt.wFormatTag != WAVE_FORMAT_PCM || s->fmt.wBitsPerSample != 16 || !s->fmt.nChannels) return;
++    ch = s->fmt.nChannels;
++    frames_out = s->fmt.nSamplesPerSec * VOICE_FRAME_MS / 1000;
++    bytes = frames_out * ch * 2;
++    if (IDirectSoundBuffer_GetCurrentPosition( s->dsb, &play, &write ) != DS_OK) return;
++    if (!s->playing)
++    {
++        s->wpos = ( play + bytes * 3 ) % s->bufsize;
++        s->playing = TRUE;
++        IDirectSoundBuffer_Play( s->dsb, 0, 0, DSBPLAY_LOOPING );
++    }
++    ahead = ( s->wpos + s->bufsize - play ) % s->bufsize;
++    if (ahead < bytes || ahead > bytes * 12) s->wpos = ( play + bytes * 3 ) % s->bufsize;
++    pos = s->wpos;
++
++    out = calloc( 1, bytes );
++    if (!out) return;
++    if (have)
++        for (i = 0; i < (int)frames_out; i++)
++        {
++            double x = (double)i * VOICE_FRAME / frames_out;
++            int i0 = (int)x, i1 = min( i0 + 1, VOICE_FRAME - 1 );
++            short v = (short)( pcm[i0] + ( pcm[i1] - pcm[i0] ) * ( x - i0 ) );
++            int k;
++            for (k = 0; k < ch; k++) out[i * ch + k] = v;
++        }
++    hr = IDirectSoundBuffer_Lock( s->dsb, pos, bytes, &p1, &l1, &p2, &l2, 0 );
++    if (hr == DS_OK)
++    {
++        memcpy( p1, out, l1 );
++        if (p2) memcpy( p2, (BYTE *)out + l1, l2 );
++        IDirectSoundBuffer_Unlock( s->dsb, p1, l1, p2, l2 );
++        s->wpos = ( pos + bytes ) % s->bufsize;
++    }
++    free( out );
++}
++
++static DWORD WINAPI play_thread( void *param )
++{
++    vclient_t *c = param;
++    DWORD next = GetTickCount();
++
++    for (;;)
++    {
++        struct speaker *s, *snext;
++        int mix[VOICE_FRAME] = { 0 }, i, out_peak = 0;
++        BOOL any = FALSE;
++        short out[VOICE_FRAME];
++        int wait = (int)( next - GetTickCount() );
++        double gain;
++        DWORD now, period;
++
++        if (wait > 0 && WaitForSingleObject( c->stop, wait ) == WAIT_OBJECT_0) break;
++        next += VOICE_FRAME_MS;
++        if ((int)( GetTickCount() - next ) > 200) next = GetTickCount();
++        if (WaitForSingleObject( c->stop, 0 ) == WAIT_OBJECT_0) break;
++
++        EnterCriticalSection( &c->cs );
++        if (c->state != CS_CONNECTED) { LeaveCriticalSection( &c->cs ); break; }
++        now = GetTickCount();
++        /* how many frames to wait for before a voice starts: the quality asked for and the room for jitter */
++        {
++            int prime = 2 + ( c->desc.dwBufferQuality ? c->desc.dwBufferQuality : 33 ) / 34;
++            gain = ( c->cfg.dwFlags & ( DVCLIENTCONFIG_PLAYBACKMUTE | DVCLIENTCONFIG_MUTEGLOBAL ) ) ? 0.0 :
++                   gain_of( c->cfg.lPlaybackVolume );
++
++            LIST_FOR_EACH_ENTRY_SAFE( s, snext, &c->speakers, struct speaker, entry )
++            {
++                short pcm[VOICE_FRAME];
++                BOOL have = FALSE;
++
++                if (!s->speaking && s->count >= prime)
++                {
++                    struct nitem *item = nitem_new( DVMSGID_PLAYERVOICESTART );
++                    s->speaking = TRUE;
++                    if (item)
++                    {
++                        struct vplayer *p = find_player( c, s->id );
++                        item->m.start.dwSize = sizeof(item->m.start);
++                        item->m.start.dvidSourcePlayerID = s->id;
++                        item->m.start.pvPlayerContext = p ? p->context : NULL;
++                        notifier_post( &c->nt, item );
++                    }
++                }
++                if (s->speaking && s->count > 0)
++                {
++                    memcpy( pcm, s->queue[s->head], sizeof(pcm) );
++                    s->head = ( s->head + 1 ) % SPK_QUEUE;
++                    s->count--;
++                    have = TRUE;
++                    s->peak = max( s->peak, peak_level( pcm, VOICE_FRAME ) );
++                }
++                if (s->speaking && !have && now - s->last_rx > 250)
++                {
++                    struct nitem *item = nitem_new( DVMSGID_PLAYERVOICESTOP );
++                    s->speaking = FALSE;
++                    if (item)
++                    {
++                        struct vplayer *p = find_player( c, s->id );
++                        item->m.stop.dwSize = sizeof(item->m.stop);
++                        item->m.stop.dvidSourcePlayerID = s->id;
++                        item->m.stop.pvPlayerContext = p ? p->context : NULL;
++                        notifier_post( &c->nt, item );
++                    }
++                }
++                if (s->dsb)
++                {
++                    if (gain != 1.0 && have) for (i = 0; i < VOICE_FRAME; i++) pcm[i] = (short)( pcm[i] * gain );
++                    write_3d( s, pcm, have );
++                }
++                else if (have)
++                {
++                    for (i = 0; i < VOICE_FRAME; i++) mix[i] += pcm[i];
++                    any = TRUE;
++                }
++                if (!s->speaking && !s->count && !s->dsb && !find_player( c, s->id ) && s->id)
++                {
++                    list_remove( &s->entry );
++                    free_speaker( s );
++                }
++            }
++        }
++        if (any)
++        {
++            for (i = 0; i < VOICE_FRAME; i++) out[i] = (short)max( -32768, min( 32767, (int)( mix[i] * gain ) ) );
++            out_peak = peak_level( out, VOICE_FRAME );
++            c->out_peak_period = max( c->out_peak_period, out_peak );
++            LeaveCriticalSection( &c->cs );
++            adev_write( c->adev, out );
++            EnterCriticalSection( &c->cs );
++        }
++
++        period = c->cfg.dwNotifyPeriod;
++        if (period && GetTickCount() - c->out_level_tick >= period)
++        {
++            c->out_level_tick = GetTickCount();
++            if (notifier_wants( &c->nt, DVMSGID_OUTPUTLEVEL ))
++            {
++                struct nitem *item = nitem_new( DVMSGID_OUTPUTLEVEL );
++                if (item)
++                {
++                    item->m.output.dwSize = sizeof(item->m.output);
++                    item->m.output.dwPeakLevel = c->out_peak_period;
++                    item->m.output.lOutputVolume = c->cfg.lPlaybackVolume;
++                    item->m.output.pvLocalPlayerContext = local_ctx( c );
++                    notifier_post( &c->nt, item );
++                }
++            }
++            c->out_peak_period = 0;
++            LIST_FOR_EACH_ENTRY( s, &c->speakers, struct speaker, entry )
++            {
++                if (s->peak && notifier_wants( &c->nt, DVMSGID_PLAYEROUTPUTLEVEL ))
++                {
++                    struct nitem *item = nitem_new( DVMSGID_PLAYEROUTPUTLEVEL );
++                    struct vplayer *p = find_player( c, s->id );
++                    if (item)
++                    {
++                        item->m.playeroutput.dwSize = sizeof(item->m.playeroutput);
++                        item->m.playeroutput.dvidSourcePlayerID = s->id;
++                        item->m.playeroutput.dwPeakLevel = s->peak;
++                        item->m.playeroutput.pvPlayerContext = p ? p->context : NULL;
++                        notifier_post( &c->nt, item );
++                    }
++                }
++                s->peak = 0;
++            }
++        }
++        LeaveCriticalSection( &c->cs );
++    }
++    return 0;
++}
++
++static void stop_audio( vclient_t *c )
++{
++    HANDLE cap, play;
++
++    SetEvent( c->stop );
++    EnterCriticalSection( &c->cs );
++    cap = c->capture_thread; play = c->play_thread;
++    c->capture_thread = c->play_thread = NULL;
++    LeaveCriticalSection( &c->cs );
++    if (cap) { WaitForSingleObject( cap, 5000 ); CloseHandle( cap ); }
++    if (play) { WaitForSingleObject( play, 5000 ); CloseHandle( play ); }
++    if (c->adev) { adev_destroy( c->adev ); c->adev = NULL; }
++}
++
++static void clear_session( vclient_t *c )
++{
++    struct vplayer *p, *pn;
++    struct speaker *s, *sn;
++
++    EnterCriticalSection( &c->cs );
++    LIST_FOR_EACH_ENTRY_SAFE( p, pn, &c->players, struct vplayer, entry ) { list_remove( &p->entry ); free( p ); }
++    LIST_FOR_EACH_ENTRY_SAFE( s, sn, &c->speakers, struct speaker, entry ) { list_remove( &s->entry ); free_speaker( s ); }
++    free( c->targets );
++    c->targets = NULL;
++    c->ntargets = 0;
++    c->targets_set = c->server_targets = FALSE;
++    c->recording = FALSE;
++    LeaveCriticalSection( &c->cs );
++}
++
++/* ---- the host of the voice session changes ---- */
++
++static DWORD WINAPI hello_thread( void *param )
++{
++    vclient_t *c = param;
++    int tries;
++
++    /* the new host may not have its voice server up yet: ask again until it answers */
++    for (tries = 0; tries < 20; tries++)
++    {
++        struct vm_hello h;
++        DWORD wait;
++
++        EnterCriticalSection( &c->cs );
++        if (c->state != CS_CONNECTED) { LeaveCriticalSection( &c->cs ); return 0; }
++        vm_init( &h.h, VM_HELLO );
++        h.version = VOICE_VERSION;
++        h.flags = c->half_duplex ? DVPLAYERCAPS_HALFDUPLEX : 0;
++        ResetEvent( c->welcome );
++        c->welcome_hr = DVERR_TIMEOUT;
++        send_to_host( c, &h, sizeof(h) );
++        LeaveCriticalSection( &c->cs );
++        wait = WaitForSingleObject( c->welcome, 600 );
++        if (wait == WAIT_OBJECT_0 && !c->welcome_hr) return 0;
++    }
++    EnterCriticalSection( &c->cs );
++    if (c->state == CS_CONNECTED)
++    {
++        c->state = CS_LOST;
++        SetEvent( c->stop );
++        post_simple( c, DVMSGID_SESSIONLOST, DVERR_SESSIONLOST );
++    }
++    LeaveCriticalSection( &c->cs );
++    return 0;
++}
++
++static DWORD WINAPI migrate_thread( void *param )
++{
++    vclient_t *c = param;
++    DVSESSIONDESC desc;
++    DWORD newhost;
++    struct nitem *item;
++    BOOL me;
++
++    EnterCriticalSection( &c->cs );
++    desc = c->desc;
++    newhost = c->host;
++    me = newhost == c->local;
++    LeaveCriticalSection( &c->cs );
++
++    item = nitem_new( DVMSGID_HOSTMIGRATED );
++    if (!item) return 0;
++    item->m.hostmigrated.dwSize = sizeof(item->m.hostmigrated);
++    item->m.hostmigrated.dvidNewHostID = newhost;
++
++    if (me)
++    {
++        /* this computer is the voice host now: the application chooses the handler of the server it gets */
++        struct nitem *setup = nitem_new( DVMSGID_LOCALHOSTSETUP );
++        IDirectPlayVoiceServer *srv = NULL;
++        IUnknown *obj;
++
++        if (setup)
++        {
++            setup->done = CreateEventW( NULL, FALSE, FALSE, NULL );
++            setup->m.localhost.dwSize = sizeof(setup->m.localhost);
++            EnterCriticalSection( &c->nt.cs );
++            list_add_tail( &c->nt.queue, &setup->entry );
++            LeaveCriticalSection( &c->nt.cs );
++            SetEvent( c->nt.event );
++            WaitForSingleObject( setup->done, 10000 );
++            CloseHandle( setup->done );
++            if (setup->m.localhost.pMessageHandler)
++            {
++                obj = c->tr.obj;
++                if (SUCCEEDED( vserver_create_internal( setup->m.localhost.pMessageHandler, setup->m.localhost.pvContext,
++                                                        obj, &desc, &srv ) ))
++                    item->m.hostmigrated.pdvServerInterface = srv;
++            }
++            free( setup );
++        }
++    }
++    notifier_post( &c->nt, item );
++
++    hello_thread( c );
++    return 0;
++}
++
++static void CALLBACK client_event( void *ctx, DWORD event, DWORD id )
++{
++    vclient_t *c = ctx;
++
++    EnterCriticalSection( &c->cs );
++    if (c->state != CS_CONNECTED && c->state != CS_CONNECTING) { LeaveCriticalSection( &c->cs ); return; }
++    switch (event)
++    {
++    case TE_PLAYER_LEFT:
++    {
++        struct vplayer *p = find_player( c, id );
++        struct speaker *s = find_speaker( c, id );
++        if (p)
++        {
++            list_remove( &p->entry );
++            post_delete( c, p );
++            free( p );
++        }
++        if (s && !s->dsb) { list_remove( &s->entry ); free_speaker( s ); }
++        break;
++    }
++    case TE_SESSION_LOST:
++        if (c->state == CS_CONNECTED)
++        {
++            c->state = CS_LOST;
++            SetEvent( c->stop );
++            post_simple( c, DVMSGID_SESSIONLOST, DVERR_CONNECTIONLOST );
++        }
++        else SetEvent( c->welcome );
++        break;
++    case TE_HOST_CHANGED:
++        if (c->state != CS_CONNECTED) break;
++        if (c->desc.dwFlags & DVSESSION_NOHOSTMIGRATION)
++        {
++            c->state = CS_LOST;
++            SetEvent( c->stop );
++            post_simple( c, DVMSGID_SESSIONLOST, DVERR_SESSIONLOST );
++        }
++        else
++        {
++            HANDLE old = c->migrate_thread;
++            c->host = id;
++            if (old) CloseHandle( old );
++            c->migrate_thread = CreateThread( NULL, 0, migrate_thread, c, 0, NULL );
++        }
++        break;
++    }
++    LeaveCriticalSection( &c->cs );
++}
++
++/* ---- the interface ---- */
++
+ static HRESULT WINAPI dpvclient_QueryInterface(IDirectPlayVoiceClient *iface, REFIID riid, void **ppv)
+ {
+     if (IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IDirectPlayVoiceClient))
+@@ -71,7 +874,7 @@
+ 
+ static ULONG WINAPI dpvclient_AddRef(IDirectPlayVoiceClient *iface)
+ {
+-    IDirectPlayVoiceClientImpl *This = impl_from_IDirectPlayVoiceClient(iface);
++    vclient_t *This = impl_from_IDirectPlayVoiceClient(iface);
+     ULONG ref = InterlockedIncrement(&This->ref);
+ 
+     TRACE("(%p) ref=%lu\n", This, ref);
+@@ -79,16 +882,44 @@
+     return ref;
+ }
+ 
++static HRESULT do_disconnect( vclient_t *This )
++{
++    struct vm_hdr bye;
++    HANDLE mig;
++
++    EnterCriticalSection( &This->cs );
++    if (This->state == CS_CONNECTED)
++    {
++        vm_init( &bye, VM_BYE );
++        send_to_host( This, &bye, sizeof(bye) );
++    }
++    This->state = CS_IDLE;
++    mig = This->migrate_thread;
++    This->migrate_thread = NULL;
++    LeaveCriticalSection( &This->cs );
++    SetEvent( This->welcome );
++    stop_audio( This );
++    if (mig) { WaitForSingleObject( mig, 12000 ); CloseHandle( mig ); }
++    clear_session( This );
++    return S_OK;
++}
++
+ static ULONG WINAPI dpvclient_Release(IDirectPlayVoiceClient *iface)
+ {
+-    IDirectPlayVoiceClientImpl *This = impl_from_IDirectPlayVoiceClient(iface);
++    vclient_t *This = impl_from_IDirectPlayVoiceClient(iface);
+     ULONG ref = InterlockedDecrement(&This->ref);
+ 
+     TRACE("(%p) ref=%lu\n", This, ref);
+ 
+     if (!ref)
+     {
+-        HeapFree(GetProcessHeap(), 0, This);
++        if (This->state != CS_IDLE) do_disconnect( This );
++        transport_close( &This->tr );
++        notifier_destroy( &This->nt );
++        CloseHandle( This->welcome );
++        CloseHandle( This->stop );
++        DeleteCriticalSection( &This->cs );
++        free( This );
+     }
+     return ref;
+ }
+@@ -96,109 +927,416 @@
+ static HRESULT WINAPI dpvclient_Initialize(IDirectPlayVoiceClient *iface,LPUNKNOWN pVoid, PDVMESSAGEHANDLER pMessageHandler,
+                                 void *pUserContext, DWORD *pdwMessageMask, DWORD dwMessageMaskElements)
+ {
+-    IDirectPlayVoiceClientImpl *This = impl_from_IDirectPlayVoiceClient(iface);
+-    FIXME("%p %p %p %p %p %ld\n", This, pVoid, pMessageHandler, pUserContext,pdwMessageMask, dwMessageMaskElements);
+-    return E_NOTIMPL;
++    vclient_t *This = impl_from_IDirectPlayVoiceClient(iface);
++    HRESULT hr;
++    DWORD flags;
++
++    TRACE("%p %p %p %p %p %ld\n", This, pVoid, pMessageHandler, pUserContext,pdwMessageMask, dwMessageMaskElements);
++
++    if (This->initialized) return DVERR_INITIALIZED;
++    if (!pMessageHandler) return DVERR_NOCALLBACK;
++    if (!pVoid) return DVERR_NOTRANSPORT;
++    hr = notifier_set_mask( &This->nt, pdwMessageMask, dwMessageMaskElements, TRUE );
++    if (FAILED( hr )) return hr;
++    hr = transport_open( &This->tr, pVoid, This, client_recv, client_event );
++    if (FAILED( hr )) return hr;
++    transport_info( &This->tr, &This->local, &This->host, &This->flags );
++    This->nt.handler = pMessageHandler;
++    This->nt.ctx = pUserContext;
++    notifier_start( &This->nt );
++    (void)flags;
++    This->initialized = TRUE;
++    return S_OK;
++}
++
++static DWORD WINAPI connect_thread( void *param );
++
++struct connect_args { vclient_t *c; BOOL sync; HRESULT hr; HANDLE thread; };
++
++static HRESULT do_connect( vclient_t *This )
++{
++    DWORD flags, waited = 0;
++    HRESULT hr;
++    struct vm_hello h;
++
++    hr = transport_info( &This->tr, &This->local, &This->host, &flags );
++    if (FAILED( hr )) return DVERR_TRANSPORTNOSESSION;
++    if (!This->local) return DVERR_TRANSPORTNOSESSION;
++
++    /* the devices first: a session that cannot be heard in is no use */
++    This->adev = adev_create();
++    if (!This->adev) return DVERR_OUTOFMEMORY;
++    hr = adev_open_playback( This->adev );
++    if (FAILED( hr ))
++    {
++        adev_destroy( This->adev ); This->adev = NULL;
++        return hr;
++    }
++    This->half_duplex = FAILED( adev_open_capture( This->adev ) );
++
++    ResetEvent( This->stop );
++    ResetEvent( This->welcome );
++    This->welcome_hr = DVERR_TIMEOUT;
++    vm_init( &h.h, VM_HELLO );
++    h.version = VOICE_VERSION;
++    h.flags = This->half_duplex ? DVPLAYERCAPS_HALFDUPLEX : 0;
++    while (waited < CONNECT_TIMEOUT)
++    {
++        send_to_host( This, &h, sizeof(h) );
++        if (WaitForSingleObject( This->welcome, 1500 ) == WAIT_OBJECT_0) break;
++        waited += 1500;
++    }
++    if (This->state != CS_CONNECTING) hr = DVERR_CONNECTABORTED;
++    else hr = This->welcome_hr;
++    if (hr == S_OK)
++    {
++        EnterCriticalSection( &This->cs );
++        This->state = CS_CONNECTED;
++        LeaveCriticalSection( &This->cs );
++        This->capture_thread = This->half_duplex ? NULL : CreateThread( NULL, 0, capture_thread, This, 0, NULL );
++        This->play_thread = CreateThread( NULL, 0, play_thread, This, 0, NULL );
++        return This->half_duplex ? DV_HALFDUPLEX : S_OK;
++    }
++    EnterCriticalSection( &This->cs );
++    This->state = CS_IDLE;
++    LeaveCriticalSection( &This->cs );
++    if (This->adev) { adev_destroy( This->adev ); This->adev = NULL; }
++    clear_session( This );
++    return hr == DVERR_TIMEOUT || hr == DVERR_NOVOICESESSION ? DVERR_NOVOICESESSION : hr;
++}
++
++static DWORD WINAPI connect_thread( void *param )
++{
++    struct connect_args *a = param;
++    vclient_t *This = a->c;
++    HRESULT hr = do_connect( This );
++    post_simple( This, DVMSGID_CONNECTRESULT, hr );
++    free( a );
++    return 0;
+ }
+ 
+ static HRESULT WINAPI dpvclient_Connect(IDirectPlayVoiceClient *iface, PDVSOUNDDEVICECONFIG pSoundDeviceConfig,
+                                 PDVCLIENTCONFIG pdvClientConfig, DWORD dwFlags)
+ {
+-    IDirectPlayVoiceClientImpl *This = impl_from_IDirectPlayVoiceClient(iface);
+-    FIXME("%p %p %p %ld\n", This, pSoundDeviceConfig, pdvClientConfig, dwFlags);
+-    return E_NOTIMPL;
++    vclient_t *This = impl_from_IDirectPlayVoiceClient(iface);
++    HRESULT hr;
++
++    TRACE("%p %p %p %ld\n", This, pSoundDeviceConfig, pdvClientConfig, dwFlags);
++
++    if (!This->initialized) return DVERR_NOTINITIALIZED;
++    if (dwFlags & ~DVFLAGS_SYNC) return DVERR_INVALIDFLAGS;
++    if (!pSoundDeviceConfig) return DVERR_INVALIDPOINTER;
++    if (pSoundDeviceConfig->dwSize != sizeof(*pSoundDeviceConfig)) return DVERR_INVALIDPARAM;
++    hr = check_client_config( pdvClientConfig );
++    if (FAILED( hr )) return hr;
++
++    EnterCriticalSection( &This->cs );
++    if (This->state == CS_CONNECTED) { LeaveCriticalSection( &This->cs ); return DVERR_CONNECTED; }
++    if (This->state == CS_CONNECTING) { LeaveCriticalSection( &This->cs ); return DVERR_ALREADYPENDING; }
++    This->state = CS_CONNECTING;
++    This->sdc = *pSoundDeviceConfig;
++    This->cfg = *pdvClientConfig;
++    if (This->cfg.lRecordVolume == DVRECORDVOLUME_LAST) This->cfg.lRecordVolume = 0;
++    This->cfg.dwSize = sizeof(This->cfg);
++    This->noise = 0;
++    This->hangover = 0;
++    LeaveCriticalSection( &This->cs );
++
++    if (dwFlags & DVFLAGS_SYNC)
++        return do_connect( This );
++    {
++        struct connect_args *a = calloc( 1, sizeof(*a) );
++        HANDLE t;
++        if (!a) { This->state = CS_IDLE; return DVERR_OUTOFMEMORY; }
++        a->c = This;
++        t = CreateThread( NULL, 0, connect_thread, a, 0, NULL );
++        CloseHandle( t );
++    }
++    return DV_PENDING;
++}
++
++static DWORD WINAPI disconnect_thread( void *param )
++{
++    struct connect_args *a = param;
++    vclient_t *This = a->c;
++    do_disconnect( This );
++    post_simple( This, DVMSGID_DISCONNECTRESULT, S_OK );
++    free( a );
++    return 0;
+ }
+ 
+ static HRESULT WINAPI dpvclient_Disconnect(IDirectPlayVoiceClient *iface, DWORD dwFlags)
+ {
+-    IDirectPlayVoiceClientImpl *This = impl_from_IDirectPlayVoiceClient(iface);
+-    FIXME("%p %ld\n", This, dwFlags);
+-    return E_NOTIMPL;
++    vclient_t *This = impl_from_IDirectPlayVoiceClient(iface);
++
++    TRACE("%p %ld\n", This, dwFlags);
++
++    if (!This->initialized) return DVERR_NOTINITIALIZED;
++    if (dwFlags & ~DVFLAGS_SYNC) return DVERR_INVALIDFLAGS;
++    if (This->state == CS_IDLE) return DVERR_NOTCONNECTED;
++    if (dwFlags & DVFLAGS_SYNC) return do_disconnect( This );
++    {
++        struct connect_args *a = calloc( 1, sizeof(*a) );
++        HANDLE t;
++        if (!a) return DVERR_OUTOFMEMORY;
++        a->c = This;
++        t = CreateThread( NULL, 0, disconnect_thread, a, 0, NULL );
++        CloseHandle( t );
++    }
++    return DV_PENDING;
+ }
+ 
+ static HRESULT WINAPI dpvclient_GetSessionDesc(IDirectPlayVoiceClient *iface, PDVSESSIONDESC pvSessionDesc)
+ {
+-    IDirectPlayVoiceClientImpl *This = impl_from_IDirectPlayVoiceClient(iface);
+-    FIXME("%p %p\n", This, pvSessionDesc);
+-    return E_NOTIMPL;
++    vclient_t *This = impl_from_IDirectPlayVoiceClient(iface);
++
++    TRACE("%p %p\n", This, pvSessionDesc);
++
++    if (!pvSessionDesc) return DVERR_INVALIDPOINTER;
++    if (pvSessionDesc->dwSize != sizeof(*pvSessionDesc)) return DVERR_INVALIDPARAM;
++    if (!This->initialized) return DVERR_NOTINITIALIZED;
++    if (This->state != CS_CONNECTED) return DVERR_NOTCONNECTED;
++    EnterCriticalSection( &This->cs );
++    *pvSessionDesc = This->desc;
++    LeaveCriticalSection( &This->cs );
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI dpvclient_GetClientConfig(IDirectPlayVoiceClient *iface, PDVCLIENTCONFIG pClientConfig)
+ {
+-    IDirectPlayVoiceClientImpl *This = impl_from_IDirectPlayVoiceClient(iface);
+-    FIXME("%p %p\n", This, pClientConfig);
+-    return E_NOTIMPL;
++    vclient_t *This = impl_from_IDirectPlayVoiceClient(iface);
++
++    TRACE("%p %p\n", This, pClientConfig);
++
++    if (!pClientConfig) return DVERR_INVALIDPOINTER;
++    if (pClientConfig->dwSize != sizeof(*pClientConfig)) return DVERR_INVALIDPARAM;
++    if (!This->initialized) return DVERR_NOTINITIALIZED;
++    if (This->state != CS_CONNECTED) return DVERR_NOTCONNECTED;
++    EnterCriticalSection( &This->cs );
++    *pClientConfig = This->cfg;
++    LeaveCriticalSection( &This->cs );
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI dpvclient_SetClientConfig(IDirectPlayVoiceClient *iface, PDVCLIENTCONFIG pClientConfig)
+ {
+-    IDirectPlayVoiceClientImpl *This = impl_from_IDirectPlayVoiceClient(iface);
+-    FIXME("%p %p\n", This, pClientConfig);
+-    return E_NOTIMPL;
++    vclient_t *This = impl_from_IDirectPlayVoiceClient(iface);
++    HRESULT hr;
++
++    TRACE("%p %p\n", This, pClientConfig);
++
++    if (!This->initialized) return DVERR_NOTINITIALIZED;
++    hr = check_client_config( pClientConfig );
++    if (FAILED( hr )) return hr;
++    if (This->state != CS_CONNECTED) return DVERR_NOTCONNECTED;
++    EnterCriticalSection( &This->cs );
++    {
++        LONG rec = pClientConfig->lRecordVolume == DVRECORDVOLUME_LAST ? This->cfg.lRecordVolume : pClientConfig->lRecordVolume;
++        This->cfg = *pClientConfig;
++        This->cfg.lRecordVolume = rec;
++    }
++    LeaveCriticalSection( &This->cs );
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI dpvclient_GetCaps(IDirectPlayVoiceClient *iface, PDVCAPS pCaps)
+ {
+-    IDirectPlayVoiceClientImpl *This = impl_from_IDirectPlayVoiceClient(iface);
+-    FIXME("%p %p\n", This, pCaps);
+-    return E_NOTIMPL;
++    vclient_t *This = impl_from_IDirectPlayVoiceClient(iface);
++
++    TRACE("%p %p\n", This, pCaps);
++
++    if (!pCaps) return DVERR_INVALIDPOINTER;
++    if (pCaps->dwSize != sizeof(*pCaps)) return DVERR_INVALIDPARAM;
++    if (!This->initialized) return DVERR_NOTINITIALIZED;
++    pCaps->dwFlags = 0;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI dpvclient_GetCompressionTypes(IDirectPlayVoiceClient *iface, void *pData,
+                                 DWORD *pdwDataSize, DWORD *pdwNumElements, DWORD dwFlags)
+ {
+-    IDirectPlayVoiceClientImpl *This = impl_from_IDirectPlayVoiceClient(iface);
+-    FIXME("%p %p %p %p %ld semi-stub\n", This, pData, pdwDataSize, pdwNumElements, dwFlags);
++    vclient_t *This = impl_from_IDirectPlayVoiceClient(iface);
++    TRACE("%p %p %p %p %ld\n", This, pData, pdwDataSize, pdwNumElements, dwFlags);
+     return DPVOICE_GetCompressionTypes(pData, pdwDataSize, pdwNumElements, dwFlags);
+ }
+ 
+ static HRESULT WINAPI dpvclient_SetTransmitTargets(IDirectPlayVoiceClient *iface, PDVID pdvIDTargets,
+                                 DWORD dwNumTargets, DWORD dwFlags)
+ {
+-    IDirectPlayVoiceClientImpl *This = impl_from_IDirectPlayVoiceClient(iface);
+-    FIXME("%p %p %ld %ld\n", This, pdvIDTargets, dwNumTargets, dwFlags);
+-    return E_NOTIMPL;
++    vclient_t *This = impl_from_IDirectPlayVoiceClient(iface);
++    HRESULT hr = S_OK;
++    DWORD i;
++
++    TRACE("%p %p %ld %ld\n", This, pdvIDTargets, dwNumTargets, dwFlags);
++
++    if (!This->initialized) return DVERR_NOTINITIALIZED;
++    if (dwFlags) return DVERR_INVALIDFLAGS;
++    if (dwNumTargets && !pdvIDTargets) return DVERR_INVALIDPOINTER;
++    if (dwNumTargets > 64) return DVERR_INVALIDPARAM;
++    if (This->state != CS_CONNECTED) return DVERR_NOTCONNECTED;
++
++    EnterCriticalSection( &This->cs );
++    if (This->desc.dwFlags & DVSESSION_SERVERCONTROLTARGET) hr = DVERR_NOTALLOWED;
++    else
++    {
++        for (i = 0; i < dwNumTargets; i++)
++        {
++            DVID t = pdvIDTargets[i];
++            if (t == DVID_ALLPLAYERS) continue;
++            if (t == DVID_REMAINING || t == DVID_SERVERPLAYER) { hr = DVERR_INVALIDTARGET; break; }
++            /* a player of the session, or a group of the DirectPlay session (a client of a client/server
++             * session does not see the others: the server checks) */
++            if (!find_player( This, t ) && !transport_is_group( &This->tr, t ) && !( This->flags & TF_CLIENT_OBJECT ))
++            { hr = DVERR_INVALIDTARGET; break; }
++        }
++        if (hr == S_OK)
++        {
++            free( This->targets );
++            This->targets = dwNumTargets ? malloc( dwNumTargets * sizeof(DVID) ) : NULL;
++            if (This->targets) memcpy( This->targets, pdvIDTargets, dwNumTargets * sizeof(DVID) );
++            This->ntargets = This->targets ? dwNumTargets : 0;
++            This->targets_set = TRUE;
++            This->server_targets = FALSE;
++        }
++    }
++    LeaveCriticalSection( &This->cs );
++    return hr;
+ }
+ 
+ static HRESULT WINAPI dpvclient_GetTransmitTargets(IDirectPlayVoiceClient *iface, PDVID pdvIDTargets,
+                                 DWORD *pdwNumTargets, DWORD dwFlags)
+ {
+-    IDirectPlayVoiceClientImpl *This = impl_from_IDirectPlayVoiceClient(iface);
+-    FIXME("%p %p %ld\n", This, pdwNumTargets, dwFlags);
+-    return E_NOTIMPL;
++    vclient_t *This = impl_from_IDirectPlayVoiceClient(iface);
++    HRESULT hr = S_OK;
++    DWORD n;
++
++    TRACE("%p %p %p %ld\n", This, pdvIDTargets, pdwNumTargets, dwFlags);
++
++    if (!This->initialized) return DVERR_NOTINITIALIZED;
++    if (dwFlags) return DVERR_INVALIDFLAGS;
++    if (!pdwNumTargets) return DVERR_INVALIDPOINTER;
++    if (This->state != CS_CONNECTED) return DVERR_NOTCONNECTED;
++
++    EnterCriticalSection( &This->cs );
++    n = This->targets_set ? This->ntargets : 1;
++    if (*pdwNumTargets < n || ( n && !pdvIDTargets )) hr = DVERR_BUFFERTOOSMALL;
++    else if (!This->targets_set) pdvIDTargets[0] = DVID_ALLPLAYERS;
++    else if (n) memcpy( pdvIDTargets, This->targets, n * sizeof(DVID) );
++    *pdwNumTargets = n;
++    LeaveCriticalSection( &This->cs );
++    return hr;
+ }
+ 
+ static HRESULT WINAPI dpvclient_Create3DSoundBuffer(IDirectPlayVoiceClient *iface, DVID dvID,
+                                 LPDIRECTSOUNDBUFFER lpdsSourceBuffer, DWORD dwPriority, DWORD dwFlags,
+                                 LPDIRECTSOUND3DBUFFER *lpUserBuffer)
+ {
+-    IDirectPlayVoiceClientImpl *This = impl_from_IDirectPlayVoiceClient(iface);
+-    FIXME("%p %ld %p %ld %ld %p\n", This, dvID, lpdsSourceBuffer, dwPriority, dwFlags, lpUserBuffer);
+-    return E_NOTIMPL;
++    vclient_t *This = impl_from_IDirectPlayVoiceClient(iface);
++    struct speaker *s;
++    IDirectSound3DBuffer *b3d = NULL;
++    DSBCAPS caps = { sizeof(caps) };
++    HRESULT hr;
++
++    TRACE("%p %ld %p %ld %ld %p\n", This, dvID, lpdsSourceBuffer, dwPriority, dwFlags, lpUserBuffer);
++
++    if (!This->initialized) return DVERR_NOTINITIALIZED;
++    if (!lpdsSourceBuffer || !lpUserBuffer) return DVERR_INVALIDPOINTER;
++    if (This->state != CS_CONNECTED) return DVERR_NOTCONNECTED;
++
++    hr = IDirectSoundBuffer_QueryInterface( lpdsSourceBuffer, &IID_IDirectSound3DBuffer, (void **)&b3d );
++    if (FAILED( hr )) return DVERR_NO3DSOUND;
++    hr = IDirectSoundBuffer_GetCaps( lpdsSourceBuffer, &caps );
++    if (FAILED( hr )) { IDirectSound3DBuffer_Release( b3d ); return DVERR_INVALIDBUFFER; }
++
++    EnterCriticalSection( &This->cs );
++    if (!find_player( This, dvID ))
++        hr = DVERR_INVALIDPLAYER;
++    else if ((s = find_speaker( This, dvID )) && s->dsb)
++        hr = DVERR_ALREADYBUFFERED;
++    else
++    {
++        if (!s)
++        {
++            s = calloc( 1, sizeof(*s) );
++            if (s) { s->id = dvID; list_add_tail( &This->speakers, &s->entry ); }
++        }
++        if (!s) hr = DVERR_OUTOFMEMORY;
++        else
++        {
++            DWORD sz = sizeof(s->fmt);
++            IDirectSoundBuffer_GetFormat( lpdsSourceBuffer, &s->fmt, sz, &sz );
++            s->bufsize = caps.dwBufferBytes;
++            s->dsb = lpdsSourceBuffer;
++            IDirectSoundBuffer_AddRef( s->dsb );
++            s->ds3d = b3d;
++            IDirectSound3DBuffer_AddRef( b3d );
++            s->playing = FALSE;
++            *lpUserBuffer = b3d;
++            hr = S_OK;
++        }
++    }
++    LeaveCriticalSection( &This->cs );
++    if (FAILED( hr )) IDirectSound3DBuffer_Release( b3d );
++    return hr;
+ }
+ 
+ static HRESULT WINAPI dpvclient_Delete3DSoundBuffer(IDirectPlayVoiceClient *iface, DVID dvID, LPDIRECTSOUND3DBUFFER *lpUserBuffer)
+ {
+-    IDirectPlayVoiceClientImpl *This = impl_from_IDirectPlayVoiceClient(iface);
+-    FIXME("%p %ld %p\n", This, dvID, lpUserBuffer);
+-    return E_NOTIMPL;
++    vclient_t *This = impl_from_IDirectPlayVoiceClient(iface);
++    struct speaker *s;
++    HRESULT hr = S_OK;
++
++    TRACE("%p %ld %p\n", This, dvID, lpUserBuffer);
++
++    if (!This->initialized) return DVERR_NOTINITIALIZED;
++    if (!lpUserBuffer) return DVERR_INVALIDPOINTER;
++    if (This->state != CS_CONNECTED) return DVERR_NOTCONNECTED;
++
++    EnterCriticalSection( &This->cs );
++    if (!find_player( This, dvID )) hr = DVERR_INVALIDPLAYER;
++    else if (!( s = find_speaker( This, dvID ) ) || !s->dsb) hr = DVERR_NOTBUFFERED;
++    else
++    {
++        IDirectSoundBuffer_Stop( s->dsb );
++        IDirectSoundBuffer_Release( s->dsb );
++        s->dsb = NULL;
++        if (s->ds3d) { IDirectSound3DBuffer_Release( s->ds3d ); s->ds3d = NULL; }
++        s->playing = FALSE;
++        if (*lpUserBuffer) { IDirectSound3DBuffer_Release( *lpUserBuffer ); *lpUserBuffer = NULL; }
++    }
++    LeaveCriticalSection( &This->cs );
++    return hr;
+ }
+ 
+ static HRESULT WINAPI dpvclient_SetNotifyMask(IDirectPlayVoiceClient *iface, DWORD *pdwMessageMask, DWORD dwMessageMaskElements)
+ {
+-    IDirectPlayVoiceClientImpl *This = impl_from_IDirectPlayVoiceClient(iface);
+-    FIXME("%p %p %ld\n", This, pdwMessageMask, dwMessageMaskElements);
+-    return E_NOTIMPL;
++    vclient_t *This = impl_from_IDirectPlayVoiceClient(iface);
++
++    TRACE("%p %p %ld\n", This, pdwMessageMask, dwMessageMaskElements);
++
++    if (!This->initialized) return DVERR_NOTINITIALIZED;
++    return notifier_set_mask( &This->nt, pdwMessageMask, dwMessageMaskElements, FALSE );
+ }
+ 
+ static HRESULT WINAPI dpvclient_GetSoundDeviceConfig(IDirectPlayVoiceClient *iface, PDVSOUNDDEVICECONFIG pSoundDeviceConfig,
+                                 DWORD *pdwSize)
+ {
+-    IDirectPlayVoiceClientImpl *This = impl_from_IDirectPlayVoiceClient(iface);
+-    FIXME("%p %p %p\n", This, pSoundDeviceConfig, pdwSize);
+-    return E_NOTIMPL;
+-}
++    vclient_t *This = impl_from_IDirectPlayVoiceClient(iface);
+ 
++    TRACE("%p %p %p\n", This, pSoundDeviceConfig, pdwSize);
++
++    if (!pdwSize) return DVERR_INVALIDPOINTER;
++    if (!This->initialized) return DVERR_NOTINITIALIZED;
++    if (This->state != CS_CONNECTED) return DVERR_NOTCONNECTED;
++    if (*pdwSize < sizeof(*pSoundDeviceConfig) || !pSoundDeviceConfig)
++    {
++        *pdwSize = sizeof(*pSoundDeviceConfig);
++        return DVERR_BUFFERTOOSMALL;
++    }
++    *pSoundDeviceConfig = This->sdc;
++    *pdwSize = sizeof(*pSoundDeviceConfig);
++    return S_OK;
++}
+ 
+ static const IDirectPlayVoiceClientVtbl DirectPlayVoiceClient_Vtbl =
+ {
+@@ -223,19 +1361,28 @@
+ 
+ HRESULT DPVOICE_CreateDirectPlayVoiceClient(IClassFactory *iface, IUnknown *pUnkOuter, REFIID riid, void **ppobj)
+ {
+-    IDirectPlayVoiceClientImpl* client;
++    vclient_t *client;
+     HRESULT ret;
+ 
+     TRACE("(%p, %s, %p)\n", pUnkOuter, debugstr_guid(riid), ppobj);
+ 
+     *ppobj = NULL;
++    if (pUnkOuter) return CLASS_E_NOAGGREGATION;
+ 
+-    client = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(IDirectPlayVoiceClientImpl));
++    client = calloc( 1, sizeof(*client) );
+     if (!client)
+         return E_OUTOFMEMORY;
+ 
+     client->IDirectPlayVoiceClient_iface.lpVtbl = &DirectPlayVoiceClient_Vtbl;
+     client->ref = 1;
++    InitializeCriticalSectionEx( &client->cs, 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO );
++    list_init( &client->players );
++    list_init( &client->speakers );
++    notifier_init( &client->nt, client );
++    client->nt.store_context = client_context_store;
++    notifier_set_mask( &client->nt, NULL, 0, TRUE );
++    client->welcome = CreateEventW( NULL, TRUE, FALSE, NULL );
++    client->stop = CreateEventW( NULL, TRUE, FALSE, NULL );
+ 
+     ret = IDirectPlayVoiceClient_QueryInterface(&client->IDirectPlayVoiceClient_iface, riid, ppobj);
+     IDirectPlayVoiceClient_Release(&client->IDirectPlayVoiceClient_iface);
+@@ -243,6 +1390,19 @@
+     return ret;
+ }
+ 
++/* ---- the setup test ---- */
++
++typedef struct IDirectPlayVoiceTestImpl
++{
++    IDirectPlayVoiceTest IDirectPlayVoiceTest_iface;
++    LONG ref;
++} IDirectPlayVoiceTestImpl;
++
++static inline IDirectPlayVoiceTestImpl *impl_from_IDirectPlayVoiceTest(IDirectPlayVoiceTest *iface)
++{
++    return CONTAINING_RECORD(iface, IDirectPlayVoiceTestImpl, IDirectPlayVoiceTest_iface);
++}
++
+ static HRESULT WINAPI dpvtest_QueryInterface(IDirectPlayVoiceTest *iface, REFIID riid, void **ppv)
+ {
+     if (IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IDirectPlayVoiceTest))
+@@ -280,13 +1440,34 @@
+     return ref;
+ }
+ 
++/* The audio set-up check: whether the devices can be used. There is no set-up wizard (nothing to calibrate: the
++ * system's default microphone and speakers are used as they are), so what the wizard would have decided is
++ * decided here: playback and recording work (DV_FULLDUPLEX), only playback works (DV_HALFDUPLEX), or neither
++ * (DVERR_RUNSETUP). Without DVFLAGS_QUERYONLY the devices are opened for real, to see that they can be. */
+ static HRESULT WINAPI dpvtest_CheckAudioSetup(IDirectPlayVoiceTest *iface, const GUID *pguidPlaybackDevice, const GUID *pguidCaptureDevice,
+                      HWND hwndParent, DWORD dwFlags)
+ {
+     IDirectPlayVoiceTestImpl *This = impl_from_IDirectPlayVoiceTest(iface);
+-    FIXME("%p %s %s %p %ld\n", This, debugstr_guid(pguidPlaybackDevice),
++    BOOL play, capture;
++
++    TRACE("%p %s %s %p %ld\n", This, debugstr_guid(pguidPlaybackDevice),
+             debugstr_guid(pguidCaptureDevice), hwndParent, dwFlags);
+-    return E_NOTIMPL;
++
++    if (dwFlags & ~( DVFLAGS_QUERYONLY | DVFLAGS_ALLOWBACK )) return DVERR_INVALIDFLAGS;
++    play = adev_can_playback();
++    capture = adev_can_capture();
++    if (!dwFlags || !( dwFlags & DVFLAGS_QUERYONLY ))
++    {
++        struct adev *d = adev_create();
++        if (d)
++        {
++            if (play && FAILED( adev_open_playback( d ) )) play = FALSE;
++            if (capture && FAILED( adev_open_capture( d ) )) capture = FALSE;
++            adev_destroy( d );
++        }
++    }
++    if (!play) return DVERR_RUNSETUP;
++    return capture ? DV_FULLDUPLEX : DV_HALFDUPLEX;
+ }
+ 
+ static const IDirectPlayVoiceTestVtbl DirectPlayVoiceTest_Vtbl =
+diff --git a/dlls/dpvoice/codec.c b/dlls/dpvoice/codec.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/dpvoice/codec.c
+@@ -0,0 +1,155 @@
++/*
++ * DirectPlay Voice: the codecs that carry the voice (G.711 mu-law "PCM" and IMA ADPCM)
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ */
++
++#include "voice_priv.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(dpvoice);
++
++/* every compression type an application may ask for is carried by one of the codecs here: the types only have to
++ * be the same on both ends of a session, and both ends are this implementation */
++HRESULT codec_for_guid( const GUID *guid, enum voice_codec *codec )
++{
++    if (IsEqualGUID( guid, &DPVCTGUID_NONE )) { *codec = CODEC_ULAW; return S_OK; }
++    if (IsEqualGUID( guid, &DPVCTGUID_ADPCM ) || IsEqualGUID( guid, &DPVCTGUID_GSM ) ||
++        IsEqualGUID( guid, &DPVCTGUID_TRUESPEECH ) || IsEqualGUID( guid, &DPVCTGUID_SC03 ) ||
++        IsEqualGUID( guid, &DPVCTGUID_SC06 ) || IsEqualGUID( guid, &DPVCTGUID_VR12 ))
++    {
++        *codec = CODEC_ADPCM;
++        return S_OK;
++    }
++    return DVERR_COMPRESSIONNOTSUPPORTED;
++}
++
++/* ---- G.711 mu-law ---- */
++
++static BYTE ulaw_encode( short pcm )
++{
++    int s = pcm, sign = 0, exp, mant;
++
++    if (s < 0) { s = -s; sign = 0x80; }
++    if (s > 32635) s = 32635;
++    s += 0x84;
++    for (exp = 7; exp > 0 && !( s & ( 0x80 << exp ) ); exp--) ;
++    mant = ( s >> ( exp + 3 ) ) & 0x0f;
++    return ~( sign | ( exp << 4 ) | mant );
++}
++
++static short ulaw_decode( BYTE u )
++{
++    int t;
++    u = ~u;
++    t = ( ( ( u & 0x0f ) << 3 ) + 0x84 ) << ( ( u & 0x70 ) >> 4 );
++    return ( u & 0x80 ) ? 0x84 - t : t - 0x84;
++}
++
++/* ---- IMA ADPCM, one self-contained block per frame (a lost frame spoils nothing after it) ---- */
++
++static const short ima_step[89] =
++{
++    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107,
++    118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
++    1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894,
++    6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794,
++    32767
++};
++static const signed char ima_index[16] = { -1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8 };
++
++static int ima_step_up( int *pred, int *index, int nibble )
++{
++    int step = ima_step[*index], diff = step >> 3;
++
++    if (nibble & 4) diff += step;
++    if (nibble & 2) diff += step >> 1;
++    if (nibble & 1) diff += step >> 2;
++    if (nibble & 8) *pred -= diff; else *pred += diff;
++    if (*pred > 32767) *pred = 32767;
++    if (*pred < -32768) *pred = -32768;
++    *index += ima_index[nibble];
++    if (*index < 0) *index = 0;
++    if (*index > 88) *index = 88;
++    return *pred;
++}
++
++static int ima_encode_sample( int *pred, int *index, int sample )
++{
++    int step = ima_step[*index], diff = sample - *pred, nibble = 0;
++
++    if (diff < 0) { nibble = 8; diff = -diff; }
++    if (diff >= step) { nibble |= 4; diff -= step; }
++    step >>= 1;
++    if (diff >= step) { nibble |= 2; diff -= step; }
++    step >>= 1;
++    if (diff >= step) nibble |= 1;
++    ima_step_up( pred, index, nibble );
++    return nibble;
++}
++
++/* 3 bytes of header (the first sample and the step index), then 4 bits for each of the other samples */
++#define ADPCM_BYTES ( 3 + ( VOICE_FRAME - 1 + 1 ) / 2 )
++
++DWORD codec_max_bytes( enum voice_codec c )
++{
++    return c == CODEC_ULAW ? VOICE_FRAME : ADPCM_BYTES;
++}
++
++DWORD codec_encode( enum voice_codec c, const short *pcm, BYTE *out )
++{
++    int i;
++
++    if (c == CODEC_ULAW)
++    {
++        for (i = 0; i < VOICE_FRAME; i++) out[i] = ulaw_encode( pcm[i] );
++        return VOICE_FRAME;
++    }
++    else
++    {
++        int pred = pcm[0], index = 0, diff = 0;
++
++        /* a step index near the size of the first change gets the block off to a good start */
++        for (i = 1; i < 8; i++) diff = max( diff, abs( pcm[i] - pcm[i - 1] ) );
++        while (index < 88 && ima_step[index] < diff / 2) index++;
++        out[0] = pred & 0xff;
++        out[1] = ( pred >> 8 ) & 0xff;
++        out[2] = index;
++        memset( out + 3, 0, ADPCM_BYTES - 3 );
++        for (i = 1; i < VOICE_FRAME; i++)
++        {
++            int nib = ima_encode_sample( &pred, &index, pcm[i] );
++            out[3 + ( i - 1 ) / 2] |= ( i - 1 ) & 1 ? nib << 4 : nib;
++        }
++        return ADPCM_BYTES;
++    }
++}
++
++BOOL codec_decode( enum voice_codec c, const BYTE *in, DWORD len, short *pcm )
++{
++    int i;
++
++    if (c == CODEC_ULAW)
++    {
++        if (len < VOICE_FRAME) return FALSE;
++        for (i = 0; i < VOICE_FRAME; i++) pcm[i] = ulaw_decode( in[i] );
++        return TRUE;
++    }
++    else
++    {
++        int pred, index;
++
++        if (len < ADPCM_BYTES) return FALSE;
++        pred = (short)( in[0] | ( in[1] << 8 ) );
++        index = min( in[2], 88 );
++        pcm[0] = pred;
++        for (i = 1; i < VOICE_FRAME; i++)
++        {
++            int nib = ( i - 1 ) & 1 ? in[3 + ( i - 1 ) / 2] >> 4 : in[3 + ( i - 1 ) / 2] & 0x0f;
++            pcm[i] = ima_step_up( &pred, &index, nib );
++        }
++        return TRUE;
++    }
++}
+diff --git a/dlls/dpvoice/common.c b/dlls/dpvoice/common.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/dpvoice/common.c
+@@ -0,0 +1,275 @@
++/*
++ * DirectPlay Voice: the transport (a DirectPlay 8 session), calling the application, session descriptions
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ */
++
++#include "voice_priv.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(dpvoice);
++
++/* ---- the transport ---- */
++
++typedef HRESULT (WINAPI *attach_fn)( IUnknown *, transport_recv, transport_event, void *, void ** );
++typedef void (WINAPI *detach_fn)( IUnknown *, void * );
++typedef HRESULT (WINAPI *send_fn)( IUnknown *, DWORD, const void *, DWORD, BOOL );
++typedef HRESULT (WINAPI *info_fn)( IUnknown *, DWORD *, DWORD *, DWORD * );
++
++static attach_fn p_attach;
++static detach_fn p_detach;
++static send_fn p_send;
++static info_fn p_info;
++typedef HRESULT (WINAPI *members_fn)( IUnknown *, DWORD, DWORD *, DWORD * );
++static members_fn p_members;
++
++static BOOL load_dpnet( struct transport *t )
++{
++    t->dpnet = LoadLibraryW( L"dpnet.dll" );
++    if (!t->dpnet) return FALSE;
++    p_attach = (attach_fn)GetProcAddress( t->dpnet, "DPNVoiceAttach" );
++    p_detach = (detach_fn)GetProcAddress( t->dpnet, "DPNVoiceDetach" );
++    p_send = (send_fn)GetProcAddress( t->dpnet, "DPNVoiceSend" );
++    p_info = (info_fn)GetProcAddress( t->dpnet, "DPNVoiceInfo" );
++    p_members = (members_fn)GetProcAddress( t->dpnet, "DPNVoiceGroupMembers" );
++    return p_attach && p_detach && p_send && p_info;
++}
++
++HRESULT transport_open( struct transport *t, IUnknown *obj, void *ctx, transport_recv recv, transport_event event )
++{
++    HRESULT hr;
++    DWORD local, host, flags;
++
++    if (!obj) return DVERR_NOTRANSPORT;
++    if (!load_dpnet( t )) return DVERR_NOTRANSPORT;
++    hr = p_attach( obj, recv, event, ctx, &t->handle );
++    if (hr == E_NOINTERFACE) { FreeLibrary( t->dpnet ); t->dpnet = NULL; return DVERR_NOTRANSPORT; }
++    if (FAILED( hr )) { FreeLibrary( t->dpnet ); t->dpnet = NULL; return DVERR_GENERIC; }
++    t->obj = obj;
++    IUnknown_AddRef( obj );
++    /* the session must exist: hosted here or connected */
++    hr = p_info( obj, &local, &host, &flags );
++    if (FAILED( hr ) || !host)
++    {
++        transport_close( t );
++        return DVERR_TRANSPORTNOSESSION;
++    }
++    return S_OK;
++}
++
++void transport_close( struct transport *t )
++{
++    if (t->handle) { p_detach( t->obj, t->handle ); t->handle = NULL; }
++    if (t->obj) { IUnknown_Release( t->obj ); t->obj = NULL; }
++    if (t->dpnet) { FreeLibrary( t->dpnet ); t->dpnet = NULL; }
++}
++
++HRESULT transport_send( struct transport *t, DWORD to, const void *data, DWORD len )
++{
++    if (!t->obj) return DVERR_NOTRANSPORT;
++    return p_send( t->obj, to, data, len, FALSE );
++}
++
++HRESULT transport_info( struct transport *t, DWORD *local, DWORD *host, DWORD *flags )
++{
++    if (!t->obj) return DVERR_NOTRANSPORT;
++    return p_info( t->obj, local, host, flags );
++}
++
++HRESULT transport_group_members( struct transport *t, DWORD group, DWORD *ids, DWORD *count )
++{
++    if (!t->obj || !p_members) return DVERR_NOTRANSPORT;
++    return p_members( t->obj, group, ids, count );
++}
++
++BOOL transport_is_group( struct transport *t, DWORD id )
++{
++    DWORD count = 0;
++    HRESULT hr = transport_group_members( t, id, NULL, &count );
++    return hr == S_OK || hr == DPNERR_BUFFERTOOSMALL;
++}
++
++BOOL transport_target_has( struct transport *t, DWORD target, DWORD id )
++{
++    DWORD ids[256], count = ARRAY_SIZE(ids), i;
++
++    if (target == DVID_ALLPLAYERS || target == id) return TRUE;
++    if (FAILED( transport_group_members( t, target, ids, &count ) )) return FALSE;
++    for (i = 0; i < count; i++) if (ids[i] == id) return TRUE;
++    return FALSE;
++}
++
++/* ---- calling the application: in order, on one thread, never with a lock held ---- */
++
++void notifier_init( struct notifier *n, void *owner )
++{
++    memset( n, 0, sizeof(*n) );
++    InitializeCriticalSectionEx( &n->cs, 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO );
++    list_init( &n->queue );
++    n->event = CreateEventW( NULL, FALSE, FALSE, NULL );
++    n->owner = owner;
++}
++
++BOOL notifier_wants( struct notifier *n, DWORD msg )
++{
++    BOOL ok;
++    if (msg > DVMSGID_MAXBASE) return FALSE;
++    EnterCriticalSection( &n->cs );
++    ok = n->mask[msg] != 0;
++    LeaveCriticalSection( &n->cs );
++    return ok;
++}
++
++HRESULT notifier_set_mask( struct notifier *n, const DWORD *mask, DWORD count, BOOL initial )
++{
++    DWORD i, newmask[DVMSGID_MAXBASE + 1] = { 0 };
++
++    if (!mask && count) return DVERR_INVALIDPOINTER;
++    if (mask && !count) return DVERR_INVALIDPARAM;
++    if (!mask)
++        for (i = DVMSGID_MINBASE; i <= DVMSGID_MAXBASE; i++) newmask[i] = 1;
++    else
++        for (i = 0; i < count; i++)
++        {
++            if (mask[i] < DVMSGID_MINBASE || mask[i] > DVMSGID_MAXBASE) return DVERR_INVALIDPARAM;
++            newmask[mask[i]] = 1;
++        }
++    EnterCriticalSection( &n->cs );
++    memcpy( n->mask, newmask, sizeof(newmask) );
++    LeaveCriticalSection( &n->cs );
++    return S_OK;
++}
++
++struct nitem *nitem_new( DWORD type )
++{
++    struct nitem *item = calloc( 1, sizeof(*item) );
++    if (item) item->type = type;
++    return item;
++}
++
++static DWORD WINAPI notifier_thread( void *param )
++{
++    struct notifier *n = param;
++
++    for (;;)
++    {
++        struct nitem *item = NULL;
++        PDVMESSAGEHANDLER handler;
++        void *ctx;
++
++        EnterCriticalSection( &n->cs );
++        if (!list_empty( &n->queue ))
++        {
++            item = LIST_ENTRY( list_head( &n->queue ), struct nitem, entry );
++            list_remove( &item->entry );
++        }
++        handler = n->handler;
++        ctx = n->ctx;
++        LeaveCriticalSection( &n->cs );
++
++        if (!item)
++        {
++            if (n->stop) break;
++            WaitForSingleObject( n->event, INFINITE );
++            continue;
++        }
++        if (handler && !n->stop)
++        {
++            HRESULT hr = handler( ctx, item->type, &item->m );
++            (void)hr;
++            if (item->type == DVMSGID_CREATEVOICEPLAYER && n->store_context)
++                n->store_context( n->owner, item->id, item->m.create.pvPlayerContext );
++            if (n->after) n->after( n->owner, item );
++        }
++        if (item->done) SetEvent( item->done );
++        else free( item );
++    }
++    return 0;
++}
++
++void notifier_start( struct notifier *n )
++{
++    if (n->running) return;
++    n->stop = FALSE;
++    n->running = TRUE;
++    n->thread = CreateThread( NULL, 0, notifier_thread, n, 0, NULL );
++}
++
++void notifier_stop( struct notifier *n )
++{
++    struct nitem *item, *next;
++
++    if (!n->running) return;
++    n->stop = TRUE;
++    SetEvent( n->event );
++    if (GetCurrentThreadId() != GetThreadId( n->thread )) WaitForSingleObject( n->thread, 10000 );
++    CloseHandle( n->thread );
++    n->running = FALSE;
++    EnterCriticalSection( &n->cs );
++    LIST_FOR_EACH_ENTRY_SAFE( item, next, &n->queue, struct nitem, entry )
++    {
++        list_remove( &item->entry );
++        if (item->done) SetEvent( item->done ); else free( item );
++    }
++    LeaveCriticalSection( &n->cs );
++}
++
++void notifier_destroy( struct notifier *n )
++{
++    notifier_stop( n );
++    CloseHandle( n->event );
++    DeleteCriticalSection( &n->cs );
++}
++
++/* the item is dropped unless the application asked for this kind of message */
++void notifier_post( struct notifier *n, struct nitem *item )
++{
++    if (!item) return;
++    if (!n->running || !notifier_wants( n, item->type ))
++    {
++        free( item );
++        return;
++    }
++    EnterCriticalSection( &n->cs );
++    list_add_tail( &n->queue, &item->entry );
++    LeaveCriticalSection( &n->cs );
++    SetEvent( n->event );
++}
++
++/* ---- session descriptions ---- */
++
++HRESULT desc_check( const DVSESSIONDESC *d )
++{
++    enum voice_codec c;
++    HRESULT hr;
++
++    if (!d) return DVERR_INVALIDPOINTER;
++    if (d->dwSize != sizeof(*d)) return DVERR_INVALIDPARAM;
++    if (d->dwFlags & ~( DVSESSION_NOHOSTMIGRATION | DVSESSION_SERVERCONTROLTARGET )) return DVERR_INVALIDFLAGS;
++    if (d->dwSessionType < DVSESSIONTYPE_PEER || d->dwSessionType > DVSESSIONTYPE_ECHO) return DVERR_INVALIDPARAM;
++    if (d->dwBufferQuality > DVBUFFERQUALITY_MAX || d->dwBufferAggressiveness > DVBUFFERAGGRESSIVENESS_MAX)
++        return DVERR_INVALIDPARAM;
++    hr = codec_for_guid( &d->guidCT, &c );
++    return hr;
++}
++
++void desc_to_wire( const DVSESSIONDESC *d, struct vm_desc *w )
++{
++    w->flags = d->dwFlags;
++    w->type = d->dwSessionType;
++    w->ct = d->guidCT;
++    w->quality = d->dwBufferQuality;
++    w->aggressiveness = d->dwBufferAggressiveness;
++}
++
++void desc_from_wire( const struct vm_desc *w, DVSESSIONDESC *d )
++{
++    d->dwSize = sizeof(*d);
++    d->dwFlags = w->flags;
++    d->dwSessionType = w->type;
++    d->guidCT = w->ct;
++    d->dwBufferQuality = w->quality;
++    d->dwBufferAggressiveness = w->aggressiveness;
++}
+diff --git a/dlls/dpvoice/dpvoice.spec b/dlls/dpvoice/dpvoice.spec
+--- a/dlls/dpvoice/dpvoice.spec
++++ b/dlls/dpvoice/dpvoice.spec
+@@ -1,4 +1,4 @@
+-1 stdcall DirectPlayVoiceCreate(ptr ptr)
++1 stdcall DirectPlayVoiceCreate(ptr ptr ptr)
+ 
+ @ stdcall -private DllCanUnloadNow()
+ @ stdcall -private DllGetClassObject(ptr ptr ptr)
+diff --git a/dlls/dpvoice/main.c b/dlls/dpvoice/main.c
+--- a/dlls/dpvoice/main.c
++++ b/dlls/dpvoice/main.c
+@@ -45,11 +45,20 @@
+   return CONTAINING_RECORD(iface, IClassFactoryImpl, IClassFactory_iface);
+ }
+ 
++static ULONG WINAPI DICF_AddRef(LPCLASSFACTORY iface);
++
+ static HRESULT WINAPI DICF_QueryInterface(LPCLASSFACTORY iface,REFIID riid,void **ppobj)
+ {
+     IClassFactoryImpl *This = impl_from_IClassFactory(iface);
+ 
+-    FIXME("(%p)->(%s,%p),stub!\n",This,debugstr_guid(riid),ppobj);
++    TRACE("(%p)->(%s,%p)\n",This,debugstr_guid(riid),ppobj);
++    if (IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IClassFactory))
++    {
++        DICF_AddRef(iface);
++        *ppobj = iface;
++        return S_OK;
++    }
++    *ppobj = NULL;
+     return E_NOINTERFACE;
+ }
+ 
+@@ -77,7 +86,7 @@
+ static HRESULT WINAPI DICF_LockServer(IClassFactory *iface,BOOL dolock)
+ {
+     IClassFactoryImpl *This = impl_from_IClassFactory(iface);
+-    FIXME("(%p)->(%d),stub!\n",This,dolock);
++    TRACE("(%p)->(%d)\n",This,dolock);
+     return S_OK;
+ }
+ 
+@@ -97,10 +106,21 @@
+     { { NULL }, 0, NULL, NULL }
+ };
+ 
+-HRESULT WINAPI DirectPlayVoiceCreate(LPCGUID pIID, void **ppvInterface)
++/* creates a voice object by the interface it is asked for */
++HRESULT WINAPI DirectPlayVoiceCreate(LPCGUID pIID, void **ppvInterface, IUnknown *pUnknown)
+ {
+-    FIXME("(%s, %p) stub\n", debugstr_guid(pIID), ppvInterface);
+-    return E_NOTIMPL;
++    TRACE("(%s, %p, %p)\n", debugstr_guid(pIID), ppvInterface, pUnknown);
++
++    if (!pIID || !ppvInterface) return DVERR_INVALIDPOINTER;
++    *ppvInterface = NULL;
++    if (pUnknown) return CLASS_E_NOAGGREGATION;
++    if (IsEqualGUID(pIID, &IID_IDirectPlayVoiceClient))
++        return DPVOICE_CreateDirectPlayVoiceClient(NULL, NULL, pIID, ppvInterface);
++    if (IsEqualGUID(pIID, &IID_IDirectPlayVoiceServer))
++        return DPVOICE_CreateDirectPlayVoiceServer(NULL, NULL, pIID, ppvInterface);
++    if (IsEqualGUID(pIID, &IID_IDirectPlayVoiceTest))
++        return DPVOICE_CreateDirectPlayVoiceTest(NULL, NULL, pIID, ppvInterface);
++    return DVERR_NOINTERFACE;
+ }
+ 
+ HRESULT WINAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, void **ppv)
+diff --git a/dlls/dpvoice/server.c b/dlls/dpvoice/server.c
+--- a/dlls/dpvoice/server.c
++++ b/dlls/dpvoice/server.c
+@@ -1,4 +1,4 @@
+- /*
++/*
+  * DirectPlay Voice Server Interface
+  *
+  * Copyright (C) 2014 Alistair Leslie-Hughes
+@@ -18,35 +18,61 @@
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
+ 
+-#include <stdarg.h>
++#include "voice_priv.h"
+ 
+-#define COBJMACROS
+-#include "windef.h"
+-#include "winbase.h"
+-#include "wingdi.h"
+-#include "winuser.h"
+-#include "objbase.h"
+-
+-#include "wine/debug.h"
++WINE_DEFAULT_DEBUG_CHANNEL(dpvoice);
+ 
+-#include "dvoice.h"
++#define MIX_QUEUE 12
+ 
+-WINE_DEFAULT_DEBUG_CHANNEL(dpvoice);
++/* a computer that talks to this server */
++struct sclient
++{
++    struct list entry;
++    DVID id;
++    DWORD flags;
++    void *context;
++    DVID *targets;               /* where its voice goes, as the client says (or the server, if it controls them) */
++    DWORD ntargets;
++    DVID *server_targets;        /* what SetTransmitTargets set (when the session lets the server decide) */
++    DWORD nserver_targets;
++    BOOL server_targets_set;
++    /* a mixing session: its voice, decoded, waiting for the next 20 ms */
++    short queue[MIX_QUEUE][VOICE_FRAME];
++    int qhead, qcount;
++    short cur[VOICE_FRAME];
++    BOOL cur_valid;
++};
+ 
+ typedef struct IDirectPlayVoiceServerImpl
+ {
+     IDirectPlayVoiceServer IDirectPlayVoiceServer_iface;
+     LONG ref;
++
++    CRITICAL_SECTION cs;
++    struct notifier nt;
++    struct transport tr;
++    BOOL initialized, started;
++    DVSESSIONDESC desc;
++    enum voice_codec codec;
++    DWORD local, host;
++    struct list clients;
++    HANDLE mixer, mixer_stop;
+ } IDirectPlayVoiceServerImpl;
+ 
++typedef IDirectPlayVoiceServerImpl vserver_t;
++
+ HRESULT DPVOICE_GetCompressionTypes(DVCOMPRESSIONINFO *pData, DWORD *pdwDataSize, DWORD *pdwNumElements, DWORD dwFlags)
+ {
+-    static const DVCOMPRESSIONINFO pcm_type =
+-        {80, {0x8de12fd4,0x7cb3,0x48ce,{0xa7,0xe8,0x9c,0x47,0xa2,0x2e,0x8a,0xc5}}, NULL, NULL, 0, 64000};
+-    static const WCHAR pcm_name[] = L"MS-PCM 64 kbit/s";
++    static const DVCOMPRESSIONINFO types[] =
++    {
++        {80, {0x8de12fd4,0x7cb3,0x48ce,{0xa7,0xe8,0x9c,0x47,0xa2,0x2e,0x8a,0xc5}}, NULL, NULL, 0, 64000},
++        {80, {0x699b52c1,0xa885,0x46a8,{0xa3,0x08,0x97,0x17,0x24,0x19,0xad,0xc7}}, NULL, NULL, 0, 32000},
++    };
++    static const WCHAR names[][24] = { L"MS-PCM 64 kbit/s", L"MS-ADPCM 32 kbit/s" };
+ 
+     HRESULT ret;
+-    LPWSTR string_loc;
++    DWORD i, total = sizeof(types), n = ARRAY_SIZE(types);
++    WCHAR *string_loc;
+ 
+     if (!pdwDataSize || !pdwNumElements)
+         return DVERR_INVALIDPOINTER;
+@@ -54,9 +80,10 @@
+     if (dwFlags)
+         return DVERR_INVALIDFLAGS;
+ 
+-    *pdwNumElements = 1;
++    for (i = 0; i < n; i++) total += ( lstrlenW( names[i] ) + 1 ) * sizeof(WCHAR);
++    *pdwNumElements = n;
+ 
+-    if (*pdwDataSize < sizeof(pcm_type) + sizeof(pcm_name))
++    if (*pdwDataSize < total)
+     {
+         ret = DVERR_BUFFERTOOSMALL;
+     }
+@@ -66,22 +93,319 @@
+     }
+     else
+     {
+-        string_loc = (LPWSTR)((char*)pData + sizeof(pcm_type));
+-        memcpy(pData, &pcm_type, sizeof(pcm_type));
+-        memcpy(string_loc, pcm_name, sizeof(pcm_name));
+-        pData->lpszName = string_loc;
++        string_loc = (WCHAR *)( (char *)pData + sizeof(types) );
++        memcpy( pData, types, sizeof(types) );
++        for (i = 0; i < n; i++)
++        {
++            lstrcpyW( string_loc, names[i] );
++            pData[i].lpszName = string_loc;
++            string_loc += lstrlenW( names[i] ) + 1;
++        }
+         ret = DV_OK;
+     }
+ 
+-    *pdwDataSize = sizeof(pcm_type) + sizeof(pcm_name);
++    *pdwDataSize = total;
+     return ret;
+ }
+ 
+-static inline IDirectPlayVoiceServerImpl *impl_from_IDirectPlayVoiceServer(IDirectPlayVoiceServer *iface)
++static inline vserver_t *impl_from_IDirectPlayVoiceServer(IDirectPlayVoiceServer *iface)
+ {
+     return CONTAINING_RECORD(iface, IDirectPlayVoiceServerImpl, IDirectPlayVoiceServer_iface);
+ }
+ 
++/* ---- the clients ---- */
++
++static struct sclient *find_client( vserver_t *s, DVID id )
++{
++    struct sclient *c;
++    LIST_FOR_EACH_ENTRY( c, &s->clients, struct sclient, entry ) if (c->id == id) return c;
++    return NULL;
++}
++
++static void send_to( vserver_t *s, DVID to, const void *msg, DWORD len )
++{
++    HRESULT hr = transport_send( &s->tr, to, msg, len );
++    if (FAILED( hr )) TRACE( "send of %lu bytes to %#lx failed: %#lx\n", len, to, hr );
++}
++
++static void server_context_store( void *owner, DVID id, void *context )
++{
++    vserver_t *s = owner;
++    struct sclient *c;
++    EnterCriticalSection( &s->cs );
++    if ((c = find_client( s, id ))) c->context = context;
++    LeaveCriticalSection( &s->cs );
++}
++
++static void notify_player( vserver_t *s, DWORD type, struct sclient *c )
++{
++    struct nitem *item = nitem_new( type );
++    if (!item) return;
++    item->id = c->id;
++    if (type == DVMSGID_CREATEVOICEPLAYER)
++    {
++        item->m.create.dwSize = sizeof(item->m.create);
++        item->m.create.dvidPlayer = c->id;
++        item->m.create.dwFlags = c->flags;
++        item->m.create.pvPlayerContext = c->context;
++    }
++    else
++    {
++        item->m.delete.dwSize = sizeof(item->m.delete);
++        item->m.delete.dvidPlayer = c->id;
++        item->m.delete.pvPlayerContext = c->context;
++    }
++    notifier_post( &s->nt, item );
++}
++
++static void free_client( struct sclient *c )
++{
++    free( c->targets );
++    free( c->server_targets );
++    free( c );
++}
++
++static void drop_client( vserver_t *s, struct sclient *c, BOOL tell_others )
++{
++    struct vm_player m;
++    struct sclient *o;
++
++    list_remove( &c->entry );
++    notify_player( s, DVMSGID_DELETEVOICEPLAYER, c );
++    if (tell_others)
++    {
++        vm_init( &m.h, VM_LEAVE );
++        m.id = c->id;
++        m.flags = 0;
++        LIST_FOR_EACH_ENTRY( o, &s->clients, struct sclient, entry ) send_to( s, o->id, &m, sizeof(m) );
++    }
++    free_client( c );
++}
++
++static void send_session_desc( vserver_t *s, DVID to )
++{
++    struct vm_sdesc m;
++    struct sclient *c;
++
++    vm_init( &m.h, VM_SESSIONDESC );
++    desc_to_wire( &s->desc, &m.d );
++    if (to) send_to( s, to, &m, sizeof(m) );
++    else LIST_FOR_EACH_ENTRY( c, &s->clients, struct sclient, entry ) send_to( s, c->id, &m, sizeof(m) );
++}
++
++static void handle_hello( vserver_t *s, DVID from, const struct vm_hello *h )
++{
++    BYTE buf[sizeof(struct vm_welcome) + 8 * 4096];
++    struct vm_welcome *w = (struct vm_welcome *)buf;
++    struct sclient *c, *o;
++    DWORD n = 0, *list = (DWORD *)( w + 1 );
++    BOOL fresh = FALSE;
++
++    memset( w, 0, sizeof(*w) );
++    vm_init( &w->h, VM_WELCOME );
++    if (!s->started) w->hr = DVERR_NOVOICESESSION;
++    else if (h->version != VOICE_VERSION) w->hr = DVERR_INCOMPATIBLEVERSION;
++    if (w->hr)
++    {
++        send_to( s, from, w, sizeof(*w) );
++        return;
++    }
++
++    c = find_client( s, from );
++    if (!c)
++    {
++        c = calloc( 1, sizeof(*c) );
++        if (!c) return;
++        c->id = from;
++        c->flags = h->flags & DVPLAYERCAPS_HALFDUPLEX;
++        if (from == s->local) c->flags |= DVPLAYERCAPS_LOCAL;
++        list_add_tail( &s->clients, &c->entry );
++        fresh = TRUE;
++    }
++
++    desc_to_wire( &s->desc, &w->d );
++    LIST_FOR_EACH_ENTRY( o, &s->clients, struct sclient, entry )
++    {
++        if (n >= 4096) break;
++        list[n * 2] = o->id;
++        list[n * 2 + 1] = o->flags;
++        n++;
++    }
++    w->count = n;
++    send_to( s, from, w, sizeof(*w) + n * 8 );
++
++    if (fresh)
++    {
++        struct vm_player m;
++        vm_init( &m.h, VM_JOIN );
++        m.id = c->id;
++        m.flags = c->flags;
++        LIST_FOR_EACH_ENTRY( o, &s->clients, struct sclient, entry )
++            if (o != c) send_to( s, o->id, &m, sizeof(m) );
++        notify_player( s, DVMSGID_CREATEVOICEPLAYER, c );
++    }
++}
++
++/* does the speaker's voice go to this client? */
++static BOOL goes_to( vserver_t *s, struct sclient *speaker, struct sclient *to )
++{
++    const DVID *t = speaker->targets;
++    DWORD n = speaker->ntargets, i;
++
++    if (to == speaker) return FALSE;
++    if (( s->desc.dwFlags & DVSESSION_SERVERCONTROLTARGET ) && speaker->server_targets_set)
++    {
++        t = speaker->server_targets;
++        n = speaker->nserver_targets;
++        if (!n) return FALSE;       /* the server decided nobody */
++    }
++    if (!n) return TRUE;            /* everybody */
++    for (i = 0; i < n; i++)
++        if (transport_target_has( &s->tr, t[i], to->id )) return TRUE;
++    return FALSE;
++}
++
++static void handle_audio( vserver_t *s, DVID from, const BYTE *data, DWORD len )
++{
++    const struct vm_audio *a = (const struct vm_audio *)data;
++    struct sclient *c, *o;
++    const DVID *targets;
++    const BYTE *payload;
++    DWORD i;
++
++    if (len < sizeof(*a) || !s->started) return;
++    if (a->ntargets > 64 || sizeof(*a) + a->ntargets * 4 + a->len > len) return;
++    targets = (const DVID *)( a + 1 );
++    payload = (const BYTE *)( targets + a->ntargets );
++    if (!( c = find_client( s, from ) )) return;
++
++    free( c->targets );
++    c->targets = a->ntargets ? malloc( a->ntargets * sizeof(DVID) ) : NULL;
++    if (c->targets) memcpy( c->targets, targets, a->ntargets * sizeof(DVID) );
++    c->ntargets = c->targets ? a->ntargets : 0;
++
++    if (s->desc.dwSessionType == DVSESSIONTYPE_MIXING)
++    {
++        short pcm[VOICE_FRAME];
++        if (a->flags & VA_END) { c->qcount = 0; return; }
++        if (!codec_decode( s->codec, payload, a->len, pcm )) return;
++        if (c->qcount == MIX_QUEUE) { c->qhead = ( c->qhead + 1 ) % MIX_QUEUE; c->qcount--; }
++        memcpy( c->queue[( c->qhead + c->qcount ) % MIX_QUEUE], pcm, sizeof(pcm) );
++        c->qcount++;
++        return;
++    }
++
++    {
++        BYTE *out = malloc( sizeof(*a) + a->len );
++        struct vm_audio *f = (struct vm_audio *)out;
++        if (!out) return;
++        *f = *a;
++        vm_init( &f->h, VM_AUDIO_C );
++        f->from = from;
++        f->ntargets = 0;
++        memcpy( out + sizeof(*f), payload, a->len );
++        if (s->desc.dwSessionType == DVSESSIONTYPE_ECHO)
++            send_to( s, from, out, sizeof(*f) + a->len );
++        else if (s->desc.dwSessionType == DVSESSIONTYPE_FORWARDING)
++            LIST_FOR_EACH_ENTRY( o, &s->clients, struct sclient, entry )
++                if (goes_to( s, c, o )) send_to( s, o->id, out, sizeof(*f) + a->len );
++        free( out );
++    }
++    (void)i;
++}
++
++static void CALLBACK server_recv( void *ctx, DWORD from, const void *data, DWORD len )
++{
++    vserver_t *s = ctx;
++    const struct vm_hdr *h = data;
++
++    if (len < sizeof(*h)) return;
++    EnterCriticalSection( &s->cs );
++    switch (h->type)
++    {
++    case VM_HELLO:
++        if (len >= sizeof(struct vm_hello)) handle_hello( s, from, data );
++        break;
++    case VM_BYE:
++    {
++        struct sclient *c = find_client( s, from );
++        if (c) drop_client( s, c, TRUE );
++        break;
++    }
++    case VM_AUDIO_S:
++        handle_audio( s, from, data, len );
++        break;
++    }
++    LeaveCriticalSection( &s->cs );
++}
++
++static void CALLBACK server_event( void *ctx, DWORD event, DWORD id )
++{
++    vserver_t *s = ctx;
++    struct sclient *c;
++
++    if (event != TE_PLAYER_LEFT) return;
++    EnterCriticalSection( &s->cs );
++    if ((c = find_client( s, id ))) drop_client( s, c, TRUE );
++    LeaveCriticalSection( &s->cs );
++}
++
++/* ---- mixing sessions: every 20 ms the voices waiting are added up for each listener ---- */
++
++static DWORD WINAPI mixer_thread( void *param )
++{
++    vserver_t *s = param;
++    DWORD next = GetTickCount();
++
++    for (;;)
++    {
++        struct sclient *c, *r;
++        int wait = (int)( next - GetTickCount() );
++
++        if (wait > 0 && WaitForSingleObject( s->mixer_stop, wait ) == WAIT_OBJECT_0) break;
++        next += VOICE_FRAME_MS;
++        if ((int)( GetTickCount() - next ) > 200) next = GetTickCount();
++
++        EnterCriticalSection( &s->cs );
++        LIST_FOR_EACH_ENTRY( c, &s->clients, struct sclient, entry )
++        {
++            c->cur_valid = c->qcount > 0;
++            if (c->cur_valid)
++            {
++                memcpy( c->cur, c->queue[c->qhead], sizeof(c->cur) );
++                c->qhead = ( c->qhead + 1 ) % MIX_QUEUE;
++                c->qcount--;
++            }
++        }
++        LIST_FOR_EACH_ENTRY( r, &s->clients, struct sclient, entry )
++        {
++            int sum[VOICE_FRAME] = { 0 }, i;
++            BOOL any = FALSE;
++            short pcm[VOICE_FRAME];
++            BYTE buf[sizeof(struct vm_audio) + VOICE_FRAME];
++            struct vm_audio *a = (struct vm_audio *)buf;
++
++            LIST_FOR_EACH_ENTRY( c, &s->clients, struct sclient, entry )
++            {
++                if (!c->cur_valid || !goes_to( s, c, r )) continue;
++                for (i = 0; i < VOICE_FRAME; i++) sum[i] += c->cur[i];
++                any = TRUE;
++            }
++            if (!any) continue;
++            for (i = 0; i < VOICE_FRAME; i++) pcm[i] = max( -32768, min( 32767, sum[i] ) );
++            memset( a, 0, sizeof(*a) );
++            vm_init( &a->h, VM_AUDIO_C );
++            a->from = 0;
++            a->len = codec_encode( s->codec, pcm, buf + sizeof(*a) );
++            send_to( s, r->id, buf, sizeof(*a) + a->len );
++        }
++        LeaveCriticalSection( &s->cs );
++    }
++    return 0;
++}
++
++/* ---- the interface ---- */
++
+ static HRESULT WINAPI dpvserver_QueryInterface(IDirectPlayVoiceServer *iface, REFIID riid, void **ppv)
+ {
+     if (IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IDirectPlayVoiceServer))
+@@ -97,7 +421,7 @@
+ 
+ static ULONG WINAPI dpvserver_AddRef(IDirectPlayVoiceServer *iface)
+ {
+-    IDirectPlayVoiceServerImpl *This = impl_from_IDirectPlayVoiceServer(iface);
++    vserver_t *This = impl_from_IDirectPlayVoiceServer(iface);
+     ULONG ref = InterlockedIncrement(&This->ref);
+ 
+     TRACE("(%p) ref=%lu\n", This, ref);
+@@ -105,16 +429,45 @@
+     return ref;
+ }
+ 
++static void stop_session( vserver_t *s )
++{
++    struct sclient *c, *next;
++    struct vm_hdr m;
++
++    if (!s->started) return;
++    vm_init( &m, VM_SESSIONEND );
++    LIST_FOR_EACH_ENTRY( c, &s->clients, struct sclient, entry ) send_to( s, c->id, &m, sizeof(m) );
++    LIST_FOR_EACH_ENTRY_SAFE( c, next, &s->clients, struct sclient, entry ) drop_client( s, c, FALSE );
++    s->started = FALSE;
++}
++
+ static ULONG WINAPI dpvserver_Release(IDirectPlayVoiceServer *iface)
+ {
+-    IDirectPlayVoiceServerImpl *This = impl_from_IDirectPlayVoiceServer(iface);
++    vserver_t *This = impl_from_IDirectPlayVoiceServer(iface);
+     ULONG ref = InterlockedDecrement(&This->ref);
+ 
+     TRACE("(%p) ref=%lu\n", This, ref);
+ 
+     if (!ref)
+     {
+-        HeapFree(GetProcessHeap(), 0, This);
++        HANDLE mixer = NULL;
++
++        EnterCriticalSection( &This->cs );
++        stop_session( This );
++        mixer = This->mixer;
++        This->mixer = NULL;
++        LeaveCriticalSection( &This->cs );
++        if (mixer)
++        {
++            SetEvent( This->mixer_stop );
++            WaitForSingleObject( mixer, 5000 );
++            CloseHandle( mixer );
++        }
++        transport_close( &This->tr );
++        notifier_destroy( &This->nt );
++        if (This->mixer_stop) CloseHandle( This->mixer_stop );
++        DeleteCriticalSection( &This->cs );
++        free( This );
+     }
+     return ref;
+ }
+@@ -122,75 +475,241 @@
+ static HRESULT WINAPI dpvserver_Initialize(IDirectPlayVoiceServer *iface, IUnknown *lpVoid, PDVMESSAGEHANDLER pMessageHandler,
+                                 void *pUserContext, DWORD *lpdwMessageMask, DWORD dwMessageMaskElements)
+ {
+-    IDirectPlayVoiceServerImpl *This = impl_from_IDirectPlayVoiceServer(iface);
+-    FIXME("%p %p %p %p %p %ld\n", This, lpVoid, pMessageHandler, pUserContext,lpdwMessageMask, dwMessageMaskElements);
+-    return E_NOTIMPL;
++    vserver_t *This = impl_from_IDirectPlayVoiceServer(iface);
++    DWORD flags;
++    HRESULT hr;
++
++    TRACE("%p %p %p %p %p %ld\n", This, lpVoid, pMessageHandler, pUserContext, lpdwMessageMask, dwMessageMaskElements);
++
++    if (This->initialized) return DVERR_INITIALIZED;
++    if (!pMessageHandler) return DVERR_NOCALLBACK;
++    if (!lpVoid) return DVERR_NOTRANSPORT;
++    hr = notifier_set_mask( &This->nt, lpdwMessageMask, dwMessageMaskElements, TRUE );
++    if (FAILED( hr )) return hr;
++
++    hr = transport_open( &This->tr, lpVoid, This, server_recv, server_event );
++    if (FAILED( hr )) return hr;
++    hr = transport_info( &This->tr, &This->local, &This->host, &flags );
++    if (SUCCEEDED( hr ) && !( flags & TF_HOSTING )) hr = DVERR_TRANSPORTNOTHOST;
++    if (FAILED( hr ))
++    {
++        transport_close( &This->tr );
++        return hr;
++    }
++    This->nt.handler = pMessageHandler;
++    This->nt.ctx = pUserContext;
++    notifier_start( &This->nt );
++    This->initialized = TRUE;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI dpvserver_StartSession(IDirectPlayVoiceServer *iface, PDVSESSIONDESC pSessionDesc, DWORD dwFlags)
+ {
+-    IDirectPlayVoiceServerImpl *This = impl_from_IDirectPlayVoiceServer(iface);
+-    FIXME("%p %p %ld\n", This, pSessionDesc, dwFlags);
+-    return E_NOTIMPL;
++    vserver_t *This = impl_from_IDirectPlayVoiceServer(iface);
++    HRESULT hr;
++    enum voice_codec codec;
++
++    TRACE("%p %p %ld\n", This, pSessionDesc, dwFlags);
++
++    if (!This->initialized) return DVERR_NOTINITIALIZED;
++    if (dwFlags & ~DVFLAGS_SYNC) return DVERR_INVALIDFLAGS;
++    hr = desc_check( pSessionDesc );
++    if (FAILED( hr )) return hr;
++    codec_for_guid( &pSessionDesc->guidCT, &codec );
++
++    EnterCriticalSection( &This->cs );
++    if (This->started) { LeaveCriticalSection( &This->cs ); return DVERR_HOSTING; }
++    This->desc = *pSessionDesc;
++    This->codec = codec;
++    This->started = TRUE;
++    if (pSessionDesc->dwSessionType == DVSESSIONTYPE_MIXING && !This->mixer)
++    {
++        if (!This->mixer_stop) This->mixer_stop = CreateEventW( NULL, TRUE, FALSE, NULL );
++        ResetEvent( This->mixer_stop );
++        This->mixer = CreateThread( NULL, 0, mixer_thread, This, 0, NULL );
++    }
++    LeaveCriticalSection( &This->cs );
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI dpvserver_StopSession(IDirectPlayVoiceServer *iface, DWORD dwFlags)
+ {
+-    IDirectPlayVoiceServerImpl *This = impl_from_IDirectPlayVoiceServer(iface);
+-    FIXME("%p %ld\n", This, dwFlags);
+-    return E_NOTIMPL;
++    vserver_t *This = impl_from_IDirectPlayVoiceServer(iface);
++    HANDLE mixer;
++
++    TRACE("%p %ld\n", This, dwFlags);
++
++    if (!This->initialized) return DVERR_NOTINITIALIZED;
++    if (dwFlags & ~DVFLAGS_SYNC) return DVERR_INVALIDFLAGS;
++
++    EnterCriticalSection( &This->cs );
++    if (!This->started) { LeaveCriticalSection( &This->cs ); return DVERR_NOVOICESESSION; }
++    stop_session( This );
++    mixer = This->mixer;
++    This->mixer = NULL;
++    LeaveCriticalSection( &This->cs );
++    if (mixer)
++    {
++        SetEvent( This->mixer_stop );
++        WaitForSingleObject( mixer, 5000 );
++        CloseHandle( mixer );
++    }
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI dpvserver_GetSessionDesc(IDirectPlayVoiceServer *iface, PDVSESSIONDESC pvSessionDesc)
+ {
+-    IDirectPlayVoiceServerImpl *This = impl_from_IDirectPlayVoiceServer(iface);
+-    FIXME("%p %p\n", This, pvSessionDesc);
+-    return E_NOTIMPL;
++    vserver_t *This = impl_from_IDirectPlayVoiceServer(iface);
++
++    TRACE("%p %p\n", This, pvSessionDesc);
++
++    if (!pvSessionDesc) return DVERR_INVALIDPOINTER;
++    if (pvSessionDesc->dwSize != sizeof(*pvSessionDesc)) return DVERR_INVALIDPARAM;
++    if (!This->initialized) return DVERR_NOTINITIALIZED;
++    EnterCriticalSection( &This->cs );
++    if (!This->started) { LeaveCriticalSection( &This->cs ); return DVERR_NOVOICESESSION; }
++    *pvSessionDesc = This->desc;
++    LeaveCriticalSection( &This->cs );
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI dpvserver_SetSessionDesc(IDirectPlayVoiceServer *iface, PDVSESSIONDESC pSessionDesc)
+ {
+-    IDirectPlayVoiceServerImpl *This = impl_from_IDirectPlayVoiceServer(iface);
+-    FIXME("%p %p\n", This, pSessionDesc);
+-    return E_NOTIMPL;
++    vserver_t *This = impl_from_IDirectPlayVoiceServer(iface);
++    HRESULT hr;
++
++    TRACE("%p %p\n", This, pSessionDesc);
++
++    if (!This->initialized) return DVERR_NOTINITIALIZED;
++    hr = desc_check( pSessionDesc );
++    if (FAILED( hr )) return hr;
++    EnterCriticalSection( &This->cs );
++    if (!This->started) hr = DVERR_NOVOICESESSION;
++    else if (pSessionDesc->dwSessionType != This->desc.dwSessionType ||
++             !IsEqualGUID( &pSessionDesc->guidCT, &This->desc.guidCT ))
++        hr = DVERR_NOTALLOWED;      /* the kind of session and its compression stay as they were started */
++    else
++    {
++        This->desc = *pSessionDesc;
++        send_session_desc( This, 0 );
++    }
++    LeaveCriticalSection( &This->cs );
++    return hr;
+ }
+ 
+ static HRESULT WINAPI dpvserver_GetCaps(IDirectPlayVoiceServer *iface, PDVCAPS pDVCaps)
+ {
+-    IDirectPlayVoiceServerImpl *This = impl_from_IDirectPlayVoiceServer(iface);
+-    FIXME("%p %p\n", This, pDVCaps);
+-    return E_NOTIMPL;
++    vserver_t *This = impl_from_IDirectPlayVoiceServer(iface);
++
++    TRACE("%p %p\n", This, pDVCaps);
++
++    if (!pDVCaps) return DVERR_INVALIDPOINTER;
++    if (pDVCaps->dwSize != sizeof(*pDVCaps)) return DVERR_INVALIDPARAM;
++    if (!This->initialized) return DVERR_NOTINITIALIZED;
++    pDVCaps->dwFlags = 0;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI dpvserver_GetCompressionTypes(IDirectPlayVoiceServer *iface, void *pData, DWORD *pdwDataSize,
+                                 DWORD *pdwNumElements, DWORD dwFlags)
+ {
+-    IDirectPlayVoiceServerImpl *This = impl_from_IDirectPlayVoiceServer(iface);
+-    FIXME("%p %p %p %p %ld semi-stub\n", This, pData, pdwDataSize, pdwNumElements, dwFlags);
++    vserver_t *This = impl_from_IDirectPlayVoiceServer(iface);
++    TRACE("%p %p %p %p %ld\n", This, pData, pdwDataSize, pdwNumElements, dwFlags);
+     return DPVOICE_GetCompressionTypes(pData, pdwDataSize, pdwNumElements, dwFlags);
+ }
+ 
++/* the server decides where a player's voice goes (only in a session started with DVSESSION_SERVERCONTROLTARGET) */
+ static HRESULT WINAPI dpvserver_SetTransmitTargets(IDirectPlayVoiceServer *iface, DVID dvSource, PDVID pdvIDTargets,
+                                 DWORD dwNumTargets, DWORD dwFlags)
+ {
+-    IDirectPlayVoiceServerImpl *This = impl_from_IDirectPlayVoiceServer(iface);
+-    FIXME("%p %ld %p %ld %ld\n", This, dvSource, pdvIDTargets, dwNumTargets, dwFlags);
+-    return E_NOTIMPL;
++    vserver_t *This = impl_from_IDirectPlayVoiceServer(iface);
++    struct sclient *c;
++    HRESULT hr = S_OK;
++    DWORD i;
++
++    TRACE("%p %ld %p %ld %ld\n", This, dvSource, pdvIDTargets, dwNumTargets, dwFlags);
++
++    if (!This->initialized) return DVERR_NOTINITIALIZED;
++    if (dwFlags) return DVERR_INVALIDFLAGS;
++    if (dwNumTargets && !pdvIDTargets) return DVERR_INVALIDPOINTER;
++    if (dwNumTargets > 64) return DVERR_INVALIDPARAM;
++
++    EnterCriticalSection( &This->cs );
++    if (!This->started) hr = DVERR_NOVOICESESSION;
++    else if (!( This->desc.dwFlags & DVSESSION_SERVERCONTROLTARGET )) hr = DVERR_NOTALLOWED;
++    else if (!( c = find_client( This, dvSource ) )) hr = DVERR_INVALIDPLAYER;
++    else
++    {
++        for (i = 0; i < dwNumTargets; i++)
++            if (pdvIDTargets[i] != DVID_ALLPLAYERS && !find_client( This, pdvIDTargets[i] ) &&
++                !transport_is_group( &This->tr, pdvIDTargets[i] ))
++            { hr = DVERR_INVALIDTARGET; break; }
++        if (hr == S_OK)
++        {
++            struct vm_targets *m;
++            free( c->server_targets );
++            c->server_targets = dwNumTargets ? malloc( dwNumTargets * sizeof(DVID) ) : NULL;
++            if (c->server_targets) memcpy( c->server_targets, pdvIDTargets, dwNumTargets * sizeof(DVID) );
++            c->nserver_targets = c->server_targets ? dwNumTargets : 0;
++            c->server_targets_set = TRUE;
++            m = malloc( sizeof(*m) + dwNumTargets * sizeof(DVID) );
++            if (m)
++            {
++                vm_init( &m->h, VM_SETTARGETS );
++                m->n = c->nserver_targets;
++                if (c->nserver_targets) memcpy( m + 1, c->server_targets, c->nserver_targets * sizeof(DVID) );
++                send_to( This, c->id, m, sizeof(*m) + c->nserver_targets * sizeof(DVID) );
++                free( m );
++            }
++        }
++    }
++    LeaveCriticalSection( &This->cs );
++    return hr;
+ }
+ 
+ static HRESULT WINAPI dpvserver_GetTransmitTargets(IDirectPlayVoiceServer *iface, DVID dvSource, PDVID pdvIDTargets,
+                                 DWORD *pdwNumTargets, DWORD dwFlags)
+ {
+-    IDirectPlayVoiceServerImpl *This = impl_from_IDirectPlayVoiceServer(iface);
+-    FIXME("%p %ld %p %p %ld\n", This, dvSource, pdvIDTargets, pdwNumTargets, dwFlags);
+-    return E_NOTIMPL;
++    vserver_t *This = impl_from_IDirectPlayVoiceServer(iface);
++    struct sclient *c;
++    HRESULT hr = S_OK;
++
++    TRACE("%p %ld %p %p %ld\n", This, dvSource, pdvIDTargets, pdwNumTargets, dwFlags);
++
++    if (!This->initialized) return DVERR_NOTINITIALIZED;
++    if (dwFlags) return DVERR_INVALIDFLAGS;
++    if (!pdwNumTargets) return DVERR_INVALIDPOINTER;
++
++    EnterCriticalSection( &This->cs );
++    if (!This->started) hr = DVERR_NOVOICESESSION;
++    else if (!( c = find_client( This, dvSource ) )) hr = DVERR_INVALIDPLAYER;
++    else
++    {
++        const DVID *t = c->server_targets_set ? c->server_targets : c->targets;
++        DWORD n = c->server_targets_set ? c->nserver_targets : c->ntargets;
++        if (!n && !c->server_targets_set)
++        {
++            /* everybody */
++            if (*pdwNumTargets < 1 || !pdvIDTargets) hr = DVERR_BUFFERTOOSMALL;
++            else pdvIDTargets[0] = DVID_ALLPLAYERS;
++            n = 1;
++        }
++        else if (*pdwNumTargets < n || ( n && !pdvIDTargets )) hr = DVERR_BUFFERTOOSMALL;
++        else if (n) memcpy( pdvIDTargets, t, n * sizeof(DVID) );
++        *pdwNumTargets = n;
++    }
++    LeaveCriticalSection( &This->cs );
++    return hr;
+ }
+ 
+ static HRESULT WINAPI dpvserver_SetNotifyMask(IDirectPlayVoiceServer *iface, DWORD *pdwMessageMask, DWORD dwMessageMaskElements)
+ {
+-    IDirectPlayVoiceServerImpl *This = impl_from_IDirectPlayVoiceServer(iface);
+-    FIXME("%p %p %ld\n", This, pdwMessageMask, dwMessageMaskElements);
+-    return E_NOTIMPL;
++    vserver_t *This = impl_from_IDirectPlayVoiceServer(iface);
++
++    TRACE("%p %p %ld\n", This, pdwMessageMask, dwMessageMaskElements);
++
++    if (!This->initialized) return DVERR_NOTINITIALIZED;
++    return notifier_set_mask( &This->nt, pdwMessageMask, dwMessageMaskElements, FALSE );
+ }
+ 
+ static const IDirectPlayVoiceServerVtbl DirectPlayVoiceServer_Vtbl =
+@@ -210,24 +729,55 @@
+     dpvserver_SetNotifyMask
+ };
+ 
++static vserver_t *server_alloc( void )
++{
++    vserver_t *server = calloc( 1, sizeof(*server) );
++    if (!server) return NULL;
++    server->IDirectPlayVoiceServer_iface.lpVtbl = &DirectPlayVoiceServer_Vtbl;
++    server->ref = 1;
++    InitializeCriticalSectionEx( &server->cs, 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO );
++    list_init( &server->clients );
++    notifier_init( &server->nt, server );
++    server->nt.store_context = server_context_store;
++    notifier_set_mask( &server->nt, NULL, 0, TRUE );
++    return server;
++}
++
+ HRESULT DPVOICE_CreateDirectPlayVoiceServer(IClassFactory *iface, IUnknown *pUnkOuter, REFIID riid, void **ppobj)
+ {
+-    IDirectPlayVoiceServerImpl* server;
++    vserver_t *server;
+     HRESULT ret;
+ 
+     TRACE("(%p, %s, %p)\n", pUnkOuter, debugstr_guid(riid), ppobj);
+ 
+     *ppobj = NULL;
++    if (pUnkOuter) return CLASS_E_NOAGGREGATION;
+ 
+-    server = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(IDirectPlayVoiceServerImpl));
++    server = server_alloc();
+     if (!server)
+         return E_OUTOFMEMORY;
+ 
+-    server->IDirectPlayVoiceServer_iface.lpVtbl = &DirectPlayVoiceServer_Vtbl;
+-    server->ref = 1;
+-
+     ret = IDirectPlayVoiceServer_QueryInterface(&server->IDirectPlayVoiceServer_iface, riid, ppobj);
+     IDirectPlayVoiceServer_Release(&server->IDirectPlayVoiceServer_iface);
+ 
+     return ret;
+ }
++
++/* the server a client sets up when the voice host moves to its computer */
++HRESULT vserver_create_internal( PDVMESSAGEHANDLER handler, void *ctx, IUnknown *transport_obj, DVSESSIONDESC *desc,
++                                 IDirectPlayVoiceServer **out )
++{
++    vserver_t *server = server_alloc();
++    HRESULT hr;
++
++    if (!server) return E_OUTOFMEMORY;
++    hr = IDirectPlayVoiceServer_Initialize( &server->IDirectPlayVoiceServer_iface, transport_obj, handler, ctx, NULL, 0 );
++    if (SUCCEEDED( hr )) hr = IDirectPlayVoiceServer_StartSession( &server->IDirectPlayVoiceServer_iface, desc, 0 );
++    if (FAILED( hr ))
++    {
++        IDirectPlayVoiceServer_Release( &server->IDirectPlayVoiceServer_iface );
++        return hr;
++    }
++    *out = &server->IDirectPlayVoiceServer_iface;
++    return S_OK;
++}
+diff --git a/dlls/dpvoice/voice_priv.h b/dlls/dpvoice/voice_priv.h
+new file mode 100644
+--- /dev/null
++++ b/dlls/dpvoice/voice_priv.h
+@@ -0,0 +1,178 @@
++/*
++ * DirectPlay Voice: what the client, the server and the audio code share
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ */
++#ifndef __DPVOICE_PRIV_H__
++#define __DPVOICE_PRIV_H__
++
++#define COBJMACROS
++#include <stdarg.h>
++#include <math.h>
++#include "windef.h"
++#include "winbase.h"
++#include "wingdi.h"
++#include "winuser.h"
++#include "objbase.h"
++#include "mmsystem.h"
++#include "dplay8.h"
++#include "dvoice.h"
++#include "wine/debug.h"
++#include "wine/list.h"
++
++#include "dvoice_private.h"
++
++/* ---- the wire: messages in a DirectPlay 8 session, told apart by their first four bytes ---- */
++
++#define VOICE_MAGIC "WVC1"
++#define VOICE_VERSION 1
++
++enum voice_msg_type
++{
++    VM_HELLO = 1,   /* client -> server: join the voice session */
++    VM_WELCOME,     /* server -> client: the answer, the session and the players */
++    VM_BYE,         /* client -> server */
++    VM_JOIN,        /* server -> clients: a voice player came */
++    VM_LEAVE,       /* server -> clients: a voice player left */
++    VM_AUDIO_S,     /* client -> server: voice to forward, mix or echo */
++    VM_AUDIO_C,     /* to a client: voice of a player (of everybody, mixed, when from is 0) */
++    VM_SETTARGETS,  /* server -> client: who it speaks to now */
++    VM_SESSIONEND,  /* server -> clients: the session was stopped */
++    VM_SESSIONDESC, /* server -> clients: the session description changed */
++};
++
++#pragma pack(push,1)
++struct vm_hdr { char magic[4]; BYTE type; BYTE pad[3]; };
++struct vm_desc { DWORD flags, type; GUID ct; DWORD quality, aggressiveness; };
++struct vm_hello { struct vm_hdr h; DWORD version, flags; };
++struct vm_welcome { struct vm_hdr h; DWORD hr; struct vm_desc d; DWORD count; /* then count x (DWORD id, DWORD flags) */ };
++struct vm_player { struct vm_hdr h; DWORD id, flags; };
++struct vm_audio { struct vm_hdr h; DWORD from, seq, flags, ntargets, len; /* then ntargets x DVID, then len bytes */ };
++struct vm_targets { struct vm_hdr h; DWORD n; /* then n x DVID */ };
++struct vm_sdesc { struct vm_hdr h; struct vm_desc d; };
++#pragma pack(pop)
++
++#define VA_END 1            /* the speaker stopped */
++
++static inline void vm_init( struct vm_hdr *h, BYTE type ) { memcpy( h->magic, VOICE_MAGIC, 4 ); h->type = type; h->pad[0] = h->pad[1] = h->pad[2] = 0; }
++
++/* ---- codecs ---- */
++
++#define VOICE_RATE 8000
++#define VOICE_FRAME 160                 /* samples in 20 ms */
++#define VOICE_FRAME_MS 20
++
++enum voice_codec { CODEC_ULAW, CODEC_ADPCM };
++
++/* maps a compression GUID to the codec that carries it, or fails with DVERR_COMPRESSIONNOTSUPPORTED */
++HRESULT codec_for_guid( const GUID *guid, enum voice_codec *codec );
++DWORD codec_encode( enum voice_codec c, const short *pcm, BYTE *out );                  /* VOICE_FRAME samples in */
++BOOL codec_decode( enum voice_codec c, const BYTE *in, DWORD len, short *pcm );         /* VOICE_FRAME samples out */
++DWORD codec_max_bytes( enum voice_codec c );
++
++/* ---- audio devices ---- */
++
++struct adev;
++struct adev *adev_create( void );
++void adev_destroy( struct adev *d );
++BOOL adev_null_mode( void );
++HRESULT adev_open_capture( struct adev *d );
++HRESULT adev_open_playback( struct adev *d );
++BOOL adev_can_capture( void );
++BOOL adev_can_playback( void );
++BOOL adev_read( struct adev *d, short *frame, HANDLE stop );     /* blocks for 20 ms of voice; FALSE when stop is set */
++void adev_write( struct adev *d, const short *frame );
++void adev_close( struct adev *d );
++
++/* ---- the transport: a DirectPlay 8 session ---- */
++
++typedef void (CALLBACK *transport_recv)( void *ctx, DWORD from, const void *data, DWORD len );
++typedef void (CALLBACK *transport_event)( void *ctx, DWORD event, DWORD id );
++
++enum { TE_PLAYER_LEFT = 1, TE_SESSION_LOST = 2, TE_HOST_CHANGED = 3 };
++enum { TF_HOSTING = 1, TF_CLIENT_SERVER = 2, TF_MIGRATES = 4, TF_CLIENT_OBJECT = 8 };
++
++struct transport
++{
++    IUnknown *obj;
++    void *handle;
++    HMODULE dpnet;
++};
++
++HRESULT transport_open( struct transport *t, IUnknown *obj, void *ctx, transport_recv recv, transport_event event );
++void transport_close( struct transport *t );
++HRESULT transport_send( struct transport *t, DWORD to, const void *data, DWORD len );
++HRESULT transport_info( struct transport *t, DWORD *local, DWORD *host, DWORD *flags );
++HRESULT transport_group_members( struct transport *t, DWORD group, DWORD *ids, DWORD *count );
++/* does the target (everybody, a player or a group of the session) include this player? */
++BOOL transport_target_has( struct transport *t, DWORD target, DWORD id );
++BOOL transport_is_group( struct transport *t, DWORD id );
++
++/* ---- calling the application ---- */
++
++struct nitem
++{
++    struct list entry;
++    DWORD type;
++    DVID id;                  /* the player a CREATEVOICEPLAYER / ... message is about */
++    union
++    {
++        DVMSG_CONNECTRESULT connectresult;
++        DVMSG_CREATEVOICEPLAYER create;
++        DVMSG_DELETEVOICEPLAYER delete;
++        DVMSG_DISCONNECTRESULT disconnectresult;
++        DVMSG_HOSTMIGRATED hostmigrated;
++        DVMSG_INPUTLEVEL input;
++        DVMSG_LOCALHOSTSETUP localhost;
++        DVMSG_OUTPUTLEVEL output;
++        DVMSG_PLAYEROUTPUTLEVEL playeroutput;
++        DVMSG_PLAYERVOICESTART start;
++        DVMSG_PLAYERVOICESTOP stop;
++        DVMSG_RECORDSTART recstart;
++        DVMSG_RECORDSTOP recstop;
++        DVMSG_SESSIONLOST lost;
++        DVMSG_SETTARGETS targets;
++    } m;
++    DVID targetids[16];
++    HANDLE done;              /* set once the application returned, if somebody waits */
++};
++
++struct notifier
++{
++    CRITICAL_SECTION cs;
++    struct list queue;
++    HANDLE event, thread;
++    BOOL stop, running;
++    PDVMESSAGEHANDLER handler;
++    void *ctx;
++    DWORD mask[DVMSGID_MAXBASE + 1];       /* 1 for a message that is delivered */
++    void *owner;
++    void (*store_context)( void *owner, DVID id, void *context );
++    void (*after)( void *owner, struct nitem *item );   /* called on the dispatch thread after the application returned */
++};
++
++void notifier_init( struct notifier *n, void *owner );
++void notifier_start( struct notifier *n );
++void notifier_stop( struct notifier *n );
++void notifier_destroy( struct notifier *n );
++HRESULT notifier_set_mask( struct notifier *n, const DWORD *mask, DWORD count, BOOL initial );
++BOOL notifier_wants( struct notifier *n, DWORD msg );
++void notifier_post( struct notifier *n, struct nitem *item );        /* takes the item */
++struct nitem *nitem_new( DWORD type );
++
++/* ---- the session as the client and the server see it ---- */
++
++HRESULT desc_check( const DVSESSIONDESC *d );
++void desc_to_wire( const DVSESSIONDESC *d, struct vm_desc *w );
++void desc_from_wire( const struct vm_desc *w, DVSESSIONDESC *d );
++
++struct vclient;
++struct vserver;
++HRESULT vserver_create_internal( PDVMESSAGEHANDLER handler, void *ctx, IUnknown *transport_obj, DVSESSIONDESC *desc,
++                                 IDirectPlayVoiceServer **out );
++HRESULT vclient_get_audio_level( struct vclient *c, DWORD *peak );
++
++#endif
+diff --git a/dlls/dpvoice/tests/voice.c b/dlls/dpvoice/tests/voice.c
+--- a/dlls/dpvoice/tests/voice.c
++++ b/dlls/dpvoice/tests/voice.c
+@@ -115,13 +115,13 @@
+         dpnAppDesc.pwszSessionName  = sessionname;
+ 
+         hr = IDirectPlay8Server_Host(dpserver, &dpnAppDesc, &localaddr, 1, NULL, NULL, NULL, 0  );
+-        todo_wine ok(hr == S_OK, "Host failed with 0x%08lx\n", hr);
++        ok(hr == S_OK, "Host failed with 0x%08lx\n", hr);
+ 
+         hr = IDirectPlayVoiceServer_Initialize(vserver, NULL, &DirectPlayVoiceServerMessageHandler, NULL, 0, 0);
+-        todo_wine ok(hr == DVERR_NOTRANSPORT, "Initialize failed with 0x%08lx\n", hr);
++        ok(hr == DVERR_NOTRANSPORT, "Initialize failed with 0x%08lx\n", hr);
+ 
+         hr = IDirectPlayVoiceServer_Initialize(vserver, (IUnknown*)dpserver, &DirectPlayVoiceServerMessageHandler, NULL, 0, 0);
+-        todo_wine ok(hr == S_OK, "Initialize failed with 0x%08lx\n", hr);
++        ok(hr == S_OK, "Initialize failed with 0x%08lx\n", hr);
+ 
+         memset( &dvSessionDesc, 0, sizeof(DVSESSIONDESC) );
+         dvSessionDesc.dwSize                 = sizeof( DVSESSIONDESC );
+@@ -132,7 +132,7 @@
+         dvSessionDesc.guidCT                 = DPVCTGUID_DEFAULT;
+ 
+         hr = IDirectPlayVoiceServer_StartSession(vserver, &dvSessionDesc, 0);
+-        todo_wine ok(hr == S_OK, "StartSession failed with 0x%08lx\n", hr);
++        ok(hr == S_OK, "StartSession failed with 0x%08lx\n", hr);
+ 
+         if(localaddr)
+             IDirectPlay8Address_Release(localaddr);
+@@ -208,7 +208,7 @@
+         WaitForSingleObject(connected, 5000);
+ 
+         hr = IDirectPlayVoiceClient_Initialize(vclient, (IUnknown*)dpclient, DirectPlayVoiceClientMessageHandler, NULL, 0, 0 );
+-        todo_wine ok(hr == S_OK, "Connect failed with 0x%08lx\n", hr);
++        ok(hr == S_OK, "Connect failed with 0x%08lx\n", hr);
+ 
+         soundDeviceConfig.dwSize                    = sizeof(soundDeviceConfig);
+         soundDeviceConfig.dwFlags                   = 0;
+@@ -244,11 +244,11 @@
+             {
+                 hr = IDirectPlayVoiceTest_CheckAudioSetup(voicetest, &DSDEVID_DefaultVoicePlayback, &DSDEVID_DefaultVoiceCapture,
+                                                           NULL, DVFLAGS_QUERYONLY);
+-                todo_wine ok(hr == S_OK || hr == DVERR_RUNSETUP, "CheckAudioSetup failed with 0x%08lx\n", hr);
+-                if(hr == S_OK)
++                ok(hr == DV_FULLDUPLEX || hr == DV_HALFDUPLEX || hr == DVERR_RUNSETUP, "CheckAudioSetup failed with 0x%08lx\n", hr);
++                if(hr == DV_FULLDUPLEX || hr == DV_HALFDUPLEX)
+                 {
+                     hr = IDirectPlayVoiceClient_Connect(vclient, &soundDeviceConfig, &clientConfig, DVFLAGS_SYNC);
+-                    todo_wine ok(hr == S_OK, "Voice Connect failed with 0x%08lx\n", hr);
++                    ok(hr == S_OK, "Voice Connect failed with 0x%08lx\n", hr);
+                 }
+                 else
+                 {
+@@ -292,7 +292,7 @@
+         if(HasConnected)
+         {
+             hr = IDirectPlayVoiceClient_Disconnect(vclient, 0);
+-            todo_wine ok(hr == S_OK || hr == DV_PENDING, "Disconnect failed with 0x%08lx\n", hr);
++            ok(hr == S_OK || hr == DV_PENDING, "Disconnect failed with 0x%08lx\n", hr);
+         }
+         IDirectPlayVoiceClient_Release(vclient);
+     }
+@@ -308,7 +308,7 @@
+     if(vserver)
+     {
+         hr = IDirectPlayVoiceServer_StopSession(vserver, 0);
+-        todo_wine ok(hr == S_OK, "StopSession failed with 0x%08lx\n", hr);
++        ok(hr == S_OK, "StopSession failed with 0x%08lx\n", hr);
+ 
+         IDirectPlayVoiceServer_Release(vserver);
+     }
+@@ -316,7 +316,7 @@
+     if(dpserver)
+     {
+         hr = IDirectPlay8Server_Close(dpserver, 0);
+-        todo_wine ok(hr == S_OK, "got 0x%08lx\n", hr);
++        ok(hr == S_OK, "got 0x%08lx\n", hr);
+ 
+         IDirectPlay8Server_Release(dpserver);
+     }
+@@ -332,7 +332,7 @@
+     {
+         hr = IDirectPlayVoiceTest_CheckAudioSetup(voicetest, &DSDEVID_DefaultVoicePlayback, &DSDEVID_DefaultVoiceCapture,
+                                                           NULL, DVFLAGS_QUERYONLY);
+-        todo_wine ok(hr == S_OK || hr == DVERR_RUNSETUP, "CheckAudioSetup failed with 0x%08lx\n", hr);
++        ok(hr == DV_FULLDUPLEX || hr == DV_HALFDUPLEX || hr == DVERR_RUNSETUP, "CheckAudioSetup failed with 0x%08lx\n", hr);
+ 
+         IDirectPlayVoiceTest_Release(voicetest);
+     }
