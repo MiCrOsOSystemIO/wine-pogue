@@ -5,6 +5,9 @@ player wears is kept per profile (appearance/retrieve and appearance, stored in 
 so that the next start finds it), the layout service answers the Servers tab with no featured servers (it failed to load
 while the layout host was refused; every other Marketplace page still fails at once), the gatherings discovery has no
 items and the multiplayer service lists no joinable parties and takes invitations.
+The list of services names all of Mojang's (Realms' too, which are still never answered): without them the game never set
+up its multiplayer services and joining a server failed. The GDK game isn't given the token servers check against
+Mojang's keys, so that it joins worlds and dedicated servers (online-mode=false) on the local network without internet.
 diff --git a/dlls/msxml3/mc_fake.c b/dlls/msxml3/mc_fake.c
 --- a/dlls/msxml3/mc_fake.c
 +++ b/dlls/msxml3/mc_fake.c
@@ -41,7 +44,25 @@ diff --git a/dlls/msxml3/mc_fake.c b/dlls/msxml3/mc_fake.c
          { "filetocloud", "https://client.support-files.minecraft-services.net", "" },
          { "safety", "https://safety-secondary.franchise.minecraft-services.net", "" },
          { "mpsas", "https://secondary.allocation.multiplayer.minecraft-services.net", "" },
-@@ -253,6 +259,190 @@
+@@ -201,6 +207,17 @@
+         { "realmsfrontend", "https://frontend.realms.minecraft-services.net", ",\"playfabTitleId\":\"" TITLE_ID "\"" },
+         { "net", "https://net-secondary.web.minecraft-services.net", "" },
+         { "layout", "https://layout.mktpl.minecraft-services.net", ",\"playfabTitleId\":\"" TITLE_ID "\"" },
++        /* the game sets up its services from this list: Realms' are named, as Mojang does, but never answered */
++        { "legacyrealms-frontend", "https://bedrock.frontendlegacy.realms.minecraft-services.net/", "" },
++        { "legacyrealms-payments", "https://paymentslegacy.realms.minecraft-services.net", "" },
++        { "realms_frontend_bedrock_legacy", "https://bedrock.frontendlegacy.realms.minecraft-services.net", "" },
++        { "realms_frontend_java_legacy", "https://java.frontendlegacy.realms.minecraft-services.net", "" },
++        { "realms_payments_legacy", "https://paymentslegacy.realms.minecraft-services.net", "" },
++        { "realmscontent", "https://content.realms.minecraft-services.net", "" },
++        { "creatorregistration", "https://creatorreg.mktpl.minecraft-services.net", "" },
++        { "contentdelivery", "https://content.mktpl.minecraft-services.net", "" },
++        { "chat", "https://chat.franchise.minecraft-services.net", "" },
++        { "playercareapi", "https://care-api.playerops.minecraft-services.net", "" },
+     };
+     const char *version = strrchr( path, '/' );
+     unsigned int i;
+@@ -253,6 +270,190 @@
      return "mc playfab";
  }
  
@@ -232,7 +253,28 @@ diff --git a/dlls/msxml3/mc_fake.c b/dlls/msxml3/mc_fake.c
  /* Answers a request to one of the hosts mc_fake_host names: the route it took, for the log.  path: the URL, lower case */
  const char *mc_fake_response( const char *host, const char *method, const char *path, const char *req, DWORD *status,
                                struct sbuf *sb )
-@@ -305,8 +495,12 @@
+@@ -289,6 +490,20 @@
+         {
+             struct sbuf claims = { 0 };
+ 
++            char token[4];
++
++            /* Refused to the GDK game: this token is signed with our key, not Mojang's, so a dedicated server turns the
++             * player away with it. Without one the game joins worlds and servers on the local network as a player who
++             * isn't signed in, which hosted worlds and servers with online-mode=false accept, also without internet.
++             * The UWP game (1.21) doesn't ask for the token to join a dedicated server, only to join a hosted world, whose
++             * host knows our key. WINE_UWP_MC_TOKEN=1 gives it to both. */
++            if (GetModuleHandleA( "xgameruntime.dll" ) &&
++                (!GetEnvironmentVariableA( "WINE_UWP_MC_TOKEN", token, sizeof(token) ) || token[0] != '1'))
++            {
++                *status = 403;
++                sb_add( sb, "{\"namespace\":\"ServiceRuntime\",\"code\":\"Forbidden\",\"message\":\"Forbidden.\",\"customData\":{}}" );
++                return "mc multiplayer, refused";
++            }
+             if (!json_string( req, "publicKey", key, sizeof(key) )) { *status = 400; return "mc multiplayer, no key"; }
+             player_claims( &claims );
+             sb_add( &claims, ",\"cpk\":\"%s\"", key );
+@@ -305,8 +520,14 @@
              player_claims( &claims );
              sb_add( sb, "{\"result\":{\"authorizationHeader\":\"MCToken " );
              if (claims.data) add_jwt( sb, "api://auth-minecraft-services/api", claims.data );
@@ -240,14 +282,16 @@ diff --git a/dlls/msxml3/mc_fake.c b/dlls/msxml3/mc_fake.c
 -                        "\"configurations\":{}}}", until, issued );
 +            /* what the service tells the game to switch on: the signaling service, parties, the account's permissions */
 +            sb_add( sb, "\",\"validUntil\":\"%s\",\"issuedAt\":\"%s\",\"treatments\":[\"mc-signaling-useturn\","
-+                        "\"mc-signaling-usewebsockets\"],\"treatmentContext\":\"mc-signaling-useturn:31154439;"
++                        "\"mc-signaling-usewebsockets\",\"mc-enable-gatherings-backend-for-server-list\"],"
++                        "\"treatmentContext\":\"mc-signaling-useturn:31154439;"
 +                        "mc-signaling-usewebsockets:31154441;\",\"configurations\":{\"minecraft\":{\"id\":\"Minecraft\","
-+                        "\"parameters\":{\"mc-signaling-load\":\"true\",\"mc-signaling-useturn\":\"true\"}}},"
++                        "\"parameters\":{\"mc-signaling-load\":\"true\",\"mc-signaling-useturn\":\"true\","
++                        "\"mc-signaling-usewebsockets\":\"true\"}}},"
 +                        "\"accountPermissions\":15}}", until, issued );
              free( claims.data );
              return "mc session";
          }
-@@ -316,6 +510,134 @@
+@@ -316,6 +537,137 @@
              return "mc config";
          }
      }
@@ -360,7 +404,8 @@ diff --git a/dlls/msxml3/mc_fake.c b/dlls/msxml3/mc_fake.c
 +    /* joining a server: Mojang's list of blocked servers has none of them */
 +    if (!strncmp( host, "safety-", 7 ) && strstr( path, "/blockedserver/" ))
 +    {
-+        sb_add( sb, "{\"result\":{\"isBlocked\":false}}" );
++        /* 1.21 asks /api/v1/blockedserver/<host>, newer games /api/v1.0/blockedserver/<host>/status */
++        sb_add( sb, strstr( path, "/api/v1/" ) ? "{\"isBlocked\":false}" : "{\"result\":{\"isBlocked\":false}}" );
 +        return "mc server not blocked";
 +    }
 +    /* skins, text and pictures are checked by Mojang's safety service before they are shown to others: all pass */
@@ -371,7 +416,9 @@ diff --git a/dlls/msxml3/mc_fake.c b/dlls/msxml3/mc_fake.c
 +    }
 +    if (!strncmp( host, "gatherings-", 11 ) && (strstr( path, "/api/v1.0/config/public" ) || strstr( path, "/api/v1.0/access" )))
 +    {
-+        sb_add( sb, "{\"result\":{}}" );
++        /* gone from Mojang's service: this is its answer */
++        *status = 404;
++        sb_add( sb, "{\"namespace\":\"ServiceRuntime\",\"code\":\"OperationError\",\"message\":\"NotFound.\",\"customData\":{}}" );
 +        return "mc gatherings config";
 +    }
 +    if (!strncmp( host, "secondary.multiplayer.", 22 ) || !strncmp( host, "client.allocation.multiplayer.", 30 ))
