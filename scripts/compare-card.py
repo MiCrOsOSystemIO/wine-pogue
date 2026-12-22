@@ -17,6 +17,7 @@ ROWS = [
     ("Windows 8 apps", "no", "yes"),
     ("UWP apps", "no", "yes"),
     ("WinRT APIs", "partial", "yes"),
+    ("Web pages in apps", "partial", "yes"),
     ("Live tiles", "no", "yes"),
     ("ARM apps on x86 PCs", "no", "yes"),
     ("Windows Phone 7 / 8.0", "no", "yes"),

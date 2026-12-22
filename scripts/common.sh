@@ -64,10 +64,6 @@ OPENAL_VERSION="1.25.2"
 OPENAL_URL="https://openal-soft.org/openal-releases/openal-soft-$OPENAL_VERSION.tar.bz2"
 OPENAL_SHA256="1dbaac44e7579d5bc8847ca8db4b2e8b9fd3961041f35ee20def4958301e1089"
 GE_PROTON_VERSION="GE-Proton11-19"
-GECKO_VERSION="2.47.4"                                       # Wine Gecko (mshtml's HTML engine: WebView, WebView2), unpacked into share/wine/gecko
-GECKO_URL="https://dl.winehq.org/wine/wine-gecko/$GECKO_VERSION"
-GECKO_SHA256_x86_64="fd88fc7e537d058d7a8abf0c1ebc90c574892a466de86706a26d254710a82814"
-GECKO_SHA256_x86="2cfc8d5c948602e21eff8a78613e1826f2d033df9672cace87fed56e8310afb6"
 # Web pages in apps (WebView, WebView2, WebBrowser, Internet Explorer's control): Electron's official builds, whole and
 # unmodified, run off-screen by Wine. In the runners' share/wine/electron; downloads.txt's electron/ lines can name a
 # newer one, which uwptool.py fetch-electron puts into ~/.local/share/wine-pogue/electron/<version>-<arch>. Raised by
@@ -97,11 +93,6 @@ SOUNDFONT_URL="https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/68454
 SOUNDFONT_SHA256="9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe"
 SOUNDFONT_LICENSE_URL="https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/684543d5e5efaef08d02be50dcda8d552478fa60/documentation/LICENSE.txt"
 SOUNDFONT_LICENSE_SHA256="7b32efefdf95ce38a043799f0659853ddc00fbaa14d8c50f0aca16b9b8b405be"
-# Web views: scripts written for current browsers are made into ES5 for Wine's jscript by Babel running in QuickJS
-# (built into uwpweb's Unix side), and pages get polyfills (all MIT-licensed, pinned by hash)
-QUICKJS_VERSION="0.18.0"                                     # QuickJS-ng
-QUICKJS_URL="https://github.com/quickjs-ng/quickjs/archive/refs/tags/v$QUICKJS_VERSION.tar.gz"
-QUICKJS_SHA256="28bcd89aa3683fd2a946537e5ce3f11cc46b5cbf3383c7561aaef3df5ff9f1dd"
 # Audio and video decoding (winedmo): FFmpeg and dav1d (AV1), built by build-ffmpeg.sh as static libraries and linked
 # into winedmo's Unix side, so players need no FFmpeg of their own and its library versions never have to match theirs
 FFMPEG_COMMIT="9047fa1b084f76b1b4d065af2d743df1b40dfb56"     # FFmpeg 8.1
@@ -134,10 +125,6 @@ LLVM_MINGW="$ARM64/llvm-mingw"                               # llvm-mingw, unpac
 GE_ARM64_VERSION="GE-Proton11-17"
 GE_ARM64="${GE_ARM64:-$ARM64/ge/$GE_ARM64_VERSION-aarch64}"
 FFMPEG_ROOT_ARM64="$ARM64/obj/$(basename "$FFMPEG_ROOT")"
-WEB_PACKAGES="@babel/standalone@7.29.17@60d01d1fd6ee5cbb4dde9b27b9a3cc6c528d6f729b30a9c2e2fd26ea61be4067
-core-js-bundle@3.51.0@58e1d3628b091c4cfac29f2d466838c65313c9d9e4498585fddafc41a65d9b58
-whatwg-fetch@3.6.20@a5c77df8df7e140794763c4558954d50f04b5ff7fa80b0a0eec6b95f15b021af
-abortcontroller-polyfill@1.7.8@c01bf67061e50dd968e578f3b63d11230e27fc727c89d64382819bd550380e2d"
 RELEASE_REPO="${UWP_RELEASE_REPO:-geoffwoollams/wine-pogue}"   # GitHub repository whose releases Pogue downloads
 RELEASE_ASSET="wine-pogue-x86_64.tar.xz"
 OLD_RELEASE_ASSET="wine-uwp-x86_64.tar.xz"                   # its name before 12.0-rc1-pogue13; neither is made since pogue15 (runners only)
@@ -155,22 +142,10 @@ RUNNER_NAME="wine-$RELEASE_VERSION"
 RUNNER_ARM64_NAME="$RUNNER_NAME-aarch64"
 COMPONENT_DLLS="d3d12.dll d3d12core.dll wintypes.dll windows.storage.dll"
 
-# Wine Gecko for 64-bit and 32-bit apps, unpacked where Wine's mshtml looks first (<datadir>/gecko/wine-gecko-<ver>-<arch>),
-# so no prefix needs it installed. The archives are kept in build/gecko and checked against the pinned hashes.
-install_gecko() {   # install_gecko SHARE_WINE_DIR
-    local a f sum dest="$1/gecko"
-    mkdir -p "$BUILD/gecko" "$dest"
-    for a in x86_64 x86; do
-        [ -d "$dest/wine-gecko-$GECKO_VERSION-$a" ] && continue
-        f="$BUILD/gecko/wine-gecko-$GECKO_VERSION-$a.tar.xz"
-        if [ ! -f "$f" ]; then
-            curl -sSfL -o "$f.part" "$GECKO_URL/wine-gecko-$GECKO_VERSION-$a.tar.xz" || die "could not download wine-gecko $a"
-            mv "$f.part" "$f"
-        fi
-        sum="GECKO_SHA256_$a"
-        echo "${!sum}  $f" | sha256sum -c --quiet - || { rm -f "$f"; die "wine-gecko $a: checksum mismatch"; }
-        tar -C "$dest" -xJf "$f"
-    done
+# What Wine had for web pages before Electron, which make install leaves behind in a build made then
+remove_old_web() {   # remove_old_web USR_LOCAL
+    rm -rf "$1/share/wine/gecko" "$1/share/wine/uwp-web"
+    rm -f "$1"/lib/wine/*-windows/{uwpwebview2,npmshtml}.dll "$1"/lib/wine/*-windows/lib{uwpwebview2,npmshtml}.a "$1"/lib/wine/*-unix/uwpweb.so
 }
 
 # the pinned Electron for ARCH (x64, arm64), unpacked whole into DEST; the archives are kept in build/electron/dl
@@ -201,54 +176,6 @@ fetch_pinned() {
         mv "$2.part" "$2"
     fi
     echo "$3  $2" | sha256sum -c --quiet - || { rm -f "$2"; die "$2: checksum mismatch"; }
-}
-
-# QuickJS's source (unpacked into build/src/quickjs, built by build-wine.sh), and Babel and the polyfills, unpacked
-# into build/web-tools/<package>
-fetch_web_tools() {
-    local line name version sum base file
-    mkdir -p "$BUILD/web-tools"
-    fetch_pinned "$QUICKJS_URL" "$BUILD/web-tools/quickjs-ng-$QUICKJS_VERSION.tar.gz" "$QUICKJS_SHA256"
-    if [ ! -f "$BUILD/src/quickjs/VERSION-$QUICKJS_VERSION" ]; then
-        rm -rf "$BUILD/src/quickjs" && mkdir -p "$BUILD/src/quickjs"
-        tar -C "$BUILD/src/quickjs" --strip-components=1 -xzf "$BUILD/web-tools/quickjs-ng-$QUICKJS_VERSION.tar.gz"
-        touch "$BUILD/src/quickjs/VERSION-$QUICKJS_VERSION"
-    fi
-    while read -r line; do
-        [ -n "$line" ] || continue
-        sum="${line##*@}"; line="${line%@*}"; version="${line##*@}"; name="${line%@*}"
-        base="${name##*/}"; file="$BUILD/web-tools/$base-$version.tgz"
-        fetch_pinned "https://registry.npmjs.org/$name/-/$base-$version.tgz" "$file" "$sum"
-        if [ ! -d "$BUILD/web-tools/$base-$version" ]; then
-            mkdir -p "$BUILD/web-tools/$base-$version"
-            tar -C "$BUILD/web-tools/$base-$version" --strip-components=1 -xzf "$file"
-        fi
-    done <<< "$WEB_PACKAGES"
-}
-
-# Babel, the polyfills (one file, in the order they must run) and their licences in SHARE_WINE_DIR/uwp-web
-install_web_tools() {   # install_web_tools SHARE_WINE_DIR
-    local t="$BUILD/web-tools" dest="$1/uwp-web"
-    mkdir -p "$dest/licenses"
-    cp "$t/standalone-7.29.17/babel.min.js" "$dest/babel.min.js"
-    # core-js is ES5 already; the fetch and AbortController polyfills aren't quite, so they go through Babel too
-    # (QuickJS's command line, built by build-wine.sh)
-    local qjs="$BUILD/obj/quickjs-$QUICKJS_VERSION/qjs" f
-    [ -x "$qjs" ] || die "no $qjs: build with scripts/build-wine.sh"
-    # Promise callbacks: core-js would run them from a MutationObserver, which Wine's mshtml has but never calls;
-    # given queueMicrotask, it uses that instead (here a task of its own, a little later than a microtask)
-    printf '%s\n' "if(typeof window.queueMicrotask!=='function'){window.queueMicrotask=function(f){window.setTimeout(f,0);};}" > "$dest/polyfills.js"
-    cat "$t/core-js-bundle-3.51.0/minified.js" >> "$dest/polyfills.js"
-    for f in "$t/whatwg-fetch-3.6.20/dist/fetch.umd.js" "$t/abortcontroller-polyfill-1.7.8/dist/abortcontroller-polyfill-only.js"; do
-        echo >> "$dest/polyfills.js"
-        "$qjs" --std "$REPO/scripts/js-to-es5.js" "$t/standalone-7.29.17/babel.min.js" "$f" >> "$dest/polyfills.js" ||
-            die "could not convert $f"
-    done
-    cp "$t/standalone-7.29.17/LICENSE" "$dest/licenses/babel-MIT.txt"
-    cp "$t/core-js-bundle-3.51.0/LICENSE" "$dest/licenses/core-js-MIT.txt"
-    cp "$t/whatwg-fetch-3.6.20/LICENSE" "$dest/licenses/whatwg-fetch-MIT.txt"
-    cp "$t/abortcontroller-polyfill-1.7.8/LICENSE" "$dest/licenses/abortcontroller-polyfill-MIT.txt"
-    cp "$BUILD/src/quickjs/LICENSE" "$dest/licenses/quickjs-MIT.txt"
 }
 
 die() { echo "error: $*" >&2; exit 1; }

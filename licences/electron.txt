@@ -1,4 +1,14 @@
-Copyright (c) 2014-2023 GitHub, Inc.
+Electron, with Chromium, Node.js, V8, FFmpeg and the other parts built into it
+https://github.com/electron/electron
+
+The runners carry Electron's official build, unmodified, in share/wine/electron. Electron's own licence is below. The
+licences of Chromium and of every other part in it are in share/wine/electron/LICENSES.chromium.html. Its libffmpeg.so is
+FFmpeg (LGPL 2.1 or later, see ffmpeg.txt). SOURCE.txt says where the source of this version is.
+
+--------------------------------------------------------------------------------
+
+Copyright (c) Electron contributors
+Copyright (c) 2013-2020 GitHub Inc.
 
 Permission is hereby granted, free of charge, to any person obtaining
 a copy of this software and associated documentation files (the

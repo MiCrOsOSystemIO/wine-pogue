@@ -37,28 +37,21 @@ replace_if_changed "$A/wowarmhw.Makefile.in" "$A/src/wine/dlls/wowarmhw/Makefile
 W="$A/obj/wine/dlls/wowarmhw/aarch64-windows/wowarmhw.dll"
 [ ! -f "$W" ] || [ "$A/obj/dynarmic/libwowarmjit.a" -ot "$W" ] || rm -f "$W"
 docker build -q -t wine-pogue-build-arm64 -f "$REPO/docker/Dockerfile.wine-arm64" "$REPO/docker" >/dev/null
-mkdir -p "$A/obj/wine" "$A/obj/quickjs"
+mkdir -p "$A/obj/wine"
 docker run --rm -u "$(id -u):$(id -g)" -v "$BUILD:/build" -v "$A/llvm-mingw:/opt/llvm-mingw:ro" -w /build/arm64/obj/wine \
     -e PATH=/opt/llvm-mingw/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin wine-pogue-build-arm64 bash -c "
     set -e
-    Q=/build/arm64/obj/quickjs
-    if [ ! -f \$Q/libqjs.a ]; then
-        for f in dtoa libregexp libunicode quickjs; do
-            aarch64-linux-gnu-gcc -O2 -fPIC -fvisibility=hidden -D_GNU_SOURCE -c /build/src/quickjs/\$f.c -o \$Q/\$f.o
-        done
-        aarch64-linux-gnu-ar rcs \$Q/libqjs.a \$Q/*.o
-    fi
     if [ ! -f Makefile ] || [ /build/arm64/src/wine/configure -nt config.status ] || ! grep -q -- '$F/lib .*-lwinedmo_dl' config.status; then
         FFMPEG_CFLAGS='-I$F/include' \
         FFMPEG_LIBS='-L$F/lib -Wl,--exclude-libs,ALL -lavformat -lavcodec -lswscale -lswresample -lavutil -ldav1d -lwinedmo_dl -lz -lm -lpthread -ldl' \
             /build/arm64/src/wine/configure --host=aarch64-linux-gnu --with-wine-tools=/build/obj/wine \
             --enable-archs=arm64ec,aarch64,i386,arm arm_CFLAGS='-O2 -mfpu=neon-fp16' \
             --without-oss --without-gstreamer --with-ffmpeg > configure.log 2>&1 || { tail -30 configure.log; exit 1; }
-        touch /build/arm64/src/wine/dlls/uwpweb/Makefile.in
     fi
-    make -j$JOBS QUICKJS_CFLAGS=-I/build/src/quickjs QUICKJS_LIBS=\$Q/libqjs.a > make.log 2>&1 || { grep -E 'error|Error' make.log | head -40; exit 1; }
-    make install DESTDIR=/build/arm64/wine-root QUICKJS_CFLAGS=-I/build/src/quickjs QUICKJS_LIBS=\$Q/libqjs.a > install.log 2>&1"
+    make -j$JOBS > make.log 2>&1 || { grep -E 'error|Error' make.log | head -40; exit 1; }
+    make install DESTDIR=/build/arm64/wine-root > install.log 2>&1"
 [ -f "$A/wine-root/usr/local/lib/wine/aarch64-unix/ntdll.so" ] || die "build finished but $A/wine-root has no Wine"
+remove_old_web "$A/wine-root/usr/local"
 info "Adding Electron $ELECTRON_VERSION (web pages in apps)"
 install_electron arm64 "$A/wine-root/usr/local/share/wine/electron"
 install_webengine "$A/wine-root/usr/local/share/wine"

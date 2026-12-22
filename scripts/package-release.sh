@@ -22,8 +22,6 @@ built="$("$WINE_ROOT/bin/wine" --version 2>/dev/null || true)"
 [ -f "$DXVK32/dxgi.dll" ] && [ -f "$DXVK32/d3d11.dll" ] && [ -f "$DXVK32/d3d10core.dll" ] || die "no 32-bit DXVK in $DXVK32: run scripts/build-dxvk.sh"
 [ -z "$(git -C "$REPO" status --porcelain patches docker scripts webengine 2>/dev/null)" ] || die "uncommitted changes in patches/, docker/, scripts/ or webengine/: the release's source must match a commit"
 [ -f "$WINE_ROOT/share/wine/phone/WinePogue.XapHost.exe" ] || die "the Windows Phone runtime missing from the build: run scripts/build-wine.sh"
-[ -f "$WINE_ROOT/share/wine/uwp-web/babel.min.js" ] || die "Babel and the web polyfills missing from the build: run scripts/build-wine.sh"
-[ -d "$WINE_ROOT/share/wine/gecko/wine-gecko-$GECKO_VERSION-x86_64" ] && [ -d "$WINE_ROOT/share/wine/gecko/wine-gecko-$GECKO_VERSION-x86" ] || die "Wine Gecko $GECKO_VERSION missing from the build: run scripts/build-wine.sh"
 [ -f "$BUILD/src/wine/COPYING.LIB" ] && [ -f "$BUILD/src/dxvk/LICENSE" ] || die "Wine and DXVK sources not found in $BUILD/src (their licence texts are packaged): build with build-wine.sh and build-dxvk.sh"
 [ -f "$OPENAL64/openal32.dll" ] && [ -f "$OPENAL32/openal32.dll" ] || die "no OpenAL Soft in $OPENAL64 and $OPENAL32: run scripts/build-openal.sh"
 if [ "$WITH_ARM64" = 1 ]; then
@@ -75,12 +73,6 @@ release's "Source code" archive). The source for each part:
   DXVK, OpenAL Soft (with patches/openal/), FFmpeg and dav1d from the sources above (--arm64 of their build scripts). Its
   d3d12.dll, d3d12core.dll, windows.storage.dll, uwp-wintypes.dll, libarm64ecfex.dll and libwow64fex.dll (FEX, MIT:
   https://github.com/FEX-Emu/FEX) in lib/wine/aarch64-windows (FEX's .so files in aarch64-unix) are unmodified copies from $GE_ARM64_VERSION's aarch64 build.
-* share/wine/gecko/: Wine Gecko $GECKO_VERSION for 64-bit and 32-bit apps (Mozilla Public License 2.0),
-  the unmodified builds from $GECKO_URL; its source is wine-gecko-$GECKO_VERSION-src.tar.xz there.
-* lib/wine/x86_64-unix/uwpweb.so contains QuickJS-ng $QUICKJS_VERSION (MIT, $QUICKJS_URL).
-  share/wine/uwp-web/ holds Babel's standalone build (babel.min.js) and polyfills.js (core-js,
-  whatwg-fetch and abortcontroller-polyfill; the last two made into ES5 by scripts/js-to-es5.js), all MIT-licensed and
-  unmodified from npm (versions in scripts/common.sh, WEB_PACKAGES); their licences are in uwp-web/licenses/.
 
 If you cannot get any of the source from these places, ask in an issue at https://github.com/$RELEASE_REPO and it will be provided.
 No Microsoft software and no game or app files are included.
@@ -93,7 +85,7 @@ pack_runner() {   # pack_runner ASSET FOLDER OBJDUMP [make-runner.sh options]
     info "Making the runner $asset ($folder)"
     "$REPO/scripts/make-runner.sh" "$@" "$RUNNER_STAGE" "$folder"
     cp "$STAGE/SOURCE.txt" "$RUNNER_STAGE/$folder/"
-    if [ "$OLD_RUNNER_NAME" = 1 ] && [ "$asset" = "$RUNNER_ASSET" ] && [ ! -d "$RUNNER_STAGE/$folder/share/wine/gecko" ]; then
+    if [ "$OLD_RUNNER_NAME" = 1 ] && [ "$asset" = "$RUNNER_ASSET" ]; then
         mkdir "$RUNNER_STAGE/$folder/share/wine/gecko"
         echo "Empty: Pogue 0.8 and older look for this folder to tell that web pages work. Electron shows them." > "$RUNNER_STAGE/$folder/share/wine/gecko/README.txt"
     fi
@@ -158,9 +150,7 @@ Everything is in the runner; what an app needs besides (Microsoft's frameworks a
 * vkd3d-proton ${VKD3D_VER:-from $GE_PROTON_VERSION} (D3D12 over Vulkan), from $GE_PROTON_VERSION
 * wintypes and windows.storage from $GE_PROTON_VERSION's Wine
 * FFmpeg ${FFMPEG_VER:-$FFMPEG_COMMIT} with dav1d (audio and video decoding: H.264, HEVC, AV1, VP9, WMV, WMA, AAC, MP3, Ogg, WebM, ...), built in
-* Electron $ELECTRON_VERSION (web pages in apps)$ARM64_LIST
-* Wine Gecko $GECKO_VERSION (the HTML engine behind WebView and WebView2), 64-bit and 32-bit
-* QuickJS-ng $QUICKJS_VERSION with Babel 7.29.17, core-js 3.51.0, whatwg-fetch 3.6.20 and abortcontroller-polyfill 1.7.8 (current JavaScript for web views, made into what Wine's script engine runs)
+* Electron $ELECTRON_VERSION with Chromium (web pages in apps: WebView, WebView2, WebBrowser, Internet Explorer's control)$ARM64_LIST
 
 Licences and source information are in \`SOURCE.txt\` and \`licenses/\` inside each runner. They contain no Microsoft software and no app files.
 EOT

@@ -6,7 +6,7 @@
 
 <p align="center">Run Windows software from every era on Linux with a patched Wine 12: <b>DOS and Windows 3.x games</b>, Windows 95 and 98 programs, <b>Microsoft Store, UWP and Windows 8 apps</b>, <b>Windows Phone apps</b> (Silverlight and XNA included, ARM-only ones too) and <b>GDK games</b> such as Minecraft. WinUI 3 is in progress.</p>
 
-<p align="center"><img src=".github/wine-pogue-vs-wine.svg" width="640" alt="wine-pogue vs Wine 12, feature by feature. Store licences, offline: Wine no, wine-pogue yes; Xbox Live, offline: Wine no, wine-pogue yes; Xbox achievements: Wine no, wine-pogue in progress; DOS games: Wine partly, wine-pogue yes, extended; Windows 3.x programs: Wine partly, wine-pogue yes, extended; Windows 8 apps: Wine no, wine-pogue yes; UWP apps: Wine no, wine-pogue yes; WinRT APIs: Wine partly, wine-pogue yes; Live tiles: Wine no, wine-pogue yes; ARM apps on x86 PCs: Wine no, wine-pogue yes; Windows Phone 7 / 8.0: Wine no, wine-pogue yes; Phone 8.1 / 10 Mobile: Wine no, wine-pogue yes; Silverlight (phone): Wine no, wine-pogue yes; XNA (phone): Wine no, wine-pogue yes; WinUI 2: Wine no, wine-pogue yes; WinUI 3: Wine no, wine-pogue in progress; GDK games: Wine no, wine-pogue yes; Controller support: Wine yes, wine-pogue yes, extended"></p>
+<p align="center"><img src=".github/wine-pogue-vs-wine.svg" width="640" alt="wine-pogue vs Wine 12, feature by feature. Store licences, offline: Wine no, wine-pogue yes; Xbox Live, offline: Wine no, wine-pogue yes; Xbox achievements: Wine no, wine-pogue in progress; DOS games: Wine partly, wine-pogue yes, extended; Windows 3.x programs: Wine partly, wine-pogue yes, extended; Windows 8 apps: Wine no, wine-pogue yes; UWP apps: Wine no, wine-pogue yes; WinRT APIs: Wine partly, wine-pogue yes; Web pages in apps: Wine partly, wine-pogue yes; Live tiles: Wine no, wine-pogue yes; ARM apps on x86 PCs: Wine no, wine-pogue yes; Windows Phone 7 / 8.0: Wine no, wine-pogue yes; Phone 8.1 / 10 Mobile: Wine no, wine-pogue yes; Silverlight (phone): Wine no, wine-pogue yes; XNA (phone): Wine no, wine-pogue yes; WinUI 2: Wine no, wine-pogue yes; WinUI 3: Wine no, wine-pogue in progress; GDK games: Wine no, wine-pogue yes; Controller support: Wine yes, wine-pogue yes, extended"></p>
 
 <p align="center">The games and apps tried so far are listed in the wiki's <a href="https://github.com/geoffwoollams/wine-pogue/wiki/Tested-apps">tested apps</a>.<br>More in the <a href="https://github.com/geoffwoollams/wine-pogue/wiki">wiki</a>: other launchers, every option, offline machines, building from source.</p>
 
@@ -42,6 +42,7 @@ Everything here is built into wine-pogue; nothing in a game's own files is chang
 - **Discord, offline.** A game that expects Discord to be running (Discord Game SDK `discord_game_sdk.dll`, or `discord-rpc`) finds one that answers: the game's presence updates and other calls succeed and do nothing, so nothing hangs or retries. Nothing is sent to Discord.
 - **Windows 8 apps.** Windows 8 and 8.1 Store apps and games, 32-bit ones included, with the Xbox LIVE SDK older games carry answered like Xbox Live.
 - **UWP apps.** The app host Windows 10 and 11 apps expect: full screen or windowed with the app's icon and splash screen, keyboard, mouse, touch and pen input, saves and settings, file pickers, toasts as desktop notifications, the camera, location, web views, and sound and video built in (FFmpeg), with Direct3D 11 and 12 through DXVK and vkd3d-proton.
+- **Web pages in apps.** WebView, WebView2 (in Windows programs too) and Windows Phone's WebBrowser show today's web, H.264 video included, with the Chromium in Electron, which runs unseen beside the app; no Edge is needed. Internet Explorer's control, in older programs, help files and installers, is drawn by it too, with Internet Explorer's own scripting, as in Windows.
 - **WinRT APIs.** Thousands of Windows Runtime classes Wine lacks, from storage, networking and media to sensors, composition and XAML.
 - **Live tiles.** What apps send their Start tiles and badges is kept, read back when they start, and shown on the game's card in Pogue.
 - **ARM apps on x86 PCs.** Apps and games made only for ARM (Windows RT, phones) run through an ARM JIT, and their .NET code on the ARM .NET runtime.
@@ -87,11 +88,10 @@ wine-pogue is also a Wine runner: add it to Lutris or Heroic like any other Wine
 
 | Runner | For |
 | --- | --- |
-| **`wine-pogue-runner-x86_64.tar.xz`** (recommended) | 64-bit and 32-bit apps. Web views (WebView, WebView2, some games' ads) stay empty. |
-| `wine-pogue-runner-gecko-x86_64.tar.xz` | The same with Wine Gecko, for apps that show web pages (about 80 MB more to download). Its folder ends in `-gecko`. |
-| `wine-pogue-runner-64only-x86_64.tar.xz` | 64-bit apps only, without web views: the smallest. Its folder ends in `-64only`. |
+| **`wine-pogue-runner-x86_64.tar.xz`** | x86-64 computers: 64-bit, 32-bit and ARM apps, with web pages in them |
+| `wine-pogue-runner-aarch64.tar.xz` | ARM64 (aarch64) computers: the same apps, x86 ones through FEX. Tested only under emulation so far, never on a real ARM64 computer. Its folder ends in `-aarch64` |
 
-Wine doesn't offer to download Gecko or Mono when they're missing; `WINE_UWP_ADDON_DOWNLOAD=1` brings the dialog back.
+Everything is in the runner, Electron for web pages included; no Wine Gecko is needed. Wine doesn't offer to download Mono when it's missing; `WINE_UWP_ADDON_DOWNLOAD=1` brings the dialog back.
 
 ```bash
 wget https://github.com/geoffwoollams/wine-pogue/releases/latest/download/wine-pogue-runner-x86_64.tar.xz
@@ -183,17 +183,17 @@ Games from before controllers were common know only the keyboard (and in Windows
 
 ## Requirements
 
-- x86-64 Linux with glibc 2.35 or newer (Ubuntu 22.04, Linux Mint 21, Debian 12, Fedora 36 or anything newer)
+- x86-64 Linux (or ARM64, with the aarch64 runner) with glibc 2.35 or newer (Ubuntu 22.04, Linux Mint 21, Debian 12, Fedora 36 or anything newer)
 - A Vulkan graphics card and driver: recent Mesa (RADV, ANV) or NVIDIA's proprietary driver
 - Python 3
 - Wine's usual libraries: Vulkan loader, FreeType, X11 or Wayland, PulseAudio or ALSA, GnuTLS
 - Optional: Linux 6.14 or newer with the `ntsync` module loaded (`sudo modprobe ntsync`), which is faster in many games
 
-Microsoft's framework packages (VC++ runtimes, .NET Native, WinUI, the Windows App Runtime) and the other runtimes games need are downloaded by Pogue's first setup; see [Downloads](#downloads).
+Microsoft's framework packages (VC++ runtimes, .NET Native, WinUI, the Windows App Runtime) and the other runtimes games need are downloaded by Pogue's first setup, which also makes sure of Electron, for web pages in apps; see [Downloads](#downloads).
 
 ## Downloads
 
-Everything wine-pogue downloads on your machine (framework packages, the Windows 3.x runtimes, S3's display driver and Creative's Sound Blaster 16 driver for Pogue's whole Windows 3.1, DOSBox-X, Microsoft's Visual C++ 2005 to 2022 runtimes for games that use MFC, the Visual Basic 5/6 runtime and controls, NVIDIA's PhysX legacy software, Wine Mono, the DirectX June 2010 redistributable, OpenH264) is checked against a known SHA-256 before it is used. Where to find each file is built into wine-pogue, and [`downloads.txt`](https://github.com/geoffwoollams/wine-pogue-downloads/blob/main/downloads.txt) on [wine-pogue-downloads](https://github.com/geoffwoollams/wine-pogue-downloads)' main branch (and its copy here, for releases before pogue17) can add other sources, replace a file that moved, or offer a newer version (DOSBox-X builds), without waiting for a new wine-pogue release. `win16rt` and `uwptool.py` fetch it at most once a day into `~/.cache/wine-pogue/downloads.txt`, try its sources first and fall back to the built-in ones; `WINE_NO_RUNTIME_DOWNLOADS=1` keeps to what is already downloaded. Files of wine-pogue's own, such as its DOSBox-X build, are published in [wine-pogue-downloads](https://github.com/geoffwoollams/wine-pogue-downloads/releases), so they never become a wine-pogue release.
+Everything wine-pogue downloads on your machine (framework packages, the Windows 3.x runtimes, S3's display driver and Creative's Sound Blaster 16 driver for Pogue's whole Windows 3.1, DOSBox-X, Microsoft's Visual C++ 2005 to 2022 runtimes for games that use MFC, the Visual Basic 5/6 runtime and controls, NVIDIA's PhysX legacy software, Wine Mono, the DirectX June 2010 redistributable, OpenH264, and a newer Electron than the runner's when there is one) is checked against a known SHA-256 before it is used. Where to find each file is built into wine-pogue, and [`downloads.txt`](https://github.com/geoffwoollams/wine-pogue-downloads/blob/main/downloads.txt) on [wine-pogue-downloads](https://github.com/geoffwoollams/wine-pogue-downloads)' main branch (and its copy here, for releases before pogue17) can add other sources, replace a file that moved, or offer a newer version (DOSBox-X builds, Electron), without waiting for a new wine-pogue release. `win16rt` and `uwptool.py` fetch it at most once a day into `~/.cache/wine-pogue/downloads.txt`, try its sources first and fall back to the built-in ones; `WINE_NO_RUNTIME_DOWNLOADS=1` keeps to what is already downloaded. Files of wine-pogue's own, such as its DOSBox-X build, are published in [wine-pogue-downloads](https://github.com/geoffwoollams/wine-pogue-downloads/releases), so they never become a wine-pogue release.
 
 Each line is `<name> <version> <sha256> <min-pogue> <source> [<source> ...]` (the file itself explains the fields); `scripts/check-downloads.sh` checks every source of every line.
 
@@ -227,7 +227,7 @@ Fetching everything ahead of time for a computer without the internet, and mirro
 | `WINEDOSBOX_CONF=dos.ems=false;cpu.core=normal` | Extra DOSBox-X settings for one game, each `<section>.<setting>=<value>`, separated by `;`; they come after wine-pogue's own. The known games list uses it for games with a quirk (Ultima VII wants no EMS). |
 | `WINEDOSBOX_PRE=mount d .. -t cdrom\|c:` | DOS commands (separated by `\|`) run in the game's folder just before it starts: a CD folder to mount, a drive to switch to. |
 | `WINEDOSBOX_IPX=server` | IPX network play in DOS games through DOSBox-X's IPX tunnel: one player's game uses `server`, the others that computer's address (UDP port 213). |
-| `WINE_NO_RUNTIME_DOWNLOADS=1` | Don't download the Windows 3.x runtimes (Visual Basic, Entertainment Packs), S3's and Creative's Windows 3.1 drivers or DOSBox-X; use only what is already downloaded. |
+| `WINE_NO_RUNTIME_DOWNLOADS=1` | Don't download the Windows 3.x runtimes (Visual Basic, Entertainment Packs), S3's and Creative's Windows 3.1 drivers, DOSBox-X or a newer Electron; use only what is already downloaded. |
 | `WINEDOSBOX_VSYNC=0` | Show DOS games' frames as soon as DOSBox draws them instead of in step with the display (which can tear) |
 | `WINE_WIN16_FULLSCREEN=1` | Start Windows 3.x programs' main windows full screen |
 | `WINE_WIN16_ZOOM=2` | How much a resizable Windows 3.x main window is scaled up in full screen (0.25 to 5; 1 when unset) |
@@ -277,10 +277,7 @@ Fetching everything ahead of time for a computer without the internet, and mirro
 | `WINE_UWP_BLOCK_ADS=1` | No ads: the names of ad servers (Microsoft Advertising, AdMob, Unity Ads and other ad networks and exchanges) don't resolve, so an app's ad SDK and the ads in its web pages get none, as when offline, and the rest of the app's network works. A list instead of `1` (`name;name`, a name matching its subdomains) blocks those names too. Pogue's "Block ads" option sets it for one game |
 | `WINE_UWP_BLOCK_TELEMETRY=0` | Let apps reach `signals.minecraft.net` and `self.events.data.microsoft.com`, the telemetry servers Minecraft reports to. By default these names don't resolve in any app |
 | `WINE_UWP_WEB_BLOCK=name;name` | More web addresses web views refuse (a name matches its subdomains), added to the built-in telemetry list; `0` refuses nothing |
-| `WINE_UWP_WEB_DEBUG=1` | With `WINEDEBUG=warn+uwpweb`: web pages' script errors, unhandled promise rejections, console output and frames in the log |
-| `WINE_UWP_WEB_CONVERT=0` | Don't convert web pages' scripts for current browsers into ES5, and give pages no polyfills |
 | `WINE_UWP_WEB_USER_AGENT=...` | The user agent web views send and report (default: Windows' WebView's) |
-| `WINE_UWP_WEBVIEW2=wine` | Give apps WebView2 (`Microsoft.Web.WebView2.Core` and WinUI 2's WebView2 control) on Wine Gecko instead of their own WebView2 library, which finds no Edge. News has it by default. Experimental: Mahjong's ad page loads and renders its ad, but banners may still show only their "Ad" label |
 | `WINE_UWP_ADS=local` | Answer the Unity ad SDK of Microsoft's casual games in the process, as before: a rewarded video counts as watched at once and banners stay empty, with no ad shown |
 | `WINE_UWP_NO_MICROPHONE=1` | The app sees a computer without a microphone (its audio capture fails, as on Windows without one). Set for Forza Horizon 3 in its `apps/` file: its voice chat ends the game when the sign-in to its servers fails |
 | `WINE_REPORT_HOSTNAMES=1` | Report the PC's real IP addresses to the app (off by default) |
@@ -311,7 +308,7 @@ Where the major parts of wine-pogue that aren't our own come from:
 - **[LLVM](https://llvm.org)** and **[llvm-mingw](https://github.com/mstorsjo/llvm-mingw)**: the ARM64 build's Windows-side compiler, and the libc++, libunwind and compiler-rt libraries built into its ARM JIT.
 - **[DOSBox-X](https://dosbox-x.com)**: DOS games, in our own build; the `crt-lottes-flat` shader gives them their CRT picture.
 - **[FFmpeg](https://ffmpeg.org)** and **[dav1d](https://code.videolan.org/videolan/dav1d)**: audio and video decoding.
-- **[Wine Gecko](https://gitlab.winehq.org/wine/wine/-/wikis/Gecko)**, **[QuickJS](https://bellard.org/quickjs/)**, Babel and core-js: web views and the conversion of modern scripts for them.
+- **[Electron](https://www.electronjs.org)**: web pages in apps (WebView, WebView2, WebBrowser, Internet Explorer's control).
 - **[FluidSynth](https://www.fluidsynth.org)** (in Wine) and the **GeneralUser GS** SoundFont: MIDI music.
 - **[OpenH264](https://www.openh264.org)** (Cisco): software video recording.
 - **[SteamGridDB](https://www.steamgriddb.com)** and its contributors: the icons, covers and banners of Pogue's list of known games.
@@ -335,7 +332,8 @@ This repository's own work is licensed under the **GNU LGPL 3 or later** (the Wi
 | FFmpeg (linked into `winedmo.so`, built without its GPL parts) | LGPL 2.1 or later |
 | dav1d (AV1 decoding, linked into `winedmo.so`) | BSD 2-clause |
 | dynarmic and its parts (xbyak, oaknut, mcl, fmt, robin-map), in `wowarmhw.dll` | 0BSD, BSD 3-clause, MIT and Boost |
-| ARM64 runner only (not yet released): FEX `libarm64ecfex.dll` and `libwow64fex.dll` (from GE-Proton) | MIT |
+| Electron, with Chromium (`share/wine/electron`) | MIT, BSD and others |
+| ARM64 runner only: FEX `libarm64ecfex.dll` and `libwow64fex.dll` (from GE-Proton) | MIT |
 | ARM64 runner only: LLVM's libc++, libc++abi, libunwind and compiler-rt in `wowarmhw.dll` | Apache 2.0 with LLVM Exceptions |
 
 A patched Wine build combines Wine (LGPL 2.1 or later) with the patches (LGPL 3 or later), so the build as a whole is under the LGPL 3 or later, which Wine's "or later" allows.

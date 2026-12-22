@@ -44,6 +44,7 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 info "Staging the runner in $OUT"
 cp -a --reflink=auto "$WINE_ROOT/bin" "$WINE_ROOT/lib" "$WINE_ROOT/share" "$OUT/"
+remove_old_web "$OUT"
 install_webengine "$OUT/share/wine"   # the checkout's, which may be newer than the build
 # what only building programs needs
 rm -rf "$OUT/share/man" "$OUT/share/applications"
