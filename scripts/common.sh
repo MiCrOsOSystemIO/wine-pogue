@@ -6,6 +6,8 @@ DXVK_DXGI="$BUILD/dxvk/dxgi.dll"                             # patched DXVK dxgi
 DXVK_D3D11="$BUILD/dxvk/d3d11.dll"                           # DXVK d3d11.dll: Wine's d3d11 needs Wine's dxgi
 DXVK_D3D10CORE="$BUILD/dxvk/d3d10core.dll"                   # and d3d10core.dll, which Wine's d2d1 (XAML drawing) uses
 DXVK32="$BUILD/dxvk32"                                       # the same three DLLs built for 32-bit (x86) apps
+OPENAL64="$BUILD/openal"                                     # OpenAL Soft's openal32.dll for 64-bit apps (scripts/build-openal.sh)
+OPENAL32="$BUILD/openal32"                                   # and for 32-bit apps
 COMPONENTS="$BUILD/components"                               # d3d12, d3d12core, wintypes, windows.storage (from a release)
 # wine-pogue was called wine-uwp until 12.0-rc1-pogue13: the first script run moves its data folder from
 # ~/.local/share/wine-uwp (leaving wine-uwp linked to wine-pogue, for older builds, launchers and prefixes that name it)
@@ -57,6 +59,10 @@ DXVK_GIT="https://github.com/doitsujin/dxvk.git"
 DYNARMIC_GIT="https://github.com/azahar-emu/dynarmic.git"
 DYNARMIC_COMMIT="a46601580d5512d324104f985b5f0209dc980ddc"
 DYNARMIC_EXTERNALS="fmt:7b273fbb541c7c9058800bc613f4291274b2d26e mcl:5fc4beaf331037649b10625736b41365defb4f50 robin-map:054ec5ad67440fcd65e0497e5a27ef31f53fcc7f xbyak:8c0098b69f95d02dea47efcdd42ab5aa2d03c72d"
+# OpenAL Soft (LGPL), built as openal32.dll / soft_oal.dll for games that import Creative's OpenAL without shipping it
+OPENAL_VERSION="1.25.2"
+OPENAL_URL="https://openal-soft.org/openal-releases/openal-soft-$OPENAL_VERSION.tar.bz2"
+OPENAL_SHA256="1dbaac44e7579d5bc8847ca8db4b2e8b9fd3961041f35ee20def4958301e1089"
 GE_PROTON_VERSION="GE-Proton11-19"
 GECKO_VERSION="2.47.4"                                       # Wine Gecko (mshtml's HTML engine: WebView, WebView2), unpacked into share/wine/gecko
 GECKO_URL="https://dl.winehq.org/wine/wine-gecko/$GECKO_VERSION"

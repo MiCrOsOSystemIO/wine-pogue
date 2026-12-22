@@ -23,6 +23,7 @@ built="$("$WINE_ROOT/bin/wine" --version 2>/dev/null || true)"
 [ -f "$WINE_ROOT/share/wine/uwp-web/babel.min.js" ] || die "Babel and the web polyfills missing from the build: run scripts/build-wine.sh"
 [ -d "$WINE_ROOT/share/wine/gecko/wine-gecko-$GECKO_VERSION-x86_64" ] && [ -d "$WINE_ROOT/share/wine/gecko/wine-gecko-$GECKO_VERSION-x86" ] || die "Wine Gecko $GECKO_VERSION missing from the build: run scripts/build-wine.sh"
 [ -f "$BUILD/src/wine/COPYING.LIB" ] && [ -f "$BUILD/src/dxvk/LICENSE" ] || die "Wine and DXVK sources not found in $BUILD/src (their licence texts are packaged): build with build-wine.sh and build-dxvk.sh"
+[ -f "$OPENAL64/openal32.dll" ] && [ -f "$OPENAL32/openal32.dll" ] || die "no OpenAL Soft in $OPENAL64 and $OPENAL32: run scripts/build-openal.sh"
 read -r VKD3D_DIR WINEDLL_DIR < <(find_components) || die "component DLLs not found: install $GE_PROTON_VERSION or set GE_PROTON"
 read -r VKD3D32_DIR WINEDLL32_DIR < <(find_components32) || die "32-bit component DLLs not found: install $GE_PROTON_VERSION or set GE_PROTON"
 
@@ -44,6 +45,8 @@ release's "Source code" archive). The source for each part:
   LGPL 3 or later. scripts/build-wine.sh and docker/ are the exact build recipe.
 * dxgi.dll, d3d11.dll and d3d10core.dll in lib/wine/x86_64-windows and i386-windows (DXVK, zlib licence): commit $DXVK_COMMIT of $DXVK_GIT plus patches/dxvk/ in .
   Build recipe: scripts/build-dxvk.sh.
+* openal32.dll and soft_oal.dll in lib/wine/x86_64-windows and i386-windows (OpenAL Soft $OPENAL_VERSION, LGPL 2 or later, unmodified): the
+  source tarball $OPENAL_URL (SHA-256 $OPENAL_SHA256). Build recipe: scripts/build-openal.sh and docker/Dockerfile.openal.
 * d3d12.dll, d3d12core.dll (vkd3d-proton, LGPL 2.1 or later), windows.storage.dll and uwp-wintypes.dll (GE-Proton's wintypes.dll)
   (Wine, LGPL 2.1 or later) in lib/wine/x86_64-windows and i386-windows are unmodified copies from $GE_PROTON_VERSION by GloriousEggroll, https://github.com/GloriousEggroll/proton-ge-custom
   (tag $GE_PROTON_VERSION; its vkd3d-proton and wine sources are the submodules at that tag). Wine's own source is at
@@ -129,6 +132,7 @@ Prebuilt Wine $WINE_TAG with UWP/WinRT support, a CoreWindow-capable DXVK (64-bi
 
 * Wine ${WINE_TAG#wine-} with the wine-pogue patches (wine-$VERSION)
 * DXVK ${DXVK_VER:-$DXVK_COMMIT} (D3D10/11 over Vulkan, with CoreWindow swap chains), 64-bit and 32-bit
+* OpenAL Soft $OPENAL_VERSION (openal32.dll for games that expect Creative's OpenAL), 64-bit and 32-bit
 * vkd3d-proton ${VKD3D_VER:-from $GE_PROTON_VERSION} (D3D12 over Vulkan), from $GE_PROTON_VERSION
 * wintypes and windows.storage from $GE_PROTON_VERSION's Wine
 * FFmpeg ${FFMPEG_VER:-$FFMPEG_COMMIT} with dav1d (audio and video decoding: H.264, HEVC, AV1, VP9, WMV, WMA, AAC, MP3, Ogg, WebM, ...), built in

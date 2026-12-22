@@ -1,0 +1,8 @@
+# Build environment for OpenAL Soft's openal32.dll (MinGW, 64-bit and 32-bit, CMake).
+FROM debian:trixie
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    cmake ninja-build make ca-certificates bzip2 \
+    gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix binutils-mingw-w64-x86-64 \
+    gcc-mingw-w64-i686-posix g++-mingw-w64-i686-posix binutils-mingw-w64-i686 \
+ && rm -rf /var/lib/apt/lists/*

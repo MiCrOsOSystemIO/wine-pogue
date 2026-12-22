@@ -27,6 +27,7 @@ OUT="$(realpath -m "$1")/${2:-$RUNNER_NAME}"
 [ -x "$WINE_ROOT/bin/wine" ] || die "no Wine build in $WINE_ROOT: run scripts/build-wine.sh"
 [ -f "$DXVK_DXGI" ] && [ -f "$DXVK_D3D11" ] && [ -f "$DXVK_D3D10CORE" ] || die "no DXVK in $BUILD/dxvk: run scripts/build-dxvk.sh"
 [ -f "$DXVK32/dxgi.dll" ] && [ -f "$DXVK32/d3d11.dll" ] && [ -f "$DXVK32/d3d10core.dll" ] || die "no 32-bit DXVK in $DXVK32: run scripts/build-dxvk.sh"
+[ -f "$OPENAL64/openal32.dll" ] && [ -f "$OPENAL32/openal32.dll" ] || die "no OpenAL Soft in $OPENAL64 and $OPENAL32: run scripts/build-openal.sh"
 read -r VKD3D_DIR WINEDLL_DIR < <(find_components) || die "component DLLs not found: install $GE_PROTON_VERSION or set GE_PROTON"
 read -r VKD3D32_DIR WINEDLL32_DIR < <(find_components32) || die "32-bit component DLLs not found: install $GE_PROTON_VERSION or set GE_PROTON"
 
@@ -62,6 +63,12 @@ for dll in d3d12 d3d12core; do
     place "$VKD3D_DIR/$dll.dll" "$W64" "$dll.dll"
     if [ "$WIN32" = 1 ]; then place "$VKD3D32_DIR/$dll.dll" "$W32" "$dll.dll"; fi
 done
+# OpenAL Soft (LGPL) as the openal32.dll games import (Creative's OpenAL isn't in Wine), and as soft_oal.dll, the name
+# OpenAL Soft's own Windows builds are called when a game asks for it by that name
+for name in openal32 soft_oal; do
+    place "$OPENAL64/openal32.dll" "$W64" "$name.dll"
+    if [ "$WIN32" = 1 ]; then place "$OPENAL32/openal32.dll" "$W32" "$name.dll"; fi
+done
 # GE-Proton's windows.storage serves in place of ours, ours staying as uwp-storage.dll for the classes GE-Proton's has
 # as stubs (uwptool.py WINE_CLASSES); its wintypes only for its DataReader, under another name
 cp "$W64/windows.storage.dll" "$W64/uwp-storage.dll"
@@ -80,7 +87,7 @@ python3 -I - "$W64" "$W32" <<'PY'
 import sys, os
 MARK = b"Wine builtin DLL\0"
 for d in [a for a in sys.argv[1:] if a]:
-    for n in ("dxgi.dll", "d3d11.dll", "d3d10core.dll", "d3d12.dll", "d3d12core.dll"):
+    for n in ("dxgi.dll", "d3d11.dll", "d3d10core.dll", "d3d12.dll", "d3d12core.dll", "openal32.dll", "soft_oal.dll"):
         p = os.path.join(d, n)
         with open(p, "r+b") as f:
             head = f.read(0x40 + len(MARK))
@@ -112,6 +119,7 @@ EOT
 [ -f "$BUILD/src/wine/COPYING.LIB" ] && cp "$BUILD/src/wine/COPYING.LIB" "$OUT/licenses/LGPL-2.1.txt"
 [ -f "$BUILD/src/wine/LICENSE" ] && cp "$BUILD/src/wine/LICENSE" "$OUT/licenses/Wine-LICENSE.txt"
 [ -f "$BUILD/src/dxvk/LICENSE" ] && cp "$BUILD/src/dxvk/LICENSE" "$OUT/licenses/DXVK-zlib.txt"
+[ -f "$OPENAL64/COPYING-OpenAL-Soft.txt" ] && cp "$OPENAL64/COPYING-OpenAL-Soft.txt" "$OUT/licenses/OpenAL-Soft-LGPL-2.0.txt"
 cp "$REPO"/licences/*.txt "$OUT/licenses/"   # every third-party component's licence or notice (licences/README.md)
 cp "$REPO/NOTICE" "$OUT/licenses/wine-pogue-NOTICE.txt"
 cp "$REPO/LICENCE" "$OUT/licenses/LGPL-3.0.txt"
@@ -134,7 +142,7 @@ Frameworks (Microsoft.VCLibs, .NET Native, WinUI) are not included: Wine looks f
 C:\\Program Files\\WindowsApps, and fetches the public ones there itself the first time (with python3).
 
 Everything here is free software: Wine $WINE_TAG (LGPL 2.1 or later) with wine-pogue's patches (LGPL 3 or later, so the
-build is under the LGPL 3 or later), DXVK (zlib), vkd3d-proton and GE-Proton's windows.storage and wintypes (LGPL 2.1 or
+build is under the LGPL 3 or later), DXVK (zlib), OpenAL Soft (LGPL 2 or later), vkd3d-proton and GE-Proton's windows.storage and wintypes (LGPL 2.1 or
 later). The source of each is listed in the release's SOURCE.txt. Licence texts are in licenses/.
 
 Based on wine-pogue by Geoff Woollams, https://github.com/geoffwoollams/wine-pogue
