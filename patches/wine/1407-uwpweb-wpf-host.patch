@@ -1,0 +1,53 @@
+Subject: uwpweb: WPF windows draw around web views.
+
+The WPF control puts the view in a WS_EX_TRANSPARENT child window, which its parent does not leave out when it draws: the window's
+Direct3D picture covered the page.
+
+diff --git a/dlls/uwpweb/engine.c b/dlls/uwpweb/engine.c
+--- a/dlls/uwpweb/engine.c
++++ b/dlls/uwpweb/engine.c
+@@ -2386,6 +2386,25 @@
+     return DefWindowProcW( hwnd, msg, wparam, lparam );
+ }
+ 
++/* the app's windows draw around their child windows, not over them: not around transparent ones either (WPF's host of the
++ * control is one, which its window would draw over with Direct3D) */
++static void draw_around( HWND hwnd )
++{
++    LONG style, ex_style;
++    DWORD pid;
++
++    for (;;)
++    {
++        if (!GetWindowThreadProcessId( hwnd, &pid ) || pid != GetCurrentProcessId()) return;
++        style = GetWindowLongW( hwnd, GWL_STYLE );
++        if (!(style & WS_CLIPCHILDREN)) SetWindowLongW( hwnd, GWL_STYLE, style | WS_CLIPCHILDREN );
++        if (!(style & WS_CHILD)) return;
++        ex_style = GetWindowLongW( hwnd, GWL_EXSTYLE );
++        if (ex_style & WS_EX_TRANSPARENT) SetWindowLongW( hwnd, GWL_EXSTYLE, ex_style & ~WS_EX_TRANSPARENT );
++        hwnd = GetAncestor( hwnd, GA_PARENT );
++    }
++}
++
+ static LRESULT CALLBACK host_wndproc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
+ {
+     struct uwpweb *web = (struct uwpweb *)lparam;
+@@ -2393,8 +2412,7 @@
+     switch (msg)
+     {
+     case WM_WEB_CREATE:
+-        /* the app's window draws around its child windows, not over them */
+-        if (web->parent) SetWindowLongW( web->parent, GWL_STYLE, GetWindowLongW( web->parent, GWL_STYLE ) | WS_CLIPCHILDREN );
++        if (web->parent) draw_around( web->parent );
+         web->hwnd = CreateWindowExW( 0, L"UWPWebView", L"", (web->parent ? WS_CHILD : WS_POPUP) | WS_CLIPSIBLINGS, 0, 0, 1, 1,
+                                      web->parent, NULL, instance, NULL );
+         if (!web->hwnd) return FALSE;
+@@ -3306,7 +3324,7 @@
+ void WINAPI uwpweb_set_parent( struct uwpweb *web, HWND parent )
+ {
+     if (!web || !web->hwnd || web->parent == parent) return;
+-    if (parent) SetWindowLongW( parent, GWL_STYLE, GetWindowLongW( parent, GWL_STYLE ) | WS_CLIPCHILDREN );
++    if (parent) draw_around( parent );
+     web->parent = parent;
+     SetParent( web->hwnd, parent ? parent : HWND_MESSAGE );
+     PostMessageW( web->hwnd, WM_WEB_RESIZE, 0, 0 );
