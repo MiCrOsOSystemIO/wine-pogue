@@ -1,0 +1,49 @@
+Subject: server: paint WS_EX_TRANSPARENT children after the siblings below them when updating a window
+
+When a window is updated at once (UpdateWindow, RedrawWindow with RDW_UPDATENOW), the server hands the children out
+top to bottom, so a transparent child (a button drawn over a background picture, for example) was painted before the
+non-transparent sibling below it, and that sibling then painted over it. The WM_PAINT path already does it right:
+find_child_to_repaint() paints a transparent window after the siblings below it. get_child_update_flags() now does the
+same: a transparent window with something to paint is returned only after the non-transparent siblings below it have
+been done. The Battlefield 1942 autorun showed only some of its buttons until the mouse moved over each of them.
+diff --git a/server/window.c b/server/window.c
+--- a/server/window.c
++++ b/server/window.c
+@@ -1840,7 +1840,7 @@
+ static unsigned int get_child_update_flags( struct window *win, struct window *from_child,
+                                             unsigned int flags, struct window **child )
+ {
+-    struct window *ptr;
++    struct window *ptr, *deferred = NULL;
+     unsigned int ret = 0;
+ 
+     /* first make sure we want to iterate children at all */
+@@ -1863,12 +1863,25 @@
+         if (!is_visible( ptr )) continue;
+         if ((ret = get_update_flags( ptr, flags )) != 0)
+         {
++            if (is_transparent( ptr ))
++            {
++                /* a transparent window is painted after the siblings below it, so they can
++                 * not paint over it: remember the first one and look further down first */
++                if (!deferred) deferred = ptr;
++                ret = 0;
++                continue;
++            }
+             *child = ptr;
+-            break;
++            return ret;
+         }
+-        if ((ret = get_child_update_flags( ptr, NULL, flags, child ))) break;
++        if ((ret = get_child_update_flags( ptr, NULL, flags, child ))) return ret;
+     }
+-    return ret;
++    if (deferred)
++    {
++        *child = deferred;
++        return get_update_flags( deferred, flags );
++    }
++    return 0;
+ }
+ 
+ /* iterate through children and siblings of the given window until we find one with some update flags */

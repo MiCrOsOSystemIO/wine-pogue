@@ -1,0 +1,34 @@
+Subject: ws2_32: the fake GameSpy also answers Epic's master server names
+
+Unreal Tournament 2003/2004 and the other Unreal games ask master servers under epicgames.com (ut2004master1.epicgames.com,
+utmaster.epicgames.com, ...). Names under epicgames.com with "master" in their label now resolve to this computer like
+GameSpy's, so those games don't wait for a lookup that fails. The rest of epicgames.com (launcher, store, downloads, online
+services) is untouched, because it must keep resolving. The fake does not speak the Unreal master protocol yet: the name
+only reaches this computer.
+diff --git a/dlls/ws2_32/gamespy.c b/dlls/ws2_32/gamespy.c
+--- a/dlls/ws2_32/gamespy.c
++++ b/dlls/ws2_32/gamespy.c
+@@ -978,6 +978,23 @@
+                      : len > n && name[len - n - 1] == '.' && !_strnicmp( name + len - n, hosts[i], n ))
+             return TRUE;
+     }
++    /* Epic's master servers of the Unreal games (ut2004master1.epicgames.com, utmaster.epicgames.com, ...): a name
++     * with "master" in its label directly under epicgames.com. Not the rest of epicgames.com (the launcher, the
++     * store, the downloads, the online services): those must keep resolving. */
++    {
++        static const char epic[] = "epicgames.com";
++        size_t n = sizeof(epic) - 1, l;
++        const char *label;
++
++        if (len > n + 1 && name[len - n - 1] == '.' && !_strnicmp( name + len - n, epic, n ))
++        {
++            len -= n + 1;                       /* what is left of the name, without the domain and its dot */
++            for (label = name + len; label > name && label[-1] != '.'; label--) {}
++            l = name + len - label;
++            for (i = 0; i + 6 <= l; i++)
++                if (!_strnicmp( label + i, "master", 6 )) return TRUE;
++        }
++    }
+     return FALSE;
+ }
+ 
