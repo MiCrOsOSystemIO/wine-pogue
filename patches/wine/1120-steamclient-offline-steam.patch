@@ -66,6 +66,605 @@ diff --git a/configure.ac b/configure.ac
  WINE_CONFIG_MAKEFILE(dlls/xinput1_1)
  WINE_CONFIG_MAKEFILE(dlls/xinput1_2)
  WINE_CONFIG_MAKEFILE(dlls/xinput1_3)
+diff --git a/dlls/steamclient/gameserver.c b/dlls/steamclient/gameserver.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/steamclient/gameserver.c
+@@ -0,0 +1,594 @@
++/* Game servers and server browsers on the local network. A game that hosts through the Steamworks game server API
++ * (ISteamGameServer) is announced to the other wine-pogue players with a UDP beacon every two seconds, and the game's
++ * server browser (ISteamMatchmakingServers: the LAN list, and the "internet" list, which here shows the same servers)
++ * lists what it hears. Nothing goes to a master server. */
++#define FD_SETSIZE 256
++#include <winsock2.h>
++#include <ws2tcpip.h>
++#include "private.h"
++
++#if defined(__x86_64__) || defined(__i386__)
++
++WINE_DEFAULT_DEBUG_CHANNEL(steam);
++
++#ifdef __i386__
++#define THISCALL __attribute__((thiscall))
++#else
++#define THISCALL
++#endif
++
++#define SERVER_TIMEOUT 7000
++#define LAN_LIST_TIME 1500
++
++/* a server on the network (or ours) */
++struct game_server
++{
++    struct list entry;
++    UINT64 id;
++    UINT32 ip;                 /* network order */
++    WORD port, qport;
++    UINT32 appid;
++    char name[64], map[32], dir[32], desc[64], tags[128];
++    int players, max_players, bots, version;
++    BOOL password, secure, dedicated;
++    DWORD seen;
++};
++
++static struct list servers = LIST_INIT(servers);
++static struct game_server me;
++static BOOL me_init, me_active, me_logged_on;
++static int me_users;
++
++static UINT64 server_steam_id(void)
++{
++    UINT32 account = (UINT32)(steam_id * 2246822519u) | 1;
++    return (1ull << 56) | (3ull << 52) | (1ull << 32) | account;
++}
++
++static struct game_server *find_server(UINT64 id)
++{
++    struct game_server *s;
++    LIST_FOR_EACH_ENTRY(s, &servers, struct game_server, entry) if (s->id == id) return s;
++    return NULL;
++}
++
++/* ---- the announcement ---- */
++
++static void announce_me(void)
++{
++    struct wbuf w = { 0 };
++    if (!me_init || !me_active || !lan_enabled()) return;
++    w_u64(&w, me.id);
++    w_u32(&w, me.ip);
++    w_u16(&w, me.port);
++    w_u16(&w, me.qport);
++    w_u32(&w, me.appid);
++    w_str(&w, me.name); w_str(&w, me.map); w_str(&w, me.dir); w_str(&w, me.desc); w_str(&w, me.tags);
++    w_u32(&w, me.players + me.bots);
++    w_u32(&w, me.max_players);
++    w_u32(&w, me.bots);
++    w_u8(&w, (me.password ? 1 : 0) | (me.secure ? 2 : 0) | (me.dedicated ? 4 : 0));
++    w_u32(&w, me.version);
++    lan_broadcast_kind(BEACON_SERVER, w.d, w.n);
++    w_free(&w);
++}
++
++void server_announce(void) { announce_me(); }
++
++void server_beacon(UINT32 from_ip, struct rbuf *r)
++{
++    struct game_server s, *p;
++    memset(&s, 0, sizeof(s));
++    s.id = r_u64(r);
++    s.ip = r_u32(r);
++    s.port = r_u16(r);
++    s.qport = r_u16(r);
++    s.appid = r_u32(r);
++    if (!r_str(r, s.name, sizeof(s.name)) || !r_str(r, s.map, sizeof(s.map)) || !r_str(r, s.dir, sizeof(s.dir)) ||
++        !r_str(r, s.desc, sizeof(s.desc)) || !r_str(r, s.tags, sizeof(s.tags))) return;
++    s.players = r_u32(r);
++    s.max_players = r_u32(r);
++    s.bots = r_u32(r);
++    {
++        UINT32 f = r_u8(r);
++        s.password = f & 1; s.secure = (f & 2) != 0; s.dedicated = (f & 4) != 0;
++    }
++    s.version = r_u32(r);
++    if (r->err || !s.id || s.id == me.id) return;
++    if (!s.ip || s.ip == htonl(INADDR_LOOPBACK)) s.ip = from_ip;
++    if (!(p = find_server(s.id)))
++    {
++        p = xalloc(sizeof(*p));
++        list_add_tail(&servers, &p->entry);
++    }
++    { struct list e = p->entry; *p = s; p->entry = e; }
++    p->seen = lan_now();
++}
++
++void server_tick(DWORD now)
++{
++    struct game_server *s, *n;
++    LIST_FOR_EACH_ENTRY_SAFE(s, n, &servers, struct game_server, entry)
++        if (now - s->seen > SERVER_TIMEOUT) { list_remove(&s->entry); HeapFree(GetProcessHeap(), 0, s); }
++}
++
++/* ---- ISteamGameServer ---- */
++
++#pragma pack(push, 8)
++struct cb_validate { steam_u64 id; int response; steam_u64 owner; };
++struct cb_approve { steam_u64 id, owner; };
++#pragma pack(pop)
++
++static void me_setup(void)
++{
++    if (me_init) return;
++    me_init = TRUE;
++    me.id = server_steam_id();
++    me.appid = steam_appid;
++    me.max_players = 16;
++    me.version = 1;
++    me.dedicated = FALSE;
++    lstrcpynA(me.name, steam_name, sizeof(me.name));
++    lstrcpynA(me.map, "", sizeof(me.map));
++    lan_start();
++}
++
++static void gs_refresh_ip(void)
++{
++    if (!me.ip) me.ip = lan_local_ip();
++}
++
++static BOOL WINAPI gs_InitGameServer(void *self, UINT32 ip, WORD port, WORD qport, UINT32 flags, UINT32 appid, const char *version)
++{
++    EnterCriticalSection(&steam_cs);
++    me_setup();
++    me.ip = ip ? htonl(ip) : 0;   /* the game passes it in host order, 0 for any */
++    me.port = port;
++    me.qport = qport == 0xffff ? port : qport;   /* MASTERSERVERUPDATERPORT_USEGAMESOCKETSHARE */
++    if (appid) me.appid = appid;
++    me.secure = FALSE;
++    gs_refresh_ip();
++    TRACE("InitGameServer app %u game port %u query port %u\n", me.appid, me.port, me.qport);
++    LeaveCriticalSection(&steam_cs);
++    return TRUE;
++}
++
++#define GS_STR(fn, field) static void WINAPI gs_##fn(void *self, const char *v) { EnterCriticalSection(&steam_cs); me_setup(); lstrcpynA(me.field, v ? v : "", sizeof(me.field)); LeaveCriticalSection(&steam_cs); }
++GS_STR(SetGameDescription, desc)
++GS_STR(SetModDir, dir)
++GS_STR(SetServerName, name)
++GS_STR(SetMapName, map)
++GS_STR(SetGameTags, tags)
++
++static void WINAPI gs_SetProduct(void *self, const char *v) { EnterCriticalSection(&steam_cs); me_setup(); LeaveCriticalSection(&steam_cs); }
++static void WINAPI gs_SetDedicatedServer(void *self, BYTE b) { EnterCriticalSection(&steam_cs); me_setup(); me.dedicated = b; LeaveCriticalSection(&steam_cs); }
++static void WINAPI gs_SetMaxPlayerCount(void *self, int n) { EnterCriticalSection(&steam_cs); me_setup(); me.max_players = n; LeaveCriticalSection(&steam_cs); }
++static void WINAPI gs_SetBotPlayerCount(void *self, int n) { EnterCriticalSection(&steam_cs); me_setup(); me.bots = n; LeaveCriticalSection(&steam_cs); }
++static void WINAPI gs_SetPasswordProtected(void *self, BYTE b) { EnterCriticalSection(&steam_cs); me_setup(); me.password = b; LeaveCriticalSection(&steam_cs); }
++static void WINAPI gs_Nothing_i(void *self, int v) {}
++static void WINAPI gs_Nothing_s(void *self, const char *v) {}
++static void WINAPI gs_Nothing_ss(void *self, const char *k, const char *v) {}
++static void WINAPI gs_Nothing(void *self) {}
++
++static void connected(void)
++{
++    BYTE secure = 0;
++    push_callback(101, NULL, 0);   /* SteamServersConnected_t */
++    push_callback(115, &secure, 1);   /* GSPolicyResponse_t */
++}
++
++static void logged_on(void)
++{
++    me_setup();
++    gs_refresh_ip();
++    me_active = TRUE;
++    if (!me_logged_on) { me_logged_on = TRUE; connected(); }
++    announce_me();
++}
++
++static void WINAPI gs_LogOn(void *self, const char *token) { EnterCriticalSection(&steam_cs); logged_on(); LeaveCriticalSection(&steam_cs); }
++static void WINAPI gs_LogOnAnonymous(void *self) { EnterCriticalSection(&steam_cs); logged_on(); LeaveCriticalSection(&steam_cs); }
++static void WINAPI gs_LogOff(void *self)
++{
++    EnterCriticalSection(&steam_cs);
++    if (me_logged_on) { me_logged_on = FALSE; push_callback(103, NULL, 0); }   /* SteamServersDisconnected_t: result follows, none is fine */
++    me_active = FALSE;
++    LeaveCriticalSection(&steam_cs);
++}
++static BOOL WINAPI gs_BLoggedOn(void *self) { return me_logged_on; }
++static BOOL WINAPI gs_BSecure(void *self) { return FALSE; }
++static UINT64 *WINAPI gs_GetSteamID(void *self, UINT64 *ret) { EnterCriticalSection(&steam_cs); me_setup(); *ret = me.id; LeaveCriticalSection(&steam_cs); return ret; }
++static BOOL WINAPI gs_WasRestartRequested(void *self) { return FALSE; }
++static void WINAPI gs_EnableHeartbeats(void *self, BYTE on) { EnterCriticalSection(&steam_cs); if (me_logged_on) me_active = on; LeaveCriticalSection(&steam_cs); }
++static void WINAPI gs_SetAdvertiseServerActive(void *self, BYTE on) { EnterCriticalSection(&steam_cs); if (me_logged_on) me_active = on; LeaveCriticalSection(&steam_cs); }
++static void WINAPI gs_ForceHeartbeat(void *self) { EnterCriticalSection(&steam_cs); announce_me(); LeaveCriticalSection(&steam_cs); }
++
++static UINT32 WINAPI gs_GetPublicIP_old(void *self) { UINT32 ip; EnterCriticalSection(&steam_cs); me_setup(); gs_refresh_ip(); ip = ntohl(me.ip); LeaveCriticalSection(&steam_cs); return ip; }
++static void *WINAPI gs_GetPublicIP(void *self, UINT32 *ret)
++{
++    memset(ret, 0, 20);
++    ret[0] = gs_GetPublicIP_old(self);   /* a SteamIPAddress_t keeps an IPv4 address in host order, its type (0) after the 16 bytes */
++    return ret;
++}
++
++/* players: a ticket from a player's GetAuthSessionTicket starts with 0x18 and has the Steam ID at 4 */
++static BOOL WINAPI gs_SendUserConnectAndAuthenticate(void *self, UINT32 ip, const BYTE *blob, UINT32 len, UINT64 *id)
++{
++    struct cb_approve a;
++    UINT64 who = 0;
++    if (blob && len >= 12) memcpy(&who, blob + 4, 8);
++    if (!who) who = (1ull << 56) | (1ull << 52) | (1ull << 32) | (GetTickCount() | 1);
++    if (id) *id = who;
++    a.id = a.owner = who;
++    EnterCriticalSection(&steam_cs);
++    me_users++;
++    me.players = me_users;
++    push_callback(201, &a, sizeof(a));   /* GSClientApprove_t */
++    LeaveCriticalSection(&steam_cs);
++    return TRUE;
++}
++static UINT64 *WINAPI gs_CreateUnauthenticatedUserConnection(void *self, UINT64 *ret)
++{
++    EnterCriticalSection(&steam_cs);
++    *ret = (1ull << 56) | (1ull << 52) | (1ull << 32) | (GetTickCount() | 1);
++    me_users++;
++    me.players = me_users;
++    LeaveCriticalSection(&steam_cs);
++    return ret;
++}
++static void WINAPI gs_SendUserDisconnect(void *self, UINT64 id)
++{
++    EnterCriticalSection(&steam_cs);
++    if (me_users > 0) me_users--;
++    me.players = me_users;
++    LeaveCriticalSection(&steam_cs);
++}
++static BOOL WINAPI gs_BUpdateUserData(void *self, UINT64 id, const char *name, UINT32 score) { return TRUE; }
++
++static int WINAPI gs_BeginAuthSession(void *self, const BYTE *ticket, int len, UINT64 id)
++{
++    struct cb_validate v = { id, 0, id };
++    EnterCriticalSection(&steam_cs);
++    me_users++;
++    me.players = me_users;
++    push_callback(143, &v, sizeof(v));   /* ValidateAuthTicketResponse_t: valid */
++    LeaveCriticalSection(&steam_cs);
++    return 0;
++}
++static void WINAPI gs_EndAuthSession(void *self, UINT64 id)
++{
++    EnterCriticalSection(&steam_cs);
++    if (me_users > 0) me_users--;
++    me.players = me_users;
++    LeaveCriticalSection(&steam_cs);
++}
++static void WINAPI gs_CancelAuthTicket(void *self, UINT32 ticket) {}
++static UINT32 WINAPI gs_GetAuthSessionTicket(void *self, BYTE *ticket, int max, UINT32 *len)
++{
++    BYTE data[48] = { 0x18 };
++    if (max < (int)sizeof(data)) { if (len) *len = 0; return 0; }
++    memcpy(data + 4, &steam_id, 8);
++    memcpy(data + 12, &steam_appid, 4);
++    memcpy(ticket, data, sizeof(data));
++    if (len) *len = sizeof(data);
++    return 1;
++}
++static int WINAPI gs_UserHasLicenseForApp(void *self, UINT64 id, UINT32 app) { return 0; }   /* k_EUserHasLicenseResultHasLicense */
++static BOOL WINAPI gs_HandleIncomingPacket(void *self, const void *data, int len, UINT32 ip, WORD port) { return FALSE; }
++static int WINAPI gs_GetNextOutgoingPacket(void *self, void *buf, int max, UINT32 *ip, WORD *port) { return 0; }
++
++/* the first versions (2008-2010) */
++static BOOL WINAPI gs_BSetServerType(void *self, UINT32 flags, UINT32 ip, WORD port, WORD spec, WORD qport, const char *dir, const char *version, BYTE lan)
++{
++    EnterCriticalSection(&steam_cs);
++    me_setup();
++    me.ip = ip ? htonl(ip) : 0;
++    me.port = port;
++    me.qport = qport == 0xffff ? port : qport;
++    if (dir) lstrcpynA(me.dir, dir, sizeof(me.dir));
++    gs_refresh_ip();
++    LeaveCriticalSection(&steam_cs);
++    return TRUE;
++}
++static void WINAPI gs_UpdateServerStatus(void *self, int players, int max, int bots, const char *name, const char *spec, const char *map)
++{
++    EnterCriticalSection(&steam_cs);
++    me_setup();
++    me.max_players = max;
++    me.bots = bots;
++    if (name) lstrcpynA(me.name, name, sizeof(me.name));
++    if (map) lstrcpynA(me.map, map, sizeof(me.map));
++    LeaveCriticalSection(&steam_cs);
++}
++static void WINAPI gs_SetGameType(void *self, const char *t) { EnterCriticalSection(&steam_cs); me_setup(); lstrcpynA(me.tags, t ? t : "", sizeof(me.tags)); LeaveCriticalSection(&steam_cs); }
++
++/* ---- ISteamMatchmakingServers ---- */
++
++#define ITEM_SIZE 376
++struct sreq
++{
++    struct list entry;
++    UINT_PTR handle;
++    int type;                  /* version 1: the EMatchMakingType the game names it by */
++    void *resp;
++    BOOL old;                  /* version 1's response object */
++    BOOL lan;                  /* the list is the servers on the network */
++    BOOL refreshing, empty_done;
++    UINT32 appid;
++    DWORD start;
++    UINT64 *ids;
++    BYTE *items;
++    int n, cap;
++};
++struct pq
++{
++    struct list entry;
++    UINT_PTR handle;
++    int kind;                  /* 0 ping, 1 players, 2 rules */
++    UINT32 ip;                 /* host order */
++    WORD port;
++    void *resp;
++    DWORD start;
++};
++
++static struct list reqs = LIST_INIT(reqs), pings = LIST_INIT(pings);
++static UINT_PTR next_handle = 0x1000;
++
++static void fill_item(BYTE *b, const struct game_server *s)
++{
++    UINT32 ip = ntohl(s->ip), ping = 1;
++    memset(b, 0, ITEM_SIZE);
++    memcpy(b + 0, &s->port, 2);
++    memcpy(b + 2, &s->qport, 2);
++    memcpy(b + 4, &ip, 4);
++    memcpy(b + 8, &ping, 4);
++    b[12] = 1;
++    lstrcpynA((char *)b + 14, s->dir, 32);
++    lstrcpynA((char *)b + 46, s->map, 32);
++    lstrcpynA((char *)b + 78, s->desc, 64);
++    memcpy(b + 144, &s->appid, 4);
++    memcpy(b + 148, &s->players, 4);
++    memcpy(b + 152, &s->max_players, 4);
++    memcpy(b + 156, &s->bots, 4);
++    b[160] = s->password; b[161] = s->secure;
++    memcpy(b + 168, &s->version, 4);
++    lstrcpynA((char *)b + 172, s->name, 64);
++    lstrcpynA((char *)b + 236, s->tags, 128);
++    memcpy(b + 368, &s->id, 8);
++}
++
++static struct sreq *find_req(UINT_PTR handle) { struct sreq *r; LIST_FOR_EACH_ENTRY(r, &reqs, struct sreq, entry) if (r->handle == handle) return r; return NULL; }
++static struct sreq *find_req_type(int type) { struct sreq *r; LIST_FOR_EACH_ENTRY(r, &reqs, struct sreq, entry) if (r->old && r->type == type) return r; return NULL; }
++
++static void free_req(struct sreq *r)
++{
++    list_remove(&r->entry);
++    HeapFree(GetProcessHeap(), 0, r->ids);
++    HeapFree(GetProcessHeap(), 0, r->items);
++    HeapFree(GetProcessHeap(), 0, r);
++}
++
++static UINT_PTR start_request(int type, UINT32 appid, void *resp, BOOL old, BOOL lan)
++{
++    struct sreq *r;
++    EnterCriticalSection(&steam_cs);
++    if (old && (r = find_req_type(type))) free_req(r);
++    r = xalloc(sizeof(*r));
++    r->handle = next_handle++;
++    r->type = type; r->resp = resp; r->old = old; r->lan = lan;
++    r->appid = appid ? appid : steam_appid;
++    r->start = GetTickCount();
++    r->refreshing = TRUE;
++    list_add_tail(&reqs, &r->entry);
++    if (lan_enabled()) { lan_start(); lan_ask_who(); }
++    LeaveCriticalSection(&steam_cs);
++    return r->handle;
++}
++
++static UINT_PTR WINAPI ms_RequestLANServerList(void *self, UINT32 appid, void *resp) { return start_request(4, appid, resp, FALSE, TRUE); }
++static UINT_PTR WINAPI ms_RequestLANServerList_1(void *self, UINT32 appid, void *resp) { return start_request(4, appid, resp, TRUE, TRUE); }
++static UINT_PTR WINAPI ms_RequestInternetServerList(void *self, UINT32 appid, void *filters, UINT32 n, void *resp) { return start_request(0, appid, resp, FALSE, TRUE); }
++static UINT_PTR WINAPI ms_RequestInternetServerList_1(void *self, UINT32 appid, void *filters, UINT32 n, void *resp) { return start_request(0, appid, resp, TRUE, TRUE); }
++#define EMPTY_LIST(name, t) \
++    static UINT_PTR WINAPI ms_##name(void *self, UINT32 appid, void *filters, UINT32 n, void *resp) { return start_request(t, appid, resp, FALSE, FALSE); } \
++    static UINT_PTR WINAPI ms_##name##_1(void *self, UINT32 appid, void *filters, UINT32 n, void *resp) { return start_request(t, appid, resp, TRUE, FALSE); }
++EMPTY_LIST(RequestFriendsServerList, 5)
++EMPTY_LIST(RequestFavoritesServerList, 1)
++EMPTY_LIST(RequestHistoryServerList, 2)
++EMPTY_LIST(RequestSpectatorServerList, 3)
++
++
++static void WINAPI ms_ReleaseRequest(void *self, UINT_PTR h)
++{
++    struct sreq *r;
++    EnterCriticalSection(&steam_cs);
++    if ((r = find_req(h))) free_req(r);
++    LeaveCriticalSection(&steam_cs);
++}
++static void *item_of(struct sreq *r, int i) { return r && i >= 0 && i < r->n ? r->items + i * ITEM_SIZE : NULL; }
++static void *WINAPI ms_GetServerDetails(void *self, UINT_PTR h, int i) { void *p; EnterCriticalSection(&steam_cs); p = item_of(find_req(h), i); LeaveCriticalSection(&steam_cs); return p; }
++static void *WINAPI ms_GetServerDetails_1(void *self, int type, int i) { void *p; EnterCriticalSection(&steam_cs); p = item_of(find_req_type(type), i); LeaveCriticalSection(&steam_cs); return p; }
++static void req_stop(struct sreq *r) { if (r) r->refreshing = FALSE; }
++static void WINAPI ms_CancelQuery(void *self, UINT_PTR h) { EnterCriticalSection(&steam_cs); req_stop(find_req(h)); LeaveCriticalSection(&steam_cs); }
++static void WINAPI ms_CancelQuery_1(void *self, int t) { EnterCriticalSection(&steam_cs); req_stop(find_req_type(t)); LeaveCriticalSection(&steam_cs); }
++static void req_refresh(struct sreq *r)
++{
++    if (!r) return;
++    r->n = 0; r->refreshing = TRUE; r->start = GetTickCount();
++    if (r->lan && lan_enabled()) lan_ask_who();
++}
++static void WINAPI ms_RefreshQuery(void *self, UINT_PTR h) { EnterCriticalSection(&steam_cs); req_refresh(find_req(h)); LeaveCriticalSection(&steam_cs); }
++static void WINAPI ms_RefreshQuery_1(void *self, int t) { EnterCriticalSection(&steam_cs); req_refresh(find_req_type(t)); LeaveCriticalSection(&steam_cs); }
++static BOOL WINAPI ms_IsRefreshing(void *self, UINT_PTR h) { struct sreq *r; BOOL b; EnterCriticalSection(&steam_cs); r = find_req(h); b = r && r->refreshing; LeaveCriticalSection(&steam_cs); return b; }
++static BOOL WINAPI ms_IsRefreshing_1(void *self, int t) { struct sreq *r; BOOL b; EnterCriticalSection(&steam_cs); r = find_req_type(t); b = r && r->refreshing; LeaveCriticalSection(&steam_cs); return b; }
++static int WINAPI ms_GetServerCount(void *self, UINT_PTR h) { struct sreq *r; int n; EnterCriticalSection(&steam_cs); r = find_req(h); n = r ? r->n : 0; LeaveCriticalSection(&steam_cs); return n; }
++static int WINAPI ms_GetServerCount_1(void *self, int t) { struct sreq *r; int n; EnterCriticalSection(&steam_cs); r = find_req_type(t); n = r ? r->n : 0; LeaveCriticalSection(&steam_cs); return n; }
++static void WINAPI ms_RefreshServer(void *self, UINT_PTR h, int i) {}
++static void WINAPI ms_RefreshServer_1(void *self, int t, int i) {}
++
++static UINT_PTR add_query(int kind, UINT32 ip, WORD port, void *resp)
++{
++    struct pq *q = xalloc(sizeof(*q));
++    q->handle = next_handle++;
++    q->kind = kind; q->ip = ip; q->port = port; q->resp = resp; q->start = GetTickCount();
++    EnterCriticalSection(&steam_cs);
++    list_add_tail(&pings, &q->entry);
++    if (lan_enabled()) { lan_start(); lan_ask_who(); }
++    LeaveCriticalSection(&steam_cs);
++    return q->handle;
++}
++static UINT_PTR WINAPI ms_PingServer(void *self, UINT32 ip, WORD port, void *resp) { return add_query(0, ip, port, resp); }
++static UINT_PTR WINAPI ms_PlayerDetails(void *self, UINT32 ip, WORD port, void *resp) { return add_query(1, ip, port, resp); }
++static UINT_PTR WINAPI ms_ServerRules(void *self, UINT32 ip, WORD port, void *resp) { return add_query(2, ip, port, resp); }
++static void WINAPI ms_CancelServerQuery(void *self, UINT_PTR h)
++{
++    struct pq *q, *n;
++    EnterCriticalSection(&steam_cs);
++    LIST_FOR_EACH_ENTRY_SAFE(q, n, &pings, struct pq, entry) if (q->handle == h) { list_remove(&q->entry); HeapFree(GetProcessHeap(), 0, q); }
++    LeaveCriticalSection(&steam_cs);
++}
++
++/* the answers: from the game's thread (Steam_BGetCallback), the game's response objects called outside the lock */
++typedef void (THISCALL *fn_list2)(void *obj, UINT_PTR h, int v);
++typedef void (THISCALL *fn_list1)(void *obj, int v);
++typedef void (THISCALL *fn_ptr)(void *obj, const void *p);
++typedef void (THISCALL *fn_none)(void *obj);
++
++struct event { int kind; void *resp; BOOL old; UINT_PTR h; int v; BYTE item[ITEM_SIZE]; };
++
++static void fire(struct event *e)
++{
++    void **vt = *(void ***)e->resp;
++    switch (e->kind)
++    {
++    case 0: if (e->old) ((fn_list1)vt[0])(e->resp, e->v); else ((fn_list2)vt[0])(e->resp, e->h, e->v); break;   /* ServerResponded */
++    case 1: if (e->old) ((fn_list1)vt[2])(e->resp, e->v); else ((fn_list2)vt[2])(e->resp, e->h, e->v); break;   /* RefreshComplete */
++    case 2: ((fn_ptr)vt[0])(e->resp, e->item); break;    /* ping: ServerResponded(gameserveritem_t &) */
++    case 3: ((fn_none)vt[1])(e->resp); break;            /* ping failed / players failed / rules failed */
++    case 4: ((fn_none)vt[2])(e->resp); break;            /* players / rules refresh complete */
++    }
++}
++
++void servers_pump(void)
++{
++    struct event ev[48];
++    int n = 0, i;
++    struct sreq *r;
++    struct pq *q, *qn;
++    DWORD now = GetTickCount();
++    EnterCriticalSection(&steam_cs);
++    LIST_FOR_EACH_ENTRY(r, &reqs, struct sreq, entry)
++    {
++        struct game_server *s;
++        if (!r->refreshing) continue;
++        if (r->lan)
++        {
++            struct game_server *cand[64];
++            int c = 0;
++            if (me_init && me_active && me.appid == r->appid) cand[c++] = &me;
++            LIST_FOR_EACH_ENTRY(s, &servers, struct game_server, entry)
++                if (s->appid == r->appid && c < 64) cand[c++] = s;
++            for (i = 0; i < c && n < 40; i++)
++            {
++                int j;
++                for (j = 0; j < r->n; j++) if (!memcmp(r->items + j * ITEM_SIZE + 368, &cand[i]->id, 8)) break;
++                if (j < r->n) continue;
++                if (r->n == r->cap)
++                {
++                    r->cap = r->cap ? r->cap * 2 : 16;
++                    r->items = r->items ? HeapReAlloc(GetProcessHeap(), 0, r->items, r->cap * ITEM_SIZE) : xalloc(r->cap * ITEM_SIZE);
++                }
++                fill_item(r->items + r->n * ITEM_SIZE, cand[i]);
++                ev[n].kind = 0; ev[n].resp = r->resp; ev[n].old = r->old; ev[n].h = r->handle; ev[n].v = r->n;
++                r->n++; n++;
++            }
++        }
++        if (n < 46 && now - r->start >= (r->lan ? LAN_LIST_TIME : 100))
++        {
++            r->refreshing = FALSE;
++            ev[n].kind = 1; ev[n].resp = r->resp; ev[n].old = r->old; ev[n].h = r->handle;
++            ev[n].v = r->n ? 0 : 2;   /* eServerResponded, or eNoServersListedOnMasterServer */
++            n++;
++        }
++    }
++    LIST_FOR_EACH_ENTRY_SAFE(q, qn, &pings, struct pq, entry)
++    {
++        struct game_server *s, *hit = NULL;
++        BOOL gone = FALSE;
++        if (n >= 46) break;
++        if (q->kind == 0)
++        {
++            if (me_init && me_active && ntohl(me.ip) == q->ip && (me.qport == q->port || me.port == q->port)) hit = &me;
++            LIST_FOR_EACH_ENTRY(s, &servers, struct game_server, entry)
++                if (!hit && ntohl(s->ip) == q->ip && (s->qport == q->port || s->port == q->port)) hit = s;
++            if (hit) { ev[n].kind = 2; ev[n].resp = q->resp; fill_item(ev[n].item, hit); n++; gone = TRUE; }
++            else if (now - q->start > 1200) { ev[n].kind = 3; ev[n].resp = q->resp; n++; gone = TRUE; }
++        }
++        else if (now - q->start > 150)
++        {
++            ev[n].kind = 4; ev[n].resp = q->resp; n++; gone = TRUE;   /* no players or rules to list */
++        }
++        if (gone) { list_remove(&q->entry); HeapFree(GetProcessHeap(), 0, q); }
++    }
++    LeaveCriticalSection(&steam_cs);
++    for (i = 0; i < n; i++) if (ev[i].resp) fire(&ev[i]);
++}
++
++#define K(c, n, f) { #c, #n, f }
++#define V1(n, f) KR(ISteamMatchmakingServers, 1, 1, n, f)
++#define V2(n, f) KR(ISteamMatchmakingServers, 2, 2, n, f)
++const struct impl server_impls[] =
++{
++    K(ISteamGameServer, InitGameServer, gs_InitGameServer),
++    K(ISteamGameServer, SetProduct, gs_SetProduct), K(ISteamGameServer, SetGameDescription, gs_SetGameDescription),
++    K(ISteamGameServer, SetModDir, gs_SetModDir), K(ISteamGameServer, SetDedicatedServer, gs_SetDedicatedServer),
++    K(ISteamGameServer, LogOn, gs_LogOn), K(ISteamGameServer, LogOnAnonymous, gs_LogOnAnonymous), K(ISteamGameServer, LogOff, gs_LogOff),
++    K(ISteamGameServer, BLoggedOn, gs_BLoggedOn), K(ISteamGameServer, BSecure, gs_BSecure), K(ISteamGameServer, GetSteamID, gs_GetSteamID),
++    K(ISteamGameServer, WasRestartRequested, gs_WasRestartRequested),
++    K(ISteamGameServer, SetMaxPlayerCount, gs_SetMaxPlayerCount), K(ISteamGameServer, SetBotPlayerCount, gs_SetBotPlayerCount),
++    K(ISteamGameServer, SetServerName, gs_SetServerName), K(ISteamGameServer, SetMapName, gs_SetMapName),
++    K(ISteamGameServer, SetPasswordProtected, gs_SetPasswordProtected), K(ISteamGameServer, SetSpectatorPort, gs_Nothing_i),
++    K(ISteamGameServer, SetSpectatorServerName, gs_Nothing_s), K(ISteamGameServer, ClearAllKeyValues, gs_Nothing),
++    K(ISteamGameServer, SetKeyValue, gs_Nothing_ss), K(ISteamGameServer, SetGameTags, gs_SetGameTags), K(ISteamGameServer, SetGameData, gs_Nothing_s),
++    K(ISteamGameServer, SetRegion, gs_Nothing_s), K(ISteamGameServer, SetHeartbeatInterval, gs_Nothing_i),
++    K(ISteamGameServer, EnableHeartbeats, gs_EnableHeartbeats), K(ISteamGameServer, ForceHeartbeat, gs_ForceHeartbeat),
++    K(ISteamGameServer, SetAdvertiseServerActive, gs_SetAdvertiseServerActive),
++    K(ISteamGameServer, SetMasterServerHeartbeatInterval_DEPRECATED, gs_Nothing_i), K(ISteamGameServer, ForceMasterServerHeartbeat_DEPRECATED, gs_ForceHeartbeat),
++    KR(ISteamGameServer, 2, 12, GetPublicIP, gs_GetPublicIP_old), KR(ISteamGameServer, 13, 15, GetPublicIP, gs_GetPublicIP),
++    K(ISteamGameServer, SendUserConnectAndAuthenticate, gs_SendUserConnectAndAuthenticate),
++    K(ISteamGameServer, SendUserConnectAndAuthenticate_DEPRECATED, gs_SendUserConnectAndAuthenticate),
++    K(ISteamGameServer, CreateUnauthenticatedUserConnection, gs_CreateUnauthenticatedUserConnection),
++    K(ISteamGameServer, SendUserDisconnect, gs_SendUserDisconnect), K(ISteamGameServer, SendUserDisconnect_DEPRECATED, gs_SendUserDisconnect),
++    K(ISteamGameServer, BUpdateUserData, gs_BUpdateUserData),
++    K(ISteamGameServer, BeginAuthSession, gs_BeginAuthSession), K(ISteamGameServer, EndAuthSession, gs_EndAuthSession),
++    K(ISteamGameServer, CancelAuthTicket, gs_CancelAuthTicket), K(ISteamGameServer, GetAuthSessionTicket, gs_GetAuthSessionTicket),
++    K(ISteamGameServer, UserHasLicenseForApp, gs_UserHasLicenseForApp),
++    K(ISteamGameServer, HandleIncomingPacket, gs_HandleIncomingPacket), K(ISteamGameServer, GetNextOutgoingPacket, gs_GetNextOutgoingPacket),
++    K(ISteamGameServer, BSetServerType, gs_BSetServerType), K(ISteamGameServer, UpdateServerStatus, gs_UpdateServerStatus),
++    K(ISteamGameServer, SetGameType, gs_SetGameType), K(ISteamGameServer, UpdateSpectatorPort, gs_Nothing_i),
++    V1(RequestLANServerList, ms_RequestLANServerList_1), V2(RequestLANServerList, ms_RequestLANServerList),
++    V1(RequestInternetServerList, ms_RequestInternetServerList_1), V2(RequestInternetServerList, ms_RequestInternetServerList),
++    V1(RequestFriendsServerList, ms_RequestFriendsServerList_1), V2(RequestFriendsServerList, ms_RequestFriendsServerList),
++    V1(RequestFavoritesServerList, ms_RequestFavoritesServerList_1), V2(RequestFavoritesServerList, ms_RequestFavoritesServerList),
++    V1(RequestHistoryServerList, ms_RequestHistoryServerList_1), V2(RequestHistoryServerList, ms_RequestHistoryServerList),
++    V1(RequestSpectatorServerList, ms_RequestSpectatorServerList_1), V2(RequestSpectatorServerList, ms_RequestSpectatorServerList),
++    V2(ReleaseRequest, ms_ReleaseRequest),
++    V1(GetServerDetails, ms_GetServerDetails_1), V2(GetServerDetails, ms_GetServerDetails),
++    V1(CancelQuery, ms_CancelQuery_1), V2(CancelQuery, ms_CancelQuery),
++    V1(RefreshQuery, ms_RefreshQuery_1), V2(RefreshQuery, ms_RefreshQuery),
++    V1(IsRefreshing, ms_IsRefreshing_1), V2(IsRefreshing, ms_IsRefreshing),
++    V1(GetServerCount, ms_GetServerCount_1), V2(GetServerCount, ms_GetServerCount),
++    V1(RefreshServer, ms_RefreshServer_1), V2(RefreshServer, ms_RefreshServer),
++    K(ISteamMatchmakingServers, PingServer, ms_PingServer), K(ISteamMatchmakingServers, PlayerDetails, ms_PlayerDetails),
++    K(ISteamMatchmakingServers, ServerRules, ms_ServerRules), K(ISteamMatchmakingServers, CancelServerQuery, ms_CancelServerQuery),
++};
++const unsigned int server_impl_count = ARRAY_SIZE(server_impls);
++
++#else
++const struct impl server_impls[] = { { NULL, NULL, NULL } };
++const unsigned int server_impl_count = 0;
++void server_announce(void) {}
++void server_tick(DWORD now) {}
++void servers_pump(void) {}
++void server_beacon(UINT32 from_ip, struct rbuf *r) {}
++#endif
 diff --git a/dlls/steamclient/ifaces.h b/dlls/steamclient/ifaces.h
 new file mode 100644
 --- /dev/null
@@ -715,7 +1314,7 @@ diff --git a/dlls/steamclient/lan.c b/dlls/steamclient/lan.c
 new file mode 100644
 --- /dev/null
 +++ b/dlls/steamclient/lan.c
-@@ -0,0 +1,807 @@
+@@ -0,0 +1,831 @@
 +/* Other wine-pogue players on the local network, for Steam games: they show as online friends, with their rich presence,
 + * and the lobby, peer-to-peer and socket parts talk to them over the links made here. Nothing leaves the local network;
 + * WINE_UWP_STEAM_LAN=0 turns it off.
@@ -738,7 +1337,7 @@ new file mode 100644
 +#define MAX_FRAME (8 * 1024 * 1024)
 +#define PEER_TIMEOUT 8000
 +
-+enum { BEACON_HELLO = 1, BEACON_BYE, BEACON_WHO, BEACON_LOBBY };
++enum { BEACON_HELLO = 1, BEACON_BYE, BEACON_WHO, BEACON_LOBBY };   /* BEACON_SERVER (5) is in private.h */
 +
 +struct link
 +{
@@ -1070,12 +1669,32 @@ new file mode 100644
 +    if (running) send_beacon(BEACON_WHO, NULL);
 +}
 +
-+void lan_broadcast(const void *data, int len)
++void lan_broadcast_kind(UINT32 kind, const void *data, int len)
 +{
 +    struct wbuf e = { 0 };
 +    w_bytes(&e, data, len);
-+    send_beacon(BEACON_LOBBY, &e);
++    send_beacon(kind, &e);
 +    w_free(&e);
++}
++
++void lan_broadcast(const void *data, int len) { lan_broadcast_kind(BEACON_LOBBY, data, len); }
++
++UINT32 lan_local_ip(void)
++{
++    INTERFACE_INFO ifs[16];
++    DWORD got = 0;
++    UINT32 i, ip = htonl(INADDR_LOOPBACK);
++    SOCKET s = socket(AF_INET, SOCK_DGRAM, 0);
++    if (s == INVALID_SOCKET) return ip;
++    if (!WSAIoctl(s, SIO_GET_INTERFACE_LIST, NULL, 0, ifs, sizeof(ifs), &got, NULL, NULL))
++        for (i = 0; i < got / sizeof(ifs[0]); i++)
++        {
++            if (!(ifs[i].iiFlags & IFF_UP) || (ifs[i].iiFlags & IFF_LOOPBACK) || ifs[i].iiAddress.Address.sa_family != AF_INET) continue;
++            ip = ifs[i].iiAddress.AddressIn.sin_addr.s_addr;
++            break;
++        }
++    closesocket(s);
++    return ip;
 +}
 +
 +static void handle_beacon(BYTE *d, int n, struct sockaddr_in *from)
@@ -1103,7 +1722,9 @@ new file mode 100644
 +    {
 +        send_beacon(BEACON_HELLO, NULL);
 +        lobby_announce_all();
++        server_announce();
 +    }
++    else if (kind == BEACON_SERVER) server_beacon(from->sin_addr.s_addr, &r);
 +    else if (kind == BEACON_HELLO || kind == BEACON_LOBBY)
 +    {
 +        p = lan_get_peer(id, TRUE);
@@ -1221,11 +1842,13 @@ new file mode 100644
 +            last_hello = now;
 +            send_beacon(BEACON_HELLO, NULL);
 +            lobby_announce_all();
++            server_announce();
 +            LIST_FOR_EACH_ENTRY_SAFE(p, pn, &peers, struct peer, entry)
 +                if (p->online && now - p->last_seen > PEER_TIMEOUT) peer_online(p, FALSE);
 +        }
 +        lobby_tick(now);
 +        sock_tick(now);
++        server_tick(now);
 +        LeaveCriticalSection(&steam_cs);
 +    }
 +    return 0;
@@ -1527,7 +2150,7 @@ diff --git a/dlls/steamclient/lobby.c b/dlls/steamclient/lobby.c
 new file mode 100644
 --- /dev/null
 +++ b/dlls/steamclient/lobby.c
-@@ -0,0 +1,1073 @@
+@@ -0,0 +1,1089 @@
 +/* ISteamMatchmaking lobbies between wine-pogue players on the local network. The player who created a lobby owns it and keeps
 + * its state; the other members hold a copy and send their changes to the owner, who passes them on. Lobbies that can be
 + * seen (public, friends only) are announced every 2 seconds on the discovery port, and the lobby list is made from what
@@ -2009,23 +2632,35 @@ new file mode 100644
 +    return call;
 +}
 +
-+/* versions 2 to 6 (2009-2010): CreateLobby(bool private), and the one filter is a string comparison */
-+static UINT64 WINAPI mm_CreateLobby_old(void *self, BYTE private)
-+{
-+    return mm_CreateLobby(self, private ? 0 : 2, 8);   /* private or public, 8 members */
-+}
++/* The older versions. 1 to 5 return nothing from RequestLobbyList, CreateLobby and JoinLobby (the answer is a callback);
++ * 2 to 5 create a lobby with a "private" flag, 6 with a type (and answers as a call result); 3 to 6 filter on a string
++ * that must be equal (version 1 passes its filters to RequestLobbyList). */
++static UINT64 WINAPI mm_JoinLobby(void *self, UINT64 id);
 +static void WINAPI mm_AddRequestLobbyListFilter(void *self, const char *k, const char *v)
 +{
 +    EnterCriticalSection(&steam_cs);
 +    add_filter(k, v, 0, 0, 0);   /* equal */
 +    LeaveCriticalSection(&steam_cs);
 +}
++static void WINAPI mm_AddRequestLobbyListSlotsAvailableFilter(void *self) { slots_wanted = 1; }
++static void WINAPI mm1_RequestLobbyList(void *self, UINT64 game, const char *filters, UINT32 n)
++{
++    UINT32 i;
++    for (i = 0; filters && i < n; i++) mm_AddRequestLobbyListFilter(self, filters + i * 512, filters + i * 512 + 256);
++    plain_mark_next();
++    mm_RequestLobbyList(self);
++}
++static void WINAPI mm2_RequestLobbyList(void *self) { plain_mark_next(); mm_RequestLobbyList(self); }
++static void WINAPI mm1_CreateLobby(void *self, UINT64 game, BYTE private) { plain_mark_next(); mm_CreateLobby(self, private ? 0 : 2, 250); }
++static void WINAPI mm2_CreateLobby(void *self, BYTE private) { plain_mark_next(); mm_CreateLobby(self, private ? 0 : 2, 250); }
++static UINT64 WINAPI mm6_CreateLobby(void *self, int type) { return mm_CreateLobby(self, type, 250); }
++static void WINAPI mm5_JoinLobby(void *self, UINT64 id) { plain_mark_next(); mm_JoinLobby(self, id); }
 +
 +static void join_result(UINT64 call, UINT64 lobby, int response)
 +{
 +    struct lobby_enter e = { lobby, 0, 0, response };
 +    if (call) complete_call(call, 504, &e, sizeof(e));
-+    push_callback(504, &e, sizeof(e));
++    if (!call_is_plain(call)) push_callback(504, &e, sizeof(e));
 +}
 +
 +static UINT64 WINAPI mm_JoinLobby(void *self, UINT64 id)
@@ -2574,7 +3209,11 @@ new file mode 100644
 +#define K(c, n, f) { #c, #n, f }
 +const struct impl lobby_impls[] =
 +{
-+    KR(ISteamMatchmaking, 2, 6, CreateLobby, mm_CreateLobby_old), K(ISteamMatchmaking, AddRequestLobbyListFilter, mm_AddRequestLobbyListFilter),
++    KR(ISteamMatchmaking, 1, 1, RequestLobbyList, mm1_RequestLobbyList), KR(ISteamMatchmaking, 2, 5, RequestLobbyList, mm2_RequestLobbyList),
++    KR(ISteamMatchmaking, 1, 1, CreateLobby, mm1_CreateLobby), KR(ISteamMatchmaking, 2, 5, CreateLobby, mm2_CreateLobby),
++    KR(ISteamMatchmaking, 6, 6, CreateLobby, mm6_CreateLobby), KR(ISteamMatchmaking, 1, 5, JoinLobby, mm5_JoinLobby),
++    K(ISteamMatchmaking, AddRequestLobbyListFilter, mm_AddRequestLobbyListFilter),
++    K(ISteamMatchmaking, AddRequestLobbyListSlotsAvailableFilter, mm_AddRequestLobbyListSlotsAvailableFilter),
 +    K(ISteamMatchmaking, GetFavoriteGameCount, mm_GetFavoriteGameCount),
 +    K(ISteamMatchmaking, RequestLobbyList, mm_RequestLobbyList),
 +    K(ISteamMatchmaking, AddRequestLobbyListStringFilter, mm_AddRequestLobbyListStringFilter),
@@ -2605,11 +3244,12 @@ diff --git a/dlls/steamclient/Makefile.in b/dlls/steamclient/Makefile.in
 new file mode 100644
 --- /dev/null
 +++ b/dlls/steamclient/Makefile.in
-@@ -0,0 +1,10 @@
+@@ -0,0 +1,11 @@
 +MODULE    = steamclient.dll
 +IMPORTS   = ws2_32 advapi32 user32
 +
 +SOURCES = \
++	gameserver.c \
 +	lan.c \
 +	lobby.c \
 +	p2p.c \
@@ -2991,7 +3631,7 @@ diff --git a/dlls/steamclient/private.h b/dlls/steamclient/private.h
 new file mode 100644
 --- /dev/null
 +++ b/dlls/steamclient/private.h
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,155 @@
 +/* The offline Steam client's parts: steamclient.c (the interfaces of a single player), lan.c (other wine-pogue players on
 + * the network: presence and friends), lobby.c (lobbies), p2p.c (peer-to-peer packets and messages), sockets.c (sockets). */
 +#ifndef STEAMCLIENT_PRIVATE_H
@@ -3022,6 +3662,8 @@ new file mode 100644
 +void push_callback(int id, const void *data, int size);
 +UINT64 new_call(int id, const void *data, int size);
 +UINT64 reserve_call(void);
++void plain_mark_next(void);
++BOOL call_is_plain(UINT64 h);
 +void complete_call(UINT64 handle, int id, const void *data, int size);
 +void make_dirs(WCHAR *path);
 +BOOL steam_data_file(const char *name, WCHAR *out, unsigned int count);   /* a file of this game's folder */
@@ -3134,6 +3776,17 @@ new file mode 100644
 +extern const unsigned int sock_impl_count;
 +
 +#endif
++
++/* game servers and server browsers (gameserver.c) */
++enum { BEACON_SERVER = 5 };
++extern const struct impl server_impls[];
++extern const unsigned int server_impl_count;
++void server_announce(void);
++void server_beacon(UINT32 from_ip, struct rbuf *r);
++void server_tick(DWORD now);
++void servers_pump(void);
++void lan_broadcast_kind(UINT32 kind, const void *data, int len);
++UINT32 lan_local_ip(void);   /* this computer's address on the network, network order */
 diff --git a/dlls/steamclient/sockets.c b/dlls/steamclient/sockets.c
 new file mode 100644
 --- /dev/null
@@ -4832,7 +5485,7 @@ diff --git a/dlls/steamclient/steamclient.c b/dlls/steamclient/steamclient.c
 new file mode 100644
 --- /dev/null
 +++ b/dlls/steamclient/steamclient.c
-@@ -0,0 +1,1040 @@
+@@ -0,0 +1,1059 @@
 +/* A basic offline Steam client for games that call Valve's Steamworks API (steam_api.dll / steam_api64.dll), answered
 + * in-process: it never contacts a Steam client or Valve's servers (programs/services points steam_api at this DLL in
 + * the prefix's registry, so the real Steam isn't found). steam_api asks CreateInterface for the versioned interfaces;
@@ -4986,19 +5639,36 @@ new file mode 100644
 +
 +/* a call result: its handle is given out first (reserve_call) when the answer comes later, and the game gets
 + * SteamAPICallCompleted_t once it is complete */
++/* The first versions of the matchmaking interface (2008-2010) return nothing from RequestLobbyList, CreateLobby and
++ * JoinLobby: the answer comes as an ordinary callback. plain_next marks the next handle given out as such a call: when it
++ * completes, the game gets the callback itself, not a call result. */
++static BOOL plain_next;
++static UINT64 plain_calls[64];
++static unsigned int plain_count;
++void plain_mark_next(void) { plain_next = TRUE; }
++BOOL call_is_plain(UINT64 h)
++{
++    unsigned int i;
++    for (i = 0; i < ARRAY_SIZE(plain_calls); i++) if (plain_calls[i] == h) return TRUE;
++    return FALSE;
++}
++
 +UINT64 reserve_call(void)
 +{
 +    UINT64 h;
 +    EnterCriticalSection(&steam_cs);
 +    h = next_call++;
++    if (plain_next) { plain_calls[plain_count++ % ARRAY_SIZE(plain_calls)] = h; plain_next = FALSE; }
 +    LeaveCriticalSection(&steam_cs);
 +    return h;
 +}
 +
 +void complete_call(UINT64 handle, int id, const void *data, int size)
 +{
-+    struct call_entry *c = xalloc(sizeof(*c));
++    struct call_entry *c;
 +    struct api_call_completed done;
++    if (call_is_plain(handle)) { push_callback(id, data, size); return; }
++    c = xalloc(sizeof(*c));
 +    c->id = id;
 +    c->size = size;
 +    c->handle = handle;
@@ -5047,6 +5717,7 @@ new file mode 100644
 +    struct list *head;
 +    BOOL ret = FALSE;
 +    steam_dispatch_pending();
++    servers_pump();
 +    EnterCriticalSection(&steam_cs);
 +    if (cb_current) { HeapFree(GetProcessHeap(), 0, cb_current); cb_current = NULL; }
 +    if ((head = list_head(&cb_queue)))
@@ -5827,13 +6498,14 @@ new file mode 100644
 +        DisableThreadLibraryCalls(inst);
 +        start_tick = GetTickCount();
 +        {   /* the parts for other players first: they answer before the single-player ones */
-+            unsigned int n = lan_impl_count + lobby_impl_count + p2p_impl_count + sock_impl_count + stats_impl_count + ARRAY_SIZE(impl_table), k = 0;
++            unsigned int n = lan_impl_count + lobby_impl_count + p2p_impl_count + sock_impl_count + stats_impl_count + server_impl_count + ARRAY_SIZE(impl_table), k = 0;
 +            struct impl *all = xalloc(n * sizeof(*all));
 +            memcpy(all + k, lan_impls, lan_impl_count * sizeof(*all)); k += lan_impl_count;
 +            memcpy(all + k, lobby_impls, lobby_impl_count * sizeof(*all)); k += lobby_impl_count;
 +            memcpy(all + k, p2p_impls, p2p_impl_count * sizeof(*all)); k += p2p_impl_count;
 +            memcpy(all + k, sock_impls, sock_impl_count * sizeof(*all)); k += sock_impl_count;
 +            memcpy(all + k, stats_impls, stats_impl_count * sizeof(*all)); k += stats_impl_count;
++            memcpy(all + k, server_impls, server_impl_count * sizeof(*all)); k += server_impl_count;
 +            memcpy(all + k, impl_table, sizeof(impl_table));
 +            impls = all;
 +            impl_count = n;
