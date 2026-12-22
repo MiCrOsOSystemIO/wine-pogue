@@ -1,0 +1,596 @@
+Subject: dplayx, dpvoice: DirectPlay Voice over DirectPlay 3/4 sessions
+
+DirectPlay Voice objects can be given an IDirectPlay, IDirectPlay2/3/4 object (A or W) as their transport as well as a DirectPlay 8 one. Voice messages are game messages whose data starts with "WVC1": dplayx does not queue them for the application but hands them, in order and on a thread of its own, to the voice objects of the session, together with a player leaving, the session being lost and a new host (private exports DPLVoiceAttach/Detach/Send/Info/GroupMembers/EnumPlayers). The voice id of a player is its DirectPlay player id (the first player the application created on this computer); the voice server is addressed through the session, so a voice host that leaves a session with DPSESSION_MIGRATEHOST is replaced by the computer that becomes the session's host. dpvoice picks the transport (dpnet or dplayx) by the object it is given, and tells DVERR_TRANSPORTNOPLAYER when the application has no player yet.
+diff --git a/dlls/dplayx/dplay.c b/dlls/dplayx/dplay.c
+--- a/dlls/dplayx/dplay.c
++++ b/dlls/dplayx/dplay.c
+@@ -68,6 +68,11 @@
+ static DPID DP_GetRemoteNextObjectId(void);
+ static HRESULT DP_IF_DestroyPlayer( IDirectPlayImpl *This, void *lpMsgHdr, DPID idPlayer, BOOL bAnsi );
+ static void DP_MigrateHost( IDirectPlayImpl *This );
++static BOOL DP_VoiceFilter( IDirectPlayImpl *This, DPID fromId, DPID toId, DPID excludeId, void *msg,
++                            FN_COPY_MESSAGE *copyMessage, DWORD size );
++static void DP_VoiceEvent( IDirectPlayImpl *This, DWORD event, DPID id );
++static DPID DP_VoiceLocalId( IDirectPlayImpl *This );
++#define VOICE_HOST_ID 1
+ 
+ static HRESULT DP_IF_CreateGroup( IDirectPlayImpl *This, void *lpMsgHdr, DPID *lpidGroup,
+         DPNAME *lpGroupName, void *lpData, DWORD dwDataSize, DWORD dwFlags, BOOL bAnsi );
+@@ -148,6 +153,9 @@
+ 
+   This->dp2->bHostInterface = FALSE;
+ 
++  list_init( &This->dp2->voice_queue );
++  InitializeCriticalSection( &This->dp2->voice_cs );
++  This->dp2->voice_wake = CreateEventW( NULL, FALSE, FALSE, NULL );
+   DPQ_INIT(This->dp2->receiveMsgs);
+   DPQ_INIT(This->dp2->repliesExpected);
+ 
+@@ -251,6 +259,8 @@
+   IDirectPlaySP_Release( This->dp2->spData.lpISP );
+ 
+   /* Delete the contents */
++  DeleteCriticalSection( &This->dp2->voice_cs );
++  CloseHandle( This->dp2->voice_wake );
+   free( This->dp2 );
+ 
+   return TRUE;
+@@ -377,6 +387,9 @@
+     struct GroupData *group;
+     HRESULT hr;
+ 
++    if ( DP_VoiceFilter( This, fromId, toId, excludeId, msg, copyMessage, genericSize ) )
++        return DP_OK;
++
+     plist = DP_FindPlayer( This, toId );
+     if ( plist )
+         return DP_QueuePlayerMessage( This, fromId, plist->lpPData, excludeId, msg, copyMessage,
+@@ -3198,6 +3211,7 @@
+   {
+     DPMSG_GENERIC lost = { DPSYS_SESSIONLOST };
+     DP_QueueMessage( This, DPID_SYSMSG, DPID_ALLPLAYERS, 0, &lost, DP_CopyGeneric, sizeof( lost ) );
++    DP_VoiceEvent( This, 2, 0 );
+     return;
+   }
+ 
+@@ -3208,6 +3222,7 @@
+   if( !( lowest->dwFlags & DPLAYI_PLAYER_PLAYERLOCAL ) )
+   {
+     This->dp2->idNameServer = lowest->dpid;
++    DP_VoiceEvent( This, 3, VOICE_HOST_ID );
+     return;
+   }
+ 
+@@ -3234,6 +3249,7 @@
+     DPMSG_GENERIC host = { DPSYS_HOST };
+     DP_QueueMessage( This, DPID_SYSMSG, DPID_ALLPLAYERS, 0, &host, DP_CopyGeneric, sizeof( host ) );
+   }
++  DP_VoiceEvent( This, 3, DP_VoiceLocalId( This ) );
+ }
+ 
+ static HRESULT DP_IF_DestroyPlayer( IDirectPlayImpl *This, void *lpMsgHdr, DPID idPlayer,
+@@ -3303,6 +3319,7 @@
+     destroyMsg.dwFlags = playerFlags;
+     DP_QueueMessage( This, DPID_SYSMSG, DPID_ALLPLAYERS, idPlayer, &destroyMsg,
+                      DP_CopyDestroyPlayerOrGroup, 0 );
++    DP_VoiceEvent( This, 1, idPlayer );
+     if( This->dp2->lpSessionDesc->dwCurrentPlayers )
+       This->dp2->lpSessionDesc->dwCurrentPlayers--;
+   }
+@@ -3320,6 +3337,7 @@
+       /* the session's host went away: nobody is left to run the session */
+       DPMSG_GENERIC lost = { DPSYS_SESSIONLOST };
+       DP_QueueMessage( This, DPID_SYSMSG, DPID_ALLPLAYERS, 0, &lost, DP_CopyGeneric, sizeof( lost ) );
++      DP_VoiceEvent( This, 2, 0 );
+     }
+   }
+ 
+@@ -7520,3 +7538,318 @@
+ 
+   return DP_OK;
+ }
++
++/* ---- DirectPlay Voice over this session ----
++ *
++ * The voice objects (dpvoice.dll) use these private exports as their transport: voice messages are game
++ * messages whose data starts with "WVC1"; they are not queued for the application but handed to the voice
++ * objects, in order on a thread of their own (never with the session's lock held), together with the
++ * events that matter to them (1 a player left, 2 the session was lost, 3 the host changed). The voice
++ * identity of a computer is its first local player; the voice host is, from the others, the id 1
++ * (DPID_SERVERPLAYER): a message to it goes to every computer, where only the voice server answers, and
++ * to the local voice server as well. */
++
++struct voice_item
++{
++    struct list entry;
++    DWORD event;                /* 0 a message */
++    DPID id;
++    DWORD len;
++    BYTE data[1];
++};
++
++static IDirectPlayImpl *DP_VoiceImpl( IUnknown *obj )
++{
++    const void *vt;
++
++    if (!obj) return NULL;
++    vt = *(const void **)obj;
++    if (vt == &dp_vt) return impl_from_IDirectPlay( (IDirectPlay *)obj );
++    if (vt == &dp2_vt) return impl_from_IDirectPlay2( (IDirectPlay2 *)obj );
++    if (vt == &dp2A_vt) return impl_from_IDirectPlay2A( (IDirectPlay2A *)obj );
++    if (vt == &dp3_vt) return impl_from_IDirectPlay3( (IDirectPlay3 *)obj );
++    if (vt == &dp3A_vt) return impl_from_IDirectPlay3A( (IDirectPlay3A *)obj );
++    if (vt == &dp4_vt) return impl_from_IDirectPlay4( (IDirectPlay4 *)obj );
++    if (vt == &dp4A_vt) return impl_from_IDirectPlay4A( (IDirectPlay4A *)obj );
++    return NULL;
++}
++
++static BOOL DP_VoiceData( DPID fromId, void *msg, FN_COPY_MESSAGE *copyMessage, DWORD size )
++{
++    return copyMessage == DP_CopyGeneric && fromId != DPID_SYSMSG && size >= 4 && !memcmp( msg, "WVC1", 4 );
++}
++
++static void DP_VoiceEnqueue( IDirectPlayImpl *This, DWORD event, DPID id, const void *data, DWORD len )
++{
++    DirectPlay2Data *dp = This->dp2;
++    struct voice_item *item;
++
++    if (!dp->voice_running) return;
++    item = malloc( offsetof( struct voice_item, data[len] ) );
++    if (!item) return;
++    item->event = event; item->id = id; item->len = len;
++    if (len) memcpy( item->data, data, len );
++    EnterCriticalSection( &dp->voice_cs );
++    list_add_tail( &dp->voice_queue, &item->entry );
++    LeaveCriticalSection( &dp->voice_cs );
++    SetEvent( dp->voice_wake );
++}
++
++static void DP_VoiceEvent( IDirectPlayImpl *This, DWORD event, DPID id )
++{
++    DP_VoiceEnqueue( This, event, id, NULL, 0 );
++}
++
++/* does a message to this id reach a local player of the application? (once, however many) */
++static BOOL DP_VoiceLocalTarget( IDirectPlayImpl *This, DPID toId, DPID excludeId )
++{
++    struct PlayerList *plist = DP_FindPlayer( This, toId );
++    struct GroupData *group;
++
++    if (plist)
++        return ( plist->lpPData->dwFlags & DPLAYI_PLAYER_PLAYERLOCAL ) && !( plist->lpPData->dwFlags & DPLAYI_PLAYER_SYSPLAYER ) &&
++               plist->lpPData->dpid != excludeId;
++    group = DP_FindAnyGroup( This, toId );
++    if (!group) return FALSE;
++    for (plist = DPQ_FIRST( group->players ); plist; plist = DPQ_NEXT( plist->players ))
++    {
++        struct PlayerData *p = plist->lpPData;
++        if (( p->dwFlags & DPLAYI_PLAYER_PLAYERLOCAL ) && !( p->dwFlags & DPLAYI_PLAYER_SYSPLAYER ) && p->dpid != excludeId)
++            return TRUE;
++    }
++    return FALSE;
++}
++
++static BOOL DP_VoiceFilter( IDirectPlayImpl *This, DPID fromId, DPID toId, DPID excludeId, void *msg,
++                            FN_COPY_MESSAGE *copyMessage, DWORD size )
++{
++    if (!DP_VoiceData( fromId, msg, copyMessage, size )) return FALSE;
++    if (DP_VoiceLocalTarget( This, toId, excludeId )) DP_VoiceEnqueue( This, 0, fromId, msg, size );
++    return TRUE;
++}
++
++static DWORD CALLBACK DP_VoiceThread( void *arg )
++{
++    IDirectPlayImpl *This = arg;
++    DirectPlay2Data *dp = This->dp2;
++
++    for (;;)
++    {
++        struct voice_item *item = NULL;
++        struct dpl_voice_hook hooks[ARRAY_SIZE(dp->voice)];
++
++        WaitForSingleObject( dp->voice_wake, INFINITE );
++        for (;;)
++        {
++            EnterCriticalSection( &dp->voice_cs );
++            if (!list_empty( &dp->voice_queue ))
++            {
++                item = LIST_ENTRY( list_head( &dp->voice_queue ), struct voice_item, entry );
++                list_remove( &item->entry );
++                memcpy( hooks, dp->voice, sizeof(hooks) );
++                dp->voice_busy = TRUE;
++            }
++            else item = NULL;
++            LeaveCriticalSection( &dp->voice_cs );
++            if (!item) break;
++            {
++                DWORD i;
++                for (i = 0; i < ARRAY_SIZE(hooks); i++)
++                {
++                    if (!hooks[i].recv) continue;
++                    if (item->event) hooks[i].event( hooks[i].ctx, item->event, item->id );
++                    else hooks[i].recv( hooks[i].ctx, item->id, item->data, item->len );
++                }
++            }
++            free( item );
++            EnterCriticalSection( &dp->voice_cs );
++            dp->voice_busy = FALSE;
++            LeaveCriticalSection( &dp->voice_cs );
++        }
++        if (!dp->voice_running) return 0;
++    }
++}
++
++HRESULT WINAPI DPLVoiceAttach( IUnknown *obj, void (CALLBACK *recv)( void *, DPID, const void *, DWORD ),
++                               void (CALLBACK *event)( void *, DWORD, DPID ), void *ctx, void **handle )
++{
++    IDirectPlayImpl *This = DP_VoiceImpl( obj );
++    DirectPlay2Data *dp;
++    HRESULT hr = S_OK;
++    DWORD i;
++
++    if (!This) return E_NOINTERFACE;
++    dp = This->dp2;
++    EnterCriticalSection( &This->lock );
++    EnterCriticalSection( &dp->voice_cs );
++    for (i = 0; i < ARRAY_SIZE(dp->voice) && dp->voice[i].recv; i++) ;
++    if (i == ARRAY_SIZE(dp->voice)) hr = E_ACCESSDENIED;
++    else
++    {
++        dp->voice[i].recv = recv; dp->voice[i].event = event; dp->voice[i].ctx = ctx;
++        *handle = &dp->voice[i];
++        if (!dp->voice_running)
++        {
++            dp->voice_running = TRUE;
++            dp->voice_thread = CreateThread( NULL, 0, DP_VoiceThread, This, 0, &dp->voice_thread_id );
++        }
++    }
++    LeaveCriticalSection( &dp->voice_cs );
++    LeaveCriticalSection( &This->lock );
++    return hr;
++}
++
++void WINAPI DPLVoiceDetach( IUnknown *obj, void *handle )
++{
++    IDirectPlayImpl *This = DP_VoiceImpl( obj );
++    DirectPlay2Data *dp;
++    BOOL last = TRUE, self;
++    HANDLE thread;
++    DWORD i;
++
++    if (!This) return;
++    dp = This->dp2;
++    self = GetCurrentThreadId() == dp->voice_thread_id;
++    EnterCriticalSection( &dp->voice_cs );
++    memset( handle, 0, sizeof(struct dpl_voice_hook) );
++    for (i = 0; i < ARRAY_SIZE(dp->voice); i++) if (dp->voice[i].recv) last = FALSE;
++    LeaveCriticalSection( &dp->voice_cs );
++    if (self) return;
++    /* wait for a call that may be running for the object that is going away */
++    for (i = 0; i < 2000; i++)
++    {
++        BOOL busy;
++        EnterCriticalSection( &dp->voice_cs );
++        busy = dp->voice_busy;
++        LeaveCriticalSection( &dp->voice_cs );
++        if (!busy) break;
++        Sleep( 1 );
++    }
++    if (!last) return;
++    EnterCriticalSection( &dp->voice_cs );
++    dp->voice_running = FALSE;
++    thread = dp->voice_thread;
++    dp->voice_thread = NULL;
++    LeaveCriticalSection( &dp->voice_cs );
++    SetEvent( dp->voice_wake );
++    if (thread)
++    {
++        WaitForSingleObject( thread, 5000 );
++        CloseHandle( thread );
++    }
++    EnterCriticalSection( &dp->voice_cs );
++    while (!list_empty( &dp->voice_queue ))
++    {
++        struct voice_item *item = LIST_ENTRY( list_head( &dp->voice_queue ), struct voice_item, entry );
++        list_remove( &item->entry );
++        free( item );
++    }
++    LeaveCriticalSection( &dp->voice_cs );
++}
++
++/* the first local player of the application is this computer's voice identity */
++static DPID DP_VoiceLocalId( IDirectPlayImpl *This )
++{
++    struct PlayerList *plist;
++    DPID best = 0;
++
++    if (!This->dp2->lpSysGroup) return 0;
++    for (plist = DPQ_FIRST( This->dp2->lpSysGroup->players ); plist; plist = DPQ_NEXT( plist->players ))
++    {
++        struct PlayerData *p = plist->lpPData;
++        if (( p->dwFlags & DPLAYI_PLAYER_PLAYERLOCAL ) && !( p->dwFlags & DPLAYI_PLAYER_SYSPLAYER ) && ( !best || p->dpid < best ))
++            best = p->dpid;
++    }
++    return best;
++}
++
++/* flags: 1 this computer hosts, 4 the session migrates its host */
++HRESULT WINAPI DPLVoiceInfo( IUnknown *obj, DPID *local, DPID *host, DWORD *flags )
++{
++    IDirectPlayImpl *This = DP_VoiceImpl( obj );
++    HRESULT hr = DPERR_NOPLAYERS;
++
++    if (!This) return E_NOINTERFACE;
++    EnterCriticalSection( &This->lock );
++    *local = *host = *flags = 0;
++    if (This->dp2->connectionInitialized == NO_PROVIDER || !This->dp2->lpSessionDesc) hr = DPERR_UNINITIALIZED;
++    else if (( *local = DP_VoiceLocalId( This ) ))
++    {
++        BOOL hosting = This->dp2->bHostInterface;
++        *host = hosting ? *local : VOICE_HOST_ID;
++        *flags = ( hosting ? 1 : 0 ) | ( This->dp2->lpSessionDesc->dwFlags & DPSESSION_MIGRATEHOST ? 4 : 0 );
++        hr = S_OK;
++    }
++    LeaveCriticalSection( &This->lock );
++    return hr;
++}
++
++HRESULT WINAPI DPLVoiceSend( IUnknown *obj, DPID to, const void *data, DWORD len, BOOL guaranteed )
++{
++    IDirectPlayImpl *This = DP_VoiceImpl( obj );
++    DPID local, host, flags;
++    DWORD sendflags = guaranteed ? DPSEND_GUARANTEED : 0;
++    HRESULT hr = DP_OK;
++
++    if (!This) return E_NOINTERFACE;
++    hr = DPLVoiceInfo( obj, &local, &host, &flags );
++    if (FAILED( hr )) return hr;
++
++    if (to == local || to == VOICE_HOST_ID || to == host)
++    {
++        /* the voice objects of this computer hear it too */
++        DP_VoiceEnqueue( This, 0, local, data, len );
++        if (to == local) return DP_OK;
++        if (to == host && host == local) return DP_OK;
++        to = DPID_ALLPLAYERS;
++    }
++    return IDirectPlayX_SendEx( &This->IDirectPlay4_iface, local, to, sendflags, (void *)data, len, 0, 0, NULL, NULL );
++}
++
++HRESULT WINAPI DPLVoiceGroupMembers( IUnknown *obj, DPID group, DPID *ids, DWORD *count )
++{
++    IDirectPlayImpl *This = DP_VoiceImpl( obj );
++    struct GroupData *g;
++    struct PlayerList *plist;
++    HRESULT hr = S_OK;
++    DWORD n = 0;
++
++    if (!This) return E_NOINTERFACE;
++    EnterCriticalSection( &This->lock );
++    g = group > 1 ? DP_FindAnyGroup( This, group ) : NULL;
++    if (!g) hr = DPERR_INVALIDGROUP;
++    else
++    {
++        for (plist = DPQ_FIRST( g->players ); plist; plist = DPQ_NEXT( plist->players ))
++        {
++            if (n < *count && ids) ids[n] = plist->lpPData->dpid;
++            n++;
++        }
++        if (n > *count || !ids) hr = DPERR_BUFFERTOOSMALL;
++        *count = n;
++    }
++    LeaveCriticalSection( &This->lock );
++    return hr;
++}
++
++HRESULT WINAPI DPLVoiceEnumPlayers( IUnknown *obj, DPID *ids, DWORD *count )
++{
++    IDirectPlayImpl *This = DP_VoiceImpl( obj );
++    struct PlayerList *plist;
++    HRESULT hr = S_OK;
++    DWORD n = 0;
++
++    if (!This) return E_NOINTERFACE;
++    EnterCriticalSection( &This->lock );
++    if (This->dp2->lpSysGroup)
++        for (plist = DPQ_FIRST( This->dp2->lpSysGroup->players ); plist; plist = DPQ_NEXT( plist->players ))
++        {
++            if (plist->lpPData->dwFlags & DPLAYI_PLAYER_SYSPLAYER) continue;
++            if (n < *count && ids) ids[n] = plist->lpPData->dpid;
++            n++;
++        }
++    if (n > *count) hr = DPERR_BUFFERTOOSMALL;
++    *count = n;
++    LeaveCriticalSection( &This->lock );
++    return hr;
++}
+diff --git a/dlls/dplayx/dplay_global.h b/dlls/dplayx/dplay_global.h
+--- a/dlls/dplayx/dplay_global.h
++++ b/dlls/dplayx/dplay_global.h
+@@ -169,8 +169,21 @@
+ };
+ 
+ /* Contains all data members. FIXME: Rename me */
++struct dpl_voice_hook
++{
++  void (CALLBACK *recv)( void *, DPID, const void *, DWORD );
++  void (CALLBACK *event)( void *, DWORD, DPID );
++  void *ctx;
++};
++
+ typedef struct tagDirectPlay2Data
+ {
++  struct dpl_voice_hook voice[4]; /* DirectPlay Voice objects that use this session as their transport */
++  struct list voice_queue;        /* what they are to be told (messages and events), in order */
++  CRITICAL_SECTION voice_cs;
++  HANDLE voice_thread, voice_wake;
++  DWORD voice_thread_id;
++  BOOL voice_running, voice_busy;
+   BOOL   bConnectionOpen;
+ 
+   /* For async EnumSessions requests */
+diff --git a/dlls/dplayx/dplayx.spec b/dlls/dplayx/dplayx.spec
+--- a/dlls/dplayx/dplayx.spec
++++ b/dlls/dplayx/dplayx.spec
+@@ -10,3 +10,9 @@
+ @ stdcall -private DllGetClassObject(ptr ptr ptr)
+ @ stdcall -private DllRegisterServer()
+ @ stdcall -private DllUnregisterServer()
++@ stdcall -private DPLVoiceAttach(ptr ptr ptr ptr ptr)
++@ stdcall -private DPLVoiceDetach(ptr ptr)
++@ stdcall -private DPLVoiceSend(ptr long ptr long long)
++@ stdcall -private DPLVoiceInfo(ptr ptr ptr ptr)
++@ stdcall -private DPLVoiceGroupMembers(ptr long ptr ptr)
++@ stdcall -private DPLVoiceEnumPlayers(ptr ptr ptr)
+diff --git a/dlls/dpvoice/common.c b/dlls/dpvoice/common.c
+--- a/dlls/dpvoice/common.c
++++ b/dlls/dpvoice/common.c
+@@ -9,59 +9,60 @@
+ 
+ #include "voice_priv.h"
+ 
+-WINE_DEFAULT_DEBUG_CHANNEL(dpvoice);
+ 
+ /* ---- the transport ---- */
+ 
+-typedef HRESULT (WINAPI *attach_fn)( IUnknown *, transport_recv, transport_event, void *, void ** );
+-typedef void (WINAPI *detach_fn)( IUnknown *, void * );
+-typedef HRESULT (WINAPI *send_fn)( IUnknown *, DWORD, const void *, DWORD, BOOL );
+-typedef HRESULT (WINAPI *info_fn)( IUnknown *, DWORD *, DWORD *, DWORD * );
+-
+-static attach_fn p_attach;
+-static detach_fn p_detach;
+-static send_fn p_send;
+-static info_fn p_info;
+-typedef HRESULT (WINAPI *members_fn)( IUnknown *, DWORD, DWORD *, DWORD * );
+-static members_fn p_members;
+-
+-static BOOL load_dpnet( struct transport *t )
+-{
+-    t->dpnet = LoadLibraryW( L"dpnet.dll" );
+-    if (!t->dpnet) return FALSE;
+-    p_attach = (attach_fn)GetProcAddress( t->dpnet, "DPNVoiceAttach" );
+-    p_detach = (detach_fn)GetProcAddress( t->dpnet, "DPNVoiceDetach" );
+-    p_send = (send_fn)GetProcAddress( t->dpnet, "DPNVoiceSend" );
+-    p_info = (info_fn)GetProcAddress( t->dpnet, "DPNVoiceInfo" );
+-    p_members = (members_fn)GetProcAddress( t->dpnet, "DPNVoiceGroupMembers" );
+-    return p_attach && p_detach && p_send && p_info;
++/* the session is a DirectPlay 8 object (dpnet.dll) or a DirectPlay 3/4 object (dplayx.dll): each exports
++ * the same set of private functions, with a prefix of its own */
++static BOOL load_transport( struct transport *t, const WCHAR *dll, const char *prefix )
++{
++    char name[32];
++    HMODULE m = LoadLibraryW( dll );
++    if (!m) return FALSE;
++#define GET(field, suffix) do { lstrcpyA( name, prefix ); lstrcatA( name, suffix ); t->field = (void *)GetProcAddress( m, name ); } while (0)
++    GET( p_attach, "Attach" ); GET( p_detach, "Detach" ); GET( p_send, "Send" );
++    GET( p_info, "Info" ); GET( p_members, "GroupMembers" );
++#undef GET
++    if (!t->p_attach || !t->p_detach || !t->p_send || !t->p_info)
++    {
++        FreeLibrary( m );
++        return FALSE;
++    }
++    t->dpnet = m;
++    return TRUE;
+ }
+ 
+ HRESULT transport_open( struct transport *t, IUnknown *obj, void *ctx, transport_recv recv, transport_event event )
+ {
+-    HRESULT hr;
++    HRESULT hr = E_NOINTERFACE;
+     DWORD local, host, flags;
++    static const struct { const WCHAR *dll; const char *prefix; } kinds[] = { { L"dpnet.dll", "DPNVoice" }, { L"dplayx.dll", "DPLVoice" } };
++    unsigned int i;
+ 
+     if (!obj) return DVERR_NOTRANSPORT;
+-    if (!load_dpnet( t )) return DVERR_NOTRANSPORT;
+-    hr = p_attach( obj, recv, event, ctx, &t->handle );
+-    if (hr == E_NOINTERFACE) { FreeLibrary( t->dpnet ); t->dpnet = NULL; return DVERR_NOTRANSPORT; }
++    for (i = 0; i < ARRAY_SIZE(kinds) && hr == E_NOINTERFACE; i++)
++    {
++        if (!load_transport( t, kinds[i].dll, kinds[i].prefix )) continue;
++        hr = t->p_attach( obj, recv, event, ctx, &t->handle );
++        if (hr == E_NOINTERFACE) { FreeLibrary( t->dpnet ); t->dpnet = NULL; }
++    }
++    if (hr == E_NOINTERFACE) return DVERR_NOTRANSPORT;
+     if (FAILED( hr )) { FreeLibrary( t->dpnet ); t->dpnet = NULL; return DVERR_GENERIC; }
+     t->obj = obj;
+     IUnknown_AddRef( obj );
+-    /* the session must exist: hosted here or connected */
+-    hr = p_info( obj, &local, &host, &flags );
++    /* the session must exist: hosted here or connected, with a player of this computer */
++    hr = t->p_info( obj, &local, &host, &flags );
+     if (FAILED( hr ) || !host)
+     {
+         transport_close( t );
+-        return DVERR_TRANSPORTNOSESSION;
++        return hr == DPERR_NOPLAYERS ? DVERR_TRANSPORTNOPLAYER : DVERR_TRANSPORTNOSESSION;
+     }
+     return S_OK;
+ }
+ 
+ void transport_close( struct transport *t )
+ {
+-    if (t->handle) { p_detach( t->obj, t->handle ); t->handle = NULL; }
++    if (t->handle) { t->p_detach( t->obj, t->handle ); t->handle = NULL; }
+     if (t->obj) { IUnknown_Release( t->obj ); t->obj = NULL; }
+     if (t->dpnet) { FreeLibrary( t->dpnet ); t->dpnet = NULL; }
+ }
+@@ -69,26 +70,26 @@
+ HRESULT transport_send( struct transport *t, DWORD to, const void *data, DWORD len )
+ {
+     if (!t->obj) return DVERR_NOTRANSPORT;
+-    return p_send( t->obj, to, data, len, FALSE );
++    return t->p_send( t->obj, to, data, len, FALSE );
+ }
+ 
+ HRESULT transport_info( struct transport *t, DWORD *local, DWORD *host, DWORD *flags )
+ {
+     if (!t->obj) return DVERR_NOTRANSPORT;
+-    return p_info( t->obj, local, host, flags );
++    return t->p_info( t->obj, local, host, flags );
+ }
+ 
+ HRESULT transport_group_members( struct transport *t, DWORD group, DWORD *ids, DWORD *count )
+ {
+-    if (!t->obj || !p_members) return DVERR_NOTRANSPORT;
+-    return p_members( t->obj, group, ids, count );
++    if (!t->obj || !t->p_members) return DVERR_NOTRANSPORT;
++    return t->p_members( t->obj, group, ids, count );
+ }
+ 
+ BOOL transport_is_group( struct transport *t, DWORD id )
+ {
+     DWORD count = 0;
+     HRESULT hr = transport_group_members( t, id, NULL, &count );
+-    return hr == S_OK || hr == DPNERR_BUFFERTOOSMALL;
++    return hr == S_OK || hr == DPNERR_BUFFERTOOSMALL || hr == DPERR_BUFFERTOOSMALL;
+ }
+ 
+ BOOL transport_target_has( struct transport *t, DWORD target, DWORD id )
+diff --git a/dlls/dpvoice/voice_priv.h b/dlls/dpvoice/voice_priv.h
+--- a/dlls/dpvoice/voice_priv.h
++++ b/dlls/dpvoice/voice_priv.h
+@@ -18,6 +18,7 @@
+ #include "winuser.h"
+ #include "objbase.h"
+ #include "mmsystem.h"
++#include "dplay.h"
+ #include "dplay8.h"
+ #include "dvoice.h"
+ #include "wine/debug.h"
+@@ -99,7 +100,12 @@
+ {
+     IUnknown *obj;
+     void *handle;
+-    HMODULE dpnet;
++    HMODULE dpnet;              /* dpnet.dll or dplayx.dll */
++    HRESULT (WINAPI *p_attach)( IUnknown *, transport_recv, transport_event, void *, void ** );
++    void (WINAPI *p_detach)( IUnknown *, void * );
++    HRESULT (WINAPI *p_send)( IUnknown *, DWORD, const void *, DWORD, BOOL );
++    HRESULT (WINAPI *p_info)( IUnknown *, DWORD *, DWORD *, DWORD * );
++    HRESULT (WINAPI *p_members)( IUnknown *, DWORD, DWORD *, DWORD * );
+ };
+ 
+ HRESULT transport_open( struct transport *t, IUnknown *obj, void *ctx, transport_recv recv, transport_event event );
