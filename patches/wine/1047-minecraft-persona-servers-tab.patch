@@ -31,7 +31,17 @@ diff --git a/dlls/msxml3/mc_fake.c b/dlls/msxml3/mc_fake.c
      return ends_with( host, ".minecraft-services.net" ) || ends_with( host, ".minecraft.playfabapi.com" ) ||
             !strcmp( host, "20ca2.playfabapi.com" ) || ends_with( host, ".realms.minecraft.net" );
  }
-@@ -253,6 +258,190 @@
+@@ -187,7 +192,8 @@
+         { "auth", AUTH_URI, ",\"issuer\":\"" AUTH_URI "\",\"playfabTitleId\":\"" TITLE_ID "\",\"eduPlayFabTitleId\":\"6955F\"" },
+         { "persona", "https://persona-secondary.franchise.minecraft-services.net", ",\"playfabTitleId\":\"" TITLE_ID "\"" },
+         { "store", "https://store.mktpl.minecraft-services.net", ",\"playfabTitleId\":\"" TITLE_ID "\",\"eduPlayFabTitleId\":\"6955F\"" },
+-        { "signaling", "wss://signaling.franchise.minecraft-services.net", ",\"stunUri\":\"\",\"turnUri\":\"\"" },
++        { "signaling", "wss://signaling-tm-eastasia.franchise.minecraft-services.net", ",\"stunUri\":\"stun:turn.azure.com:3478\",\"turnUri\":\"turn:turn.azure.com:3478\"" },
++        { "signaling-afd", "https://signaling-afd.franchise.minecraft-services.net", "" },
+         { "filetocloud", "https://client.support-files.minecraft-services.net", "" },
+         { "safety", "https://safety-secondary.franchise.minecraft-services.net", "" },
+         { "mpsas", "https://secondary.allocation.multiplayer.minecraft-services.net", "" },
+@@ -253,6 +259,190 @@
      return "mc playfab";
  }
  
@@ -222,7 +232,22 @@ diff --git a/dlls/msxml3/mc_fake.c b/dlls/msxml3/mc_fake.c
  /* Answers a request to one of the hosts mc_fake_host names: the route it took, for the log.  path: the URL, lower case */
  const char *mc_fake_response( const char *host, const char *method, const char *path, const char *req, DWORD *status,
                                struct sbuf *sb )
-@@ -316,6 +505,128 @@
+@@ -305,8 +495,12 @@
+             player_claims( &claims );
+             sb_add( sb, "{\"result\":{\"authorizationHeader\":\"MCToken " );
+             if (claims.data) add_jwt( sb, "api://auth-minecraft-services/api", claims.data );
+-            sb_add( sb, "\",\"validUntil\":\"%s\",\"issuedAt\":\"%s\",\"treatments\":[],\"treatmentContext\":\"\","
+-                        "\"configurations\":{}}}", until, issued );
++            /* what the service tells the game to switch on: the signaling service, parties, the account's permissions */
++            sb_add( sb, "\",\"validUntil\":\"%s\",\"issuedAt\":\"%s\",\"treatments\":[\"mc-signaling-useturn\","
++                        "\"mc-signaling-usewebsockets\"],\"treatmentContext\":\"mc-signaling-useturn:31154439;"
++                        "mc-signaling-usewebsockets:31154441;\",\"configurations\":{\"minecraft\":{\"id\":\"Minecraft\","
++                        "\"parameters\":{\"mc-signaling-load\":\"true\",\"mc-signaling-useturn\":\"true\"}}},"
++                        "\"accountPermissions\":15}}", until, issued );
+             free( claims.data );
+             return "mc session";
+         }
+@@ -316,6 +510,134 @@
              return "mc config";
          }
      }
@@ -320,6 +345,12 @@ diff --git a/dlls/msxml3/mc_fake.c b/dlls/msxml3/mc_fake.c
 +        sb_add( sb, "{\"result\":{\"layoutStructure\":{\"body\":{\"fabs\":[]},\"id\":\"server-tab\",\"refreshPolicy\":"
 +                    "{\"timeToLiveInSeconds\":3600,\"events\":[],\"minRefreshDelayInSeconds\":5},\"title\":{\"value\":\"\"}}}}" );
 +        return "mc servers tab";
++    }
++    if (!strncmp( host, "signaling-afd.", 14 ) && strstr( path, "/configuration" ))
++    {
++        sb_add( sb, "{\"result\":{\"signalingUri\":\"wss://signaling-tm-eastasia.franchise.minecraft-services.net\","
++                    "\"pingFrequency\":\"00:00:48\"}}" );
++        return "mc signaling config";
 +    }
 +    if (!strncmp( host, "gatherings-", 11 ) && strstr( path, "/discovery/blob/" ))
 +    {
@@ -438,3 +469,53 @@ diff --git a/dlls/winhttp/net.c b/dlls/winhttp/net.c
      return ends_with( host, L".minecraft-services.net" ) || ends_with( host, L".minecraft.playfabapi.com" ) ||
             !wcsicmp( host, L"20ca2.playfabapi.com" ) || ends_with( host, L".realms.minecraft.net" );
  }
+@@ -425,7 +428,7 @@
+             if (!text) break;
+             memcpy( text, data, len );
+             text[len] = 0;
+-            if (pxbl_rta && pxbl_rta( &conn->fake_rta, text, reply, sizeof(reply) ))
++            if (!conn->fake_plain_ws && pxbl_rta && pxbl_rta( &conn->fake_rta, text, reply, sizeof(reply) ))
+                 fake_ws_queue( conn, 1, reply, strlen( reply ) );
+             free( text );
+             break;
+@@ -452,7 +455,7 @@
+     {
+         if (!SleepConditionVariableSRW( &conn->fake_cv, &conn->fake_lock, 2000, 0 ))
+         {
+-            while (pxbl_rta && pxbl_rta( &conn->fake_rta, NULL, event, sizeof(event) ))
++            while (!conn->fake_plain_ws && pxbl_rta && pxbl_rta( &conn->fake_rta, NULL, event, sizeof(event) ))
+                 fake_ws_queue( conn, 1, event, strlen( event ) );
+         }
+     }
+@@ -513,8 +516,9 @@
+         snprintf( url, sizeof(url), "https://%s%s", host, target );
+         MultiByteToWideChar( CP_UTF8, 0, url, -1, urlW, ARRAY_SIZE(urlW) );
+     }
+-    /* a real-time activity websocket (libHttpClient opens one for Xbox Live's live updates) */
+-    if (pxbl_rta && !_strnicmp( host, "rta.", 4 ))
++    /* a real-time activity websocket (libHttpClient opens one for Xbox Live's live updates), or Minecraft's signaling
++     * websocket, which is accepted and only kept open */
++    if (pxbl_rta && (!_strnicmp( host, "rta.", 4 ) || !_strnicmp( host, "signaling-tm-", 13 )))
+     {
+         BOOL upgrade = FALSE;
+         char protocol[64] = "";
+@@ -539,6 +543,7 @@
+                 conn->fake_in_len = strlen( head );
+                 conn->fake_in_pos = 0;
+                 conn->fake_ws = TRUE;
++                conn->fake_plain_ws = !_strnicmp( host, "signaling-", 10 );
+             }
+             free( conn->fake_out );
+             conn->fake_out = NULL;
+diff --git a/dlls/winhttp/winhttp_private.h b/dlls/winhttp/winhttp_private.h
+--- a/dlls/winhttp/winhttp_private.h
++++ b/dlls/winhttp/winhttp_private.h
+@@ -124,7 +124,7 @@
+     char *fake_out, *fake_in;
+     size_t fake_out_len, fake_in_len, fake_in_pos;
+     /* an rta.xboxlive.com websocket among them: what was sent is read as its frames, the reply is queued as ours */
+-    BOOL fake_ws, fake_closed;
++    BOOL fake_ws, fake_closed, fake_plain_ws;   /* fake_plain_ws: a websocket that is only kept open (Minecraft's signaling) */
+     SRWLOCK fake_lock;
+     CONDITION_VARIABLE fake_cv;
+     struct xbl_rta
