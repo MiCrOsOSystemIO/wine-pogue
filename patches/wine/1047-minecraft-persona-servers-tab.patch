@@ -2,12 +2,16 @@ Subject: msxml3, winhttp: Minecraft's persona service, the Servers tab and the m
 
 The answers have the form that the game expects from Minecraft's services: the look the
 player wears is kept per profile (appearance/retrieve and appearance, stored in files under %LOCALAPPDATA%\wine-pogue
-so that the next start finds it), the layout service answers the Servers tab with no featured servers (it failed to load
-while the layout host was refused; every other Marketplace page still fails at once), the gatherings discovery has no
-items and the multiplayer service lists no joinable parties and takes invitations.
+so that the next start finds it), the layout service answers the Servers tab (it failed to load while the layout host was
+refused; every other Marketplace page still fails at once) and the multiplayer service lists no joinable parties and
+takes invitations.
+The Servers tab's list has one entry, a server on this computer: with an empty list the UWP game showed "Servers couldn't
+load" in place of the whole tab, Add Server and the player's own servers included, and the GDK game an error above it.
 The list of services names all of Mojang's (Realms' too, which are still never answered): without them the game never set
-up its multiplayer services and joining a server failed. The GDK game isn't given the token servers check against
-Mojang's keys, so that it joins worlds and dedicated servers (online-mode=false) on the local network without internet.
+up its multiplayer services and joining a server failed. The GDK game gets the multiplayer token, which servers check
+against Mojang's keys and ours is not signed with, only to join a server from the Servers tab, where it won't connect
+without one: servers that check sign-ins refuse it. For the local network it gets none, so that it joins worlds and
+dedicated servers (online-mode=false) there without internet.
 diff --git a/dlls/msxml3/mc_fake.c b/dlls/msxml3/mc_fake.c
 --- a/dlls/msxml3/mc_fake.c
 +++ b/dlls/msxml3/mc_fake.c
@@ -62,7 +66,40 @@ diff --git a/dlls/msxml3/mc_fake.c b/dlls/msxml3/mc_fake.c
      };
      const char *version = strrchr( path, '/' );
      unsigned int i;
-@@ -248,11 +265,205 @@
+@@ -225,6 +242,32 @@
+                 "\"Entity\":{\"Id\":\"%s\",\"Type\":\"%s\",\"TypeString\":\"%s\"}", id, expires, id, type, type );
+ }
+ 
++/* The list of the game's Servers tab, with one entry: a server run on this computer. The game shows an error in place of
++ * the whole tab, with its Add Server button and the servers the player added, when the list is empty. Mojang's own entries
++ * aren't in it: those servers only let players in whom Microsoft has signed in. */
++static void add_server_list( struct sbuf *sb )
++{
++#define SERVER_ID "7b0c6c0e-3f5b-4a52-9d53-706f67756501"
++#define SERVER_TEXT "A Bedrock server running on this computer. Servers on your network are also in the Worlds tab. " \
++                    "Servers that check Microsoft accounts can't be joined."
++
++    sb_add( sb, "\"Count\":1,\"Items\":[{\"Id\":\"" SERVER_ID "\",\"Type\":\"catalogItem\",\"AlternateIds\":[],"
++                "\"Title\":{\"en-US\":\"This computer\",\"NEUTRAL\":\"This computer\",\"neutral\":\"This computer\"},"
++                "\"Description\":{\"en-US\":\"" SERVER_TEXT "\",\"NEUTRAL\":\"" SERVER_TEXT "\",\"neutral\":\"" SERVER_TEXT "\"},"
++                "\"Keywords\":{},\"ContentType\":\"3PP_V2.0\","
++                "\"CreatorEntityKey\":{\"Id\":\"706F677565000001\",\"Type\":\"master_player_account\",\"TypeString\":\"master_player_account\"},"
++                "\"IsHidden\":false,\"IsStackable\":false,\"IsHydrated\":false,"
++                "\"Platforms\":[\"uwp.store\",\"win10.onestore\",\"title.bedrockvanilla\"],\"Tags\":[\"" SERVER_ID "\"],"
++                "\"CreationDate\":\"2024-01-01T00:00:00.000Z\",\"LastModifiedDate\":\"2024-01-01T00:00:00.000Z\","
++                "\"StartDate\":\"2024-01-01T00:00:00.000Z\",\"Contents\":[],\"Images\":[],\"ItemReferences\":[],\"DeepLinks\":[],"
++                "\"DisplayProperties\":{\"availableGames\":[],\"creatorName\":\"Local\",\"maxClientVersion\":\"99.9.99\","
++                "\"minClientVersion\":\"1.0.0\",\"news\":\"\",\"newsTitle\":\"\",\"originalCreatorId\":\"0\",\"port\":19132,"
++                "\"requireXBL\":\"False\",\"storePageId\":\"\",\"url\":\"127.0.0.1\",\"whitelistUrl\":\"127.0.0.1\","
++                "\"allowListUrl\":\"127.0.0.1\",\"experienceId\":\"\"}}],\"ConfigurationName\":\"DEFAULT\"" );
++#undef SERVER_ID
++#undef SERVER_TEXT
++}
++
+ /* PlayFab: a sign-in for any of the Login calls, an entity token, and success with nothing in it for the rest */
+ static const char *playfab( const char *path, const char *req, struct sbuf *sb )
+ {
+@@ -248,11 +291,209 @@
              strcpy( type, "title_player_account" );
          add_entity( sb, type );
      }
@@ -76,6 +113,7 @@ diff --git a/dlls/msxml3/mc_fake.c b/dlls/msxml3/mc_fake.c
 +        sb_add( sb, "\",\"LastUpdated\":\"%s\",\"Permission\":\"Public\"},\"PlayFabCommerceEnabled\":{\"Value\":\"true\","
 +                    "\"LastUpdated\":\"%s\",\"Permission\":\"Public\"}},\"DataVersion\":1", now, now );
 +    }
++    else if (strstr( path, "/catalog/search" ) && req && strstr( req, "'3PP_V2.0'" )) add_server_list( sb );
      else if (strstr( path, "/catalog/" )) sb_add( sb, "\"Items\":[],\"Count\":0" ); /* a search that finds nothing */
      sb_add( sb, "}}" );
      return "mc playfab";
@@ -265,22 +303,33 @@ diff --git a/dlls/msxml3/mc_fake.c b/dlls/msxml3/mc_fake.c
 +    free( hashes.data );
 +}
 +
++/* when the game last asked about a server it is about to join from its Servers tab (GetTickCount, 0 = it did not) */
++static LONG server_join;
++
  /* Answers a request to one of the hosts mc_fake_host names: the route it took, for the log.  path: the URL, lower case */
  const char *mc_fake_response( const char *host, const char *method, const char *path, const char *req, DWORD *status,
                                struct sbuf *sb )
-@@ -289,6 +500,20 @@
+@@ -289,12 +530,35 @@
          {
              struct sbuf claims = { 0 };
  
++            BOOL refuse = FALSE, short_lived = FALSE;
 +            char token[4];
 +
-+            /* Refused to the GDK game: this token is signed with our key, not Mojang's, so a dedicated server turns the
-+             * player away with it. Without one the game joins worlds and servers on the local network as a player who
-+             * isn't signed in, which hosted worlds and servers with online-mode=false accept, also without internet.
-+             * The UWP game (1.21) doesn't ask for the token to join a dedicated server, only to join a hosted world, whose
-+             * host knows our key. WINE_UWP_MC_TOKEN=1 gives it to both. */
-+            if (GetModuleHandleA( "xgameruntime.dll" ) &&
-+                (!GetEnvironmentVariableA( "WINE_UWP_MC_TOKEN", token, sizeof(token) ) || token[0] != '1'))
++            /* The GDK game gets it only to join a server from its Servers tab, which it does right after asking whether that
++             * server is blocked: the game itself won't connect to one without a token. The token is signed with our key, not
++             * Mojang's, so a server that checks sign-ins turns the player away; one whose owner turned that off may not.
++             * It is refused for the local network: without a token the game joins as a player who isn't signed in, which
++             * hosted worlds and servers with online-mode=false accept, also without internet. The UWP game (1.21) does that
++             * for dedicated servers by itself. WINE_UWP_MC_TOKEN=1 gives it always. */
++            if (GetModuleHandleA( "xgameruntime.dll" ))
++            {
++                LONG asked = InterlockedExchange( &server_join, 0 );
++
++                if (asked && GetTickCount() - (DWORD)asked < 15000) short_lived = TRUE;
++                else refuse = !GetEnvironmentVariableA( "WINE_UWP_MC_TOKEN", token, sizeof(token) ) || token[0] != '1';
++            }
++            if (refuse)
 +            {
 +                *status = 403;
 +                sb_add( sb, "{\"namespace\":\"ServiceRuntime\",\"code\":\"Forbidden\",\"message\":\"Forbidden.\",\"customData\":{}}" );
@@ -289,7 +338,15 @@ diff --git a/dlls/msxml3/mc_fake.c b/dlls/msxml3/mc_fake.c
              if (!json_string( req, "publicKey", key, sizeof(key) )) { *status = 400; return "mc multiplayer, no key"; }
              player_claims( &claims );
              sb_add( &claims, ",\"cpk\":\"%s\"", key );
-@@ -305,8 +530,14 @@
+             sb_add( sb, "{\"result\":{\"signedToken\":\"" );
+             if (claims.data) add_jwt( sb, "api://auth-minecraft-services/multiplayer", claims.data );
+-            sb_add( sb, "\",\"validUntil\":\"%s\",\"issuedAt\":\"%s\"}}", until, issued );
++            /* used up at once, so that the game asks again for its next join */
++            sb_add( sb, "\",\"validUntil\":\"%s\",\"issuedAt\":\"%s\"}}", short_lived ? issued : until, issued );
+             free( claims.data );
+             return "mc multiplayer";
+         }
+@@ -305,8 +569,14 @@
              player_claims( &claims );
              sb_add( sb, "{\"result\":{\"authorizationHeader\":\"MCToken " );
              if (claims.data) add_jwt( sb, "api://auth-minecraft-services/api", claims.data );
@@ -306,7 +363,7 @@ diff --git a/dlls/msxml3/mc_fake.c b/dlls/msxml3/mc_fake.c
              free( claims.data );
              return "mc session";
          }
-@@ -316,6 +547,137 @@
+@@ -316,6 +586,140 @@
              return "mc config";
          }
      }
@@ -413,12 +470,15 @@ diff --git a/dlls/msxml3/mc_fake.c b/dlls/msxml3/mc_fake.c
 +    }
 +    if (!strncmp( host, "gatherings-", 11 ) && strstr( path, "/discovery/blob/" ))
 +    {
-+        sb_add( sb, "{\"status\":\"OK\",\"code\":200,\"data\":{\"Count\":0,\"Items\":[]}}" );
++        sb_add( sb, "{\"status\":\"OK\",\"code\":200,\"data\":{" );
++        add_server_list( sb );
++        sb_add( sb, "}}" );
 +        return "mc gatherings";
 +    }
 +    /* joining a server: Mojang's list of blocked servers has none of them */
 +    if (!strncmp( host, "safety-", 7 ) && strstr( path, "/blockedserver/" ))
 +    {
++        InterlockedExchange( &server_join, GetTickCount() | 1 );   /* see /multiplayer/session/start */
 +        /* 1.21 asks /api/v1/blockedserver/<host>, newer games /api/v1.0/blockedserver/<host>/status */
 +        sb_add( sb, strstr( path, "/api/v1/" ) ? "{\"isBlocked\":false}" : "{\"result\":{\"isBlocked\":false}}" );
 +        return "mc server not blocked";
