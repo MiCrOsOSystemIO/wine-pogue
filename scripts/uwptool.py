@@ -1792,10 +1792,13 @@ def install_directx(drive_c, store, arch, names):
 # Libraries winedmo loads when an app records video and the computer has no H.264 encoder of its own (no NVIDIA or
 # VA-API video encoding, no libopenh264.so.8 installed): Cisco's OpenH264 build, which Cisco licenses H.264's patents
 # for when it is downloaded from Cisco itself (so it is fetched from there, never copied elsewhere). bzip2-compressed;
-# unpacked into the store's codecs folder. downloads.txt's "codec/<name>" entries come first.
+# unpacked into the store's codecs folder. downloads.txt's "codec/<name>" entries come first. "<name>/arm64" is the same
+# library for an ARM64 computer.
 CODEC_DOWNLOADS = {
     "libopenh264.so.8": ("2.7.0", "https://ciscobinary.openh264.org/libopenh264-2.7.0-linux64.8.so.bz2",
                          "44ad0dd2c5af2bac84d26f89f2eb4e268708b8739323d15d33837f7221ce4980"),
+    "libopenh264.so.8/arm64": ("2.7.0", "https://ciscobinary.openh264.org/libopenh264-2.7.0-linux-arm64.8.so.bz2",
+                               "74c7a1d02003d80daf2b4bc7bbb02f73e5548debd4c158b495e1f83d80ebd136"),
 }
 
 
@@ -1814,7 +1817,8 @@ def fetch_codec(name, store):
     import bz2
     folder = os.path.join(store, "codecs")
     os.makedirs(folder, exist_ok=True)
-    path, record = os.path.join(folder, name), os.path.join(folder, name + ".sha256")
+    path = os.path.join(folder, name.split("/")[0])
+    record = path + ".sha256"
     errors = []
     for version, sha256, sources in codec_offers(name):
         try:
@@ -2109,7 +2113,9 @@ def fetch_frameworks(store):
         work.append(("%s (%s)" % ({"WinMetadata": "Windows Runtime metadata"}.get(name, ".NET runtime " + name), arch),
                      "clr", key, arch, None))
     for name in sorted(CODEC_DOWNLOADS):
-        work.append(("OpenH264 (%s)" % name, "codec", name, "x64", None))
+        arch = (name.split("/") + ["x64"])[1]
+        if arch == electron_arch():   # this computer's: Wine's own side loads it, not the app
+            work.append(("OpenH264 (%s)" % name.split("/")[0], "codec", name, arch, None))
     for name in sorted(runtime_table()):
         parts = name.split("/")
         work.append((RUNTIME_LABELS.get(parts[0], "%s") % tuple(parts[1:]) if parts[0] == "vcredist" else RUNTIME_LABELS[name],
@@ -2141,7 +2147,7 @@ def fetch_frameworks(store):
             cached = runtime_cached(name, store)
         elif kind == "codec":
             try:
-                with open(os.path.join(store, "codecs", name + ".sha256")) as f:
+                with open(os.path.join(store, "codecs", name.split("/")[0] + ".sha256")) as f:
                     cached = f.read().split()[1:]
             except (OSError, IndexError):
                 pass
@@ -2169,7 +2175,7 @@ def fetch_frameworks(store):
                 print("%s\telectron\t%s\t%s" % ("DOWNLOADED" if downloaded else "HAVE", arch, version), flush=True)
             else:
                 version, _, downloaded = fetch_codec(name, store)
-                print("%s\tcodec/%s\tx64\t%s" % ("DOWNLOADED" if downloaded else "HAVE", name, version), flush=True)
+                print("%s\tcodec/%s\t%s\t%s" % ("DOWNLOADED" if downloaded else "HAVE", name.split("/")[0], arch, version), flush=True)
         except Exception as e:
             print("FAILED\t%s\t%s\t%s" % (name if kind == "framework" else (name if kind == "runtime" else "%s/%s" % (kind, name.split("/")[0])), arch, e),
                   flush=True)
