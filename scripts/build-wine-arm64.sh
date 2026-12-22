@@ -58,4 +58,5 @@ install_webengine "$A/wine-root/usr/local/share/wine"
 # the Windows Phone runtime is .NET assemblies, the same on every computer (scripts/build-phone.sh)
 rm -rf "$A/wine-root/usr/local/share/wine/phone"
 cp -a "$WINE_ROOT/share/wine/phone" "$A/wine-root/usr/local/share/wine/" || die "no Windows Phone runtime in $WINE_ROOT: run scripts/build-wine.sh"
+cp "$BUILD/src/wine-patched.patches" "$A/wine-root/patches" 2>/dev/null || rm -f "$A/wine-root/patches"
 info "aarch64 Wine installed in $A/wine-root: scripts/make-runner.sh --arm64 makes the runner"

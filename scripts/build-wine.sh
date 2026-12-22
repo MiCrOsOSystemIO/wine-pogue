@@ -36,6 +36,7 @@ git -C "$PATCHED" reset -q --hard   # the last patches' changes first, or a chec
 git -C "$PATCHED" clean -fdq
 git -C "$PATCHED" checkout -q --detach "$(git rev-parse HEAD)"
 for p in "$REPO"/patches/wine/*.patch; do git -C "$PATCHED" apply "$p" || die "patch failed: $p"; done
+patches_hash > "$PATCHED.patches"   # what is in it, for build-wine-arm64.sh too
 wanted="$(tree_hash "$PATCHED")"
 current="$(tree_hash "$BUILD/src/wine")"
 if [ "$current" = "$wanted" ]; then
@@ -47,7 +48,9 @@ elif [ "$current" = "$(git rev-parse 'HEAD^{tree}')" ] || [ "$current" = "$(cat 
     echo "$wanted" > "$STAMP"
 else
     info "Wine source has changes that are not in patches/wine: building it as it is"
+    AS_IS=1
 fi
+rm -f "$BUILD/wine-root/patches"   # written again once this build is installed
 
 # Wine's version (wine --version, winecfg) comes from git describe in the source tree: an annotated tag on the same
 # commit, newer than Wine's own, makes it e.g. wine-12.0-rc1-pogue13
@@ -104,3 +107,8 @@ install_webengine "$WINE_ROOT/share/wine"
 info "Building the Windows Phone runtime (Silverlight and XNA apps, share/wine/phone)"
 "$REPO/scripts/build-phone.sh" "$WINE_ROOT/share/wine/phone" || die "the Windows Phone runtime did not build"
 info "Wine installed in $WINE_ROOT"
+if [ -n "${AS_IS:-}" ]; then
+    info "NOT a build of patches/wine: $BUILD/src/wine has other changes in it, or lacks some of the patches (compare it with $PATCHED)"
+else
+    cp "$PATCHED.patches" "$BUILD/wine-root/patches"
+fi

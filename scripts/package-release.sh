@@ -37,6 +37,12 @@ same_webengine() {   # same_webengine USR_LOCAL SCRIPT
 }
 same_webengine "$WINE_ROOT" scripts/build-wine.sh
 [ "$WITH_ARM64" = 0 ] || same_webengine "$ARM64/wine-root/usr/local" scripts/build-wine-arm64.sh
+# built from these patches: build-wine.sh builds a source edited by hand as it is, which may lack some of them
+same_patches() {   # same_patches WINE_ROOT_FOLDER SCRIPT
+    [ "$(cat "$1/patches" 2>/dev/null)" = "$(patches_hash)" ] || die "the build in $1 is not made from the patches in patches/wine: run $2 and read the end of its output"
+}
+same_patches "${WINE_ROOT%/usr/local}" scripts/build-wine.sh
+[ "$WITH_ARM64" = 0 ] || same_patches "$ARM64/wine-root" scripts/build-wine-arm64.sh
 read -r VKD3D_DIR WINEDLL_DIR < <(find_components) || die "component DLLs not found: install $GE_PROTON_VERSION or set GE_PROTON"
 read -r VKD3D32_DIR WINEDLL32_DIR < <(find_components32) || die "32-bit component DLLs not found: install $GE_PROTON_VERSION or set GE_PROTON"
 

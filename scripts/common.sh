@@ -163,6 +163,8 @@ install_electron() {   # install_electron ARCH DEST
     mv "$new" "$dest"
 }
 # install_webengine SHARE_WINE: our side of Electron (webengine/*.js: what pogueweb.dll starts it with) into share/wine/webengine
+# what patches/wine holds; build-wine.sh and build-wine-arm64.sh leave it in their wine-root/patches, for package-release.sh
+patches_hash() { (cd "$REPO/patches/wine" && sha256sum -- *.patch | sha256sum | cut -d' ' -f1); }
 install_webengine() {
     rm -rf "$1/webengine"
     mkdir -p "$1/webengine"
