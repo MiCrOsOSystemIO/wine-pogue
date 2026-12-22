@@ -120,7 +120,7 @@ namespace Microsoft.Xna.Framework.Input
                 var pads = Windows.Gaming.Input.Gamepad.Gamepads;
                 pad = pads.Count > 0 ? pads[0] : null;
                 padConnected = pad != null;
-                if (pad == null) { padButtons = 0; leftStick = rightStick = Vector2.Zero; leftTrigger = rightTrigger = 0; return; }
+                if (pad == null) { ControllerTouch.Lift(); padButtons = 0; leftStick = rightStick = Vector2.Zero; leftTrigger = rightTrigger = 0; return; }
                 var r = pad.GetCurrentReading();
                 var b = r.Buttons;
                 Buttons x = 0;
@@ -344,23 +344,47 @@ namespace Microsoft.Xna.Framework.Input
      * so touch-only games can be played with a controller too */
     internal static class ControllerTouch
     {
-        static Vector2 cursor = new Vector2(-1, -1);
+        static Vector2 cursor;
         static bool touching, active;
         const int Id = 900;
+        static int lastUse;
+        static long lastUpdate;
+        /* where the pages draw the pointer: while the stick is in use and for a few seconds after */
+        internal static Vector2? Shown => active && Environment.TickCount - lastUse < 3000 ? cursor : (Vector2?)null;
+        internal static bool Touching => touching;
+
+        /* to XNA's touch panel, and to the pages of a Silverlight app (and through them to its own Direct3D content) */
+        static void Send(TouchLocationState state)
+        {
+            TouchPanel.AddBackBufferEvent(Id, state, cursor);
+            PhoneView.Contact(Id, state, cursor);
+        }
+        /* the controller is gone: its finger too */
+        internal static void Lift()
+        {
+            if (!touching) return;
+            touching = false;
+            Send(TouchLocationState.Released);
+        }
+
         public static void Update(Buttons buttons, Vector2 left, Vector2 right, float lt, float rt)
         {
             var size = Graphics.GraphicsDevice.Current?.PresentationParameters.Bounds ?? new Rectangle(0, 0, 800, 480);
-            if (cursor.X < 0) cursor = new Vector2(size.Width / 2f, size.Height / 2f);
+            if (!active) cursor = new Vector2(size.Width / 2f, size.Height / 2f);   // of the screen as it is turned now
             var move = right.LengthSquared() > 0.04f ? right : Vector2.Zero;
-            if (move != Vector2.Zero) active = true;
-            cursor += new Vector2(move.X, -move.Y) * 12f;
+            if (move != Vector2.Zero) { active = true; lastUse = Environment.TickCount; }
+            // 720 pixels a second at full tilt, whatever the frame rate
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            float seconds = Math.Min(0.05f, (now - lastUpdate) / (float)System.Diagnostics.Stopwatch.Frequency);
+            lastUpdate = now;
+            cursor += new Vector2(move.X, -move.Y) * 720f * seconds;
             cursor = Vector2.Clamp(cursor, Vector2.Zero, new Vector2(size.Width - 1, size.Height - 1));
             bool down = (buttons & Buttons.A) != 0 || rt > 0.5f;
             if (!active && !down) return;
             active = true;
-            if (down && !touching) TouchPanel.AddBackBufferEvent(Id, TouchLocationState.Pressed, cursor);
-            else if (down && move != Vector2.Zero) TouchPanel.AddBackBufferEvent(Id, TouchLocationState.Moved, cursor);
-            else if (!down && touching) TouchPanel.AddBackBufferEvent(Id, TouchLocationState.Released, cursor);
+            if (down && !touching) Send(TouchLocationState.Pressed);
+            else if (down && move != Vector2.Zero) Send(TouchLocationState.Moved);
+            else if (!down && touching) Send(TouchLocationState.Released);
             touching = down;
         }
     }

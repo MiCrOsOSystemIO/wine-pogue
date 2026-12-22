@@ -80,6 +80,7 @@ namespace Microsoft.Xna.Framework
 
         static readonly bool trace = Environment.GetEnvironmentVariable("POGUE_PHONE_TRACE") == "1";
         int frames;
+        bool aimDrawn;   // the last frame showed the controller's pointer
         void T(string s) { if (trace && frames < 5) Log.Write("frame " + frames + ": " + s); }
 
         public void Tick()
@@ -105,7 +106,8 @@ namespace Microsoft.Xna.Framework
                 if (!Sharing)
                 {
                     bool native = NativeBackground.Active;
-                    if (native || Layout.NeedsDrawing || GameTimer.Drew)
+                    var aim = Input.ControllerTouch.Shown;
+                    if (native || Layout.NeedsDrawing || GameTimer.Drew || aim != null || aimDrawn)
                     {
                         lock (GraphicsDevice.Sync)
                         {
@@ -116,6 +118,8 @@ namespace Microsoft.Xna.Framework
                             renderer.Begin(device.PresentationParameters.BackBufferWidth, device.PresentationParameters.BackBufferHeight, Layout.Screen);
                             if (layer != null) renderer.Texture(NativeBackground.ToPage(), NativeBackground.PageRect, layer);
                             renderer.DrawTree();
+                            if (aim != null) renderer.Pointer(ToScreen(aim.Value), Input.ControllerTouch.Touching);
+                            aimDrawn = aim != null;
                             renderer.End();
                         }
                         device.Present();
@@ -293,6 +297,28 @@ namespace Microsoft.Xna.Framework
         }
 
         /* a texture of ours (the native content's layer), placed by a matrix */
+        /* the controller's pointer: a white disc with a dark rim, smaller while it touches */
+        Texture2D disc;
+        public void Pointer(SW.Point at, bool touching)
+        {
+            const int N = 64;
+            if (disc == null)
+            {
+                var px = new XColor[N * N];
+                for (int i = 0; i < px.Length; i++)
+                {
+                    float x = i % N - (N - 1) / 2f, y = i / N - (N - 1) / 2f, r = (float)Math.Sqrt(x * x + y * y);
+                    float all = Math.Clamp(N / 2f - r, 0, 1), inner = Math.Clamp(N / 2f - 8 - r, 0, 1);
+                    int c = (int)(inner * 200), alpha = (int)(all * 200);   // premultiplied
+                    px[i] = new XColor(c, c, c, alpha);
+                }
+                disc = new Texture2D(device, N, N);
+                disc.SetData(px);
+            }
+            double size = touching ? 14 : 20;
+            Texture(SW.Media.Matrix.Identity, new Rect(at.X - size / 2, at.Y - size / 2, size, size), disc);
+        }
+
         public void Texture(SW.Media.Matrix m, Rect dest, Texture2D t)
         {
             Quad(m, dest, new XColor(255, 255, 255, 255), t, 0, 0, 1, 1);

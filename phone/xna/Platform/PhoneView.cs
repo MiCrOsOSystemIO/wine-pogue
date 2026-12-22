@@ -109,6 +109,9 @@ namespace Microsoft.Xna.Framework
             catch (Exception e) { Log.Write("no back button events: " + e.Message); }
         }
 
+        /* a touch that isn't the window's: the controller's */
+        internal static void Contact(int id, TouchLocationState state, Vector2 pos) => current?.game.Pointer(id, state, pos, true);
+
         internal static bool IsBack(Windows.System.VirtualKey k)
             => k == Windows.System.VirtualKey.Escape || k == Windows.System.VirtualKey.Back || k == Windows.System.VirtualKey.GoBack;
 
