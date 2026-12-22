@@ -111,19 +111,25 @@ namespace Microsoft.Xna.Framework
          * moves put behind it: Bad Piggies' menu lost its sky, ground and title in one start of four */
         static IntPtr contentDepth;
         static int wantW, wantH;
+        /* the layer in this size, black, as the render target */
+        static void SetLayer(GraphicsDevice device, int w, int h)
+        {
+            if (layer == null || layer.IsDisposed || layer.Width != w || layer.Height != h)
+            {
+                device.SetRenderTarget(null);
+                layer?.Dispose();
+                layer = new RenderTarget2D(device, w, h, false, SurfaceFormat.Color, DepthFormat.Depth24Stencil8, 0, RenderTargetUsage.PreserveContents);
+            }
+            device.SetRenderTarget(layer);
+            device.Clear(Color.Black);
+        }
         internal static RenderTarget2D Draw(GraphicsDevice device)
         {
             if (!Connect(device)) return null;
             // until the content says what it wants: the page's own size (a landscape page offers a landscape surface)
             int w = wantW > 0 ? wantW : (int)Layout.Screen.Width, h = wantH > 0 ? wantH : (int)Layout.Screen.Height;
-            if (layer == null || layer.IsDisposed || layer.Width != w || layer.Height != h)
-            {
-                layer?.Dispose();
-                layer = new RenderTarget2D(device, w, h, false, SurfaceFormat.Color, DepthFormat.Depth24Stencil8, 0, RenderTargetUsage.PreserveContents);
-            }
             var saved = device.GetRenderTargets();
-            device.SetRenderTarget(layer);
-            device.Clear(Color.Black);
+            SetLayer(device, w, h);
             if (contentDepth != IntPtr.Zero) D3D11.ClearDepthStencilView(context1, contentDepth, 3 /* depth, stencil */, 1f, 0);
             long t = clock.Elapsed.Ticks;
             var size = new DrawingSurfaceSizeF { width = w, height = h };
@@ -131,9 +137,11 @@ namespace Microsoft.Xna.Framework
             if (hr < 0) Log.Write($"native background PrepareResources: 0x{hr:x8}");
             else if (((int)size.width != w || (int)size.height != h) && size.width >= 1 && size.height >= 1 && size.width <= 4096 && size.height <= 4096)
             {
-                // the content's own resolution (the phone's pixels), from the next frame on
+                // the content's own resolution (the phone's pixels), for this frame already: Geometry Dash makes its
+                // view once, in the size of the first surface it draws into
                 if (!sizeLogged) { sizeLogged = true; Log.Write($"native background wants {size.width}x{size.height} (given {w}x{h})"); }
                 wantW = (int)size.width; wantH = (int)size.height;
+                SetLayer(device, wantW, wantH);
             }
             if (hr >= 0)
             {
