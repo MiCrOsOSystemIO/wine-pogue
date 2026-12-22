@@ -140,6 +140,8 @@ function setup(ses) {
   if (sessions.has(ses)) return ses;
   sessions.add(ses);
   ses.setSpellCheckerEnabled(false);     // it would download dictionaries
+  if (wire.config.offline)               // what isn't a request (WebRTC's own connections) gets a proxy that isn't there
+    ses.setProxy({ proxyRules: 'socks5://127.0.0.1:9', proxyBypassRules: 'localhost;*.localhost;127.0.0.1/8;[::1]' }).catch(() => {});
   for (const scheme of ['ms-appx-web', 'ms-appx']) ses.protocol.handle(scheme, r => serveFile(app.package, appPath(r.url, app), r));
   ses.protocol.handle('ms-appdata', r => {
     const m = /^\/(local|roaming|temp)(\/.*)?$/i.exec(appPath(r.url, app));

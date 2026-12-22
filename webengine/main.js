@@ -186,5 +186,7 @@ for (const m of (process.env.WINE_UWP_WEBENGINE_SWITCHES || '').matchAll(/--([\w
 }
 app.setName('WebEngine');
 require('./sessions.js').registerSchemes();
+/* offline, WebRTC goes the way of requests too: to the proxy that isn't there (sessions.js) */
+app.on('web-contents-created', (e, contents) => { if (config.offline) contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp'); });
 app.on('window-all-closed', () => {});      // ends with the app, not with its last page
 app.whenReady().then(start);

@@ -1,0 +1,58 @@
+Subject: uwpweb: A tap clicks once.
+
+The mouse messages Windows makes from the first finger (their extra information has the touch flag) reached the page beside the
+touch, so a tap clicked twice.
+
+diff --git a/dlls/uwpweb/engine.c b/dlls/uwpweb/engine.c
+--- a/dlls/uwpweb/engine.c
++++ b/dlls/uwpweb/engine.c
+@@ -150,6 +150,7 @@
+     DWORD click_time;
+     WCHAR lead;                     /* first half of a character */
+     struct { BOOL down; UINT32 id; double x, y, rx, ry, force; } touches[10];
++    BOOL pointers;                  /* the last finger or pen came through the pointer messages */
+     RECT caret;
+     BOOL editing;
+     BOOL composing;
+@@ -1779,6 +1780,12 @@
+     return FALSE;
+ }
+ 
++/* the first finger, and a pen, also move and press the mouse: the page already has them */
++static BOOL copies_pointer( struct uwpweb *web )
++{
++    return web->pointers && (GetMessageExtraInfo() & 0xffffff80) == 0xff515780;   /* the touch flag: SetCursorPos has the rest too */
++}
++
+ static void mouse_message( struct uwpweb *web, UINT msg, WPARAM wparam, LPARAM lparam )
+ {
+     int x = (short)LOWORD(lparam), y = (short)HIWORD(lparam);
+@@ -2245,16 +2252,19 @@
+         return TRUE;
+ 
+     case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN: case WM_XBUTTONDOWN:
++        if (copies_pointer( web )) return 0;
+         if (GetFocus() != hwnd) SetFocus( hwnd );
+         send_clipboard( web );
+         SetCapture( hwnd );
+         mouse_message( web, msg, wparam, lparam );
+         return msg == WM_XBUTTONDOWN;
+     case WM_LBUTTONUP: case WM_RBUTTONUP: case WM_MBUTTONUP: case WM_XBUTTONUP:
++        if (copies_pointer( web )) return 0;
+         mouse_message( web, msg, wparam, lparam );
+         if (!web->buttons && GetCapture() == hwnd) ReleaseCapture();
+         return msg == WM_XBUTTONUP;
+     case WM_MOUSEMOVE:
++        if (copies_pointer( web )) return 0;
+         if (!web->tracking)
+         {
+             TRACKMOUSEEVENT track = { sizeof(track), TME_LEAVE, hwnd };
+@@ -2286,7 +2296,7 @@
+         return 0;
+ 
+     case WM_POINTERDOWN: case WM_POINTERUP: case WM_POINTERUPDATE:
+-        if (pointer_message( web, msg, wparam, lparam )) return 0;
++        if ((web->pointers = pointer_message( web, msg, wparam, lparam ))) return 0;
+         break;
+     case WM_POINTERCAPTURECHANGED:
+         for (i = 0; i < ARRAY_SIZE(web->touches); i++) if (web->touches[i].down) break;

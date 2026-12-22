@@ -1,7 +1,7 @@
 'use strict';
 /* A web view of an app (XAML's WebView and WebView2, Win32's WebView2, Windows Phone's WebBrowser): the other end of
  * dlls/uwpweb/engine.c, whose message numbers these are. */
-const { BrowserWindow, ClipboardItem, ipcMain, clipboard } = require('electron');
+const { BrowserWindow, ClipboardItem, ipcMain, clipboard, webFrameMain } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { S_OK, S_FALSE, E_FAIL } = require('./wire.js');
@@ -88,7 +88,7 @@ class Page {
     this.scripts = new Map();
     this.hosts = new Map();       // name -> on window
     this.waits = [];              // scripts waiting for the app, innermost last
-    this.commands = new Map();    // id -> done; what the app asked of the page
+    this.commands = new Map();    // id -> { done, cmd, frame }; what the app asked of the page
     this.queue = [];              // commands for a page whose script waits
     this.lastCommand = 0;
     this.maps = new Map();        // virtual host -> folder
@@ -212,6 +212,7 @@ class Page {
       if (/^(about|data|blob|javascript):/i.test(d.url)) this.channel.post(E.NAV_STARTING, w => info(w, d.url, !d.isMainFrame).u32(0).u32(0));
     });
     c.on('did-navigate', (event, url, status) => {
+      this.documentGone(true);
       if (this.quiet) return;
       this.applyZoom();
       this.status = status > 0 ? status : 200;
@@ -224,7 +225,8 @@ class Page {
       this.channel.post(E.SOURCE, w => info(w, url, false));
       this.history();
     });
-    c.on('did-frame-navigate', (event, url, status, text, main) => {
+    c.on('did-frame-navigate', (event, url, status, text, main, process, routing) => {
+      if (!main) this.documentGone(false, webFrameMain.fromId(process, routing));
       if (!main && !this.quiet) this.channel.post(E.CONTENT_LOADING, w => info(w, url, true));
     });
     c.on('dom-ready', () => { if (!this.quiet && !this.failed) this.channel.post(E.DOM_LOADED, w => info(w, c.getURL(), false)); });
@@ -274,7 +276,7 @@ class Page {
     });
     c.on('render-process-gone', (event, d) => {
       this.channel.log(2, `the page's process ended: ${d.reason}`);
-      for (const [id, done] of this.commands) done({ failed: true });
+      for (const { done } of this.commands.values()) done({ failed: true });
       this.commands.clear();
       if (this.crash) this.crash();
       this.waits = [];
@@ -383,14 +385,27 @@ class Page {
   run(cmd, frame) {
     const id = ++this.lastCommand;
     return new Promise(done => {
-      this.commands.set(id, done);
+      this.commands.set(id, { done, cmd, frame });
       if (this.waits.length) { this.queue.push({ id, cmd, frame }); this.serveNested(); return; }
       const target = frame || this.contents.mainFrame;
       try { target.send('uwpweb:command', id, cmd); } catch (e) { this.commandDone(id, { failed: true, text: e.message }); }
     });
   }
 
-  commandDone(id, result) { const done = this.commands.get(id); if (done) { this.commands.delete(id); done(result || { failed: true }); } }
+  commandDone(id, result) { const c = this.commands.get(id); if (c) { this.commands.delete(id); c.done(result || { failed: true }); } }
+
+  /* another document is there: what the one before was asked and went with it unanswered gets the answer of a script without
+   * a result, as in WebView2. (What the new one got already has a moment to answer.) */
+  documentGone(main, frame) {
+    const last = this.lastCommand;
+    setTimeout(() => {
+      if (this.waits.length) return;
+      for (const [id, { cmd, frame: of }] of [...this.commands]) {
+        if (id > last || (main ? of && !of.isDestroyed() && of !== this.contents.mainFrame : of !== frame)) continue;
+        this.commandDone(id, cmd.k === 'eval' || cmd.k === 'invoke' || cmd.k === 'message' ? { value: cmd.json ? 'null' : '' } : null);
+      }
+    }, 500);
+  }
 
   serveNested() {
     while (this.waits.length) {
