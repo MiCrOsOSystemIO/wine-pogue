@@ -60,7 +60,7 @@ diff --git a/dlls/galaxy/galaxy.c b/dlls/galaxy/galaxy.c
 new file mode 100644
 --- /dev/null
 +++ b/dlls/galaxy/galaxy.c
-@@ -0,0 +1,1313 @@
+@@ -0,0 +1,1387 @@
 +/*
 + * An offline GOG Galaxy for games that use the Galaxy SDK. GOG games ship their own Galaxy.dll / Galaxy64.dll, which talks
 + * to the Galaxy client and its service; wine-pogue loads this builtin instead (the load order of galaxy and galaxy64 is
@@ -667,12 +667,54 @@ new file mode 100644
 +    slot56, slot57, slot58, slot59, slot60, slot61, slot62, slot63
 +};
 +
++/* SDK 1.128 and older: its layouts differ (users lack three SignIn methods, matchmaking and networking differ more), and a
++ * 32-bit game's call must be answered with the argument bytes the real method pops: these are the bytes of every slot */
++static int sdk_old(void) { return sdk_minor && sdk_minor <= 128; }
++static const BYTE ar_user[] = { 4,0,4,8,0,0,8,16,12,4,8,8,12,20,8,8,28,4,0,8,12,0,0,8,4 };
++static const BYTE ar_friends[] = { 4,0,4,16,8,0,8,0,8,16,8,12,20,12,20,12,4,8,0,8,12,4,4,0,12,16,12,12,8,4,12,12,20,8,28,4,16,8,8 };
++static const BYTE ar_stats[] = { 4,12,12,12,8,8,16,20,4,4,4,4,4,12,4,12,4,4,4,4,12,4,4,16,24,16,16,28,16,24,4,8,20,12,8 };
++static const BYTE ar_utils[] = { 4,12,12,4,24,4,0,0,4 };
++static const BYTE ar_storage[] = { 4,12,12,4,4,4,4,0,4,12,4,8,8,16,8,12,20,8,0,4 };
++static const BYTE ar_apps[] = { 4,8,8,16 };
++static const BYTE ar_mm[] = { 4,24,8,12,12,8,8,12,12,16,8,8,16,16,8,16,8,12,12,20,20,8,28,16,20,28,20,16,36,16,12,16,24 };
++static const BYTE ar_net[] = { 4,24,20,8,20,4,8,0,0,8 };
++
++#define AR(k) static INT_PTR GCALL ar##k(void *self ARGS##k) { return 0; }
++#define ARGS0
++#define ARGS1 , INT_PTR a
++#define ARGS2 ARGS1, INT_PTR b
++#define ARGS3 ARGS2, INT_PTR c
++#define ARGS4 ARGS3, INT_PTR d
++#define ARGS5 ARGS4, INT_PTR e
++#define ARGS6 ARGS5, INT_PTR f
++#define ARGS7 ARGS6, INT_PTR g
++#define ARGS8 ARGS7, INT_PTR h
++#define ARGS9 ARGS8, INT_PTR i
++AR(0) AR(1) AR(2) AR(3) AR(4) AR(5) AR(6) AR(7) AR(8) AR(9)
++static void *const ar_stubs[10] = { ar0, ar1, ar2, ar3, ar4, ar5, ar6, ar7, ar8, ar9 };
++
++/* the old user slots: those of 1.139, without SignInUWP, SignInPS4 and SignInXB1 */
++static int old_user_slot(int s) { return s >= 7 && s <= 9 ? -1 : s > 9 ? s - 3 : s; }
++
++static void fill_ex(struct obj *o, void **vt, const struct row *rows, int count, int col, const BYTE *arity, int n, int remap_user)
++{
++    int i, s;
++    for (i = 0; i < NSLOTS; i++) vt[i] = slot_stubs[i];
++    if (arity) for (i = 0; i < n && i < NSLOTS; i++) vt[i] = ar_stubs[arity[i] / 4 < 10 ? arity[i] / 4 : 9];
++    for (i = 0; i < count; i++)
++    {
++        s = rows[i].slot[col];
++        if (remap_user && s >= 0) s = old_user_slot(s);
++        if (s >= 0 && (!arity || s < n)) vt[s] = rows[i].fn;
++    }
++    o->vt = vt;
++}
++
++static void fill_old_user_overrides(void **vt);
++
 +static void fill(struct obj *o, void **vt, const struct row *rows, int count, int col)
 +{
-+    int i;
-+    for (i = 0; i < NSLOTS; i++) vt[i] = slot_stubs[i];
-+    for (i = 0; i < count; i++) if (rows[i].slot[col] >= 0) vt[(int)rows[i].slot[col]] = rows[i].fn;
-+    o->vt = vt;
++    fill_ex(o, vt, rows, count, col, NULL, 0, 0);
 +}
 +
 +#define INTERFACE(name) static struct obj name##_obj; static void *name##_vt[NSLOTS]
@@ -775,6 +817,16 @@ new file mode 100644
 +static void GCALL user_GetAccessTokenCopy(void *self, char *buf, UINT32 len) { copy_out("wine-pogue-offline", buf, len); }
 +static BOOL GCALL user_ReportInvalidAccessToken(void *self, const char *token, const char *info) { return TRUE; }
 +
++
++/* SDK 1.128 and older: the same methods with fewer arguments (no listener) */
++static void GCALL old_user_SignInCredentials(void *self, const char *login, const char *password) { do_sign_in(NULL); }
++static void GCALL old_user_SignOut(void *self, INT_PTR a) { user_SignOut(self); }
++static void GCALL old_user_RequestUserData(void *self, GXID_ARG(id)) { user_RequestUserData(self, GXID_PASS(id), NULL); }
++static void GCALL old_user_SetUserData(void *self, const char *key, const char *value) { user_SetUserData(self, key, value, NULL); }
++static void GCALL old_user_DeleteUserData(void *self, const char *key) { user_DeleteUserData(self, key, NULL); }
++static void GCALL old_user_RequestEncryptedAppTicket(void *self, const void *data, UINT32 size) { user_RequestEncryptedAppTicket(self, data, size, NULL); }
++static BOOL GCALL old_user_ReportInvalidAccessToken(void *self, const char *token) { return TRUE; }
++
 +static const struct row user_rows[] = {
 +    SAME("SignedIn", user_SignedIn, 1), SAME("GetGalaxyID", user_GetGalaxyID, 2),
 +    SAME("SignInCredentials", user_SignIn3, 3), SAME("SignInToken", user_SignIn2, 4),
@@ -809,6 +861,12 @@ new file mode 100644
 +    M("ReportInvalidAccessToken", user_ReportInvalidAccessToken, 27, 30, 30, 35, 37),
 +};
 +
++static void fill_old_user_overrides(void **vt)
++{
++    vt[3] = old_user_SignInCredentials; vt[9] = old_user_SignOut; vt[10] = old_user_RequestUserData; vt[14] = old_user_SetUserData;
++    vt[17] = old_user_DeleteUserData; vt[19] = old_user_RequestEncryptedAppTicket; vt[24] = old_user_ReportInvalidAccessToken;
++}
++
 +/* ---- IFriends ---- */
 +
 +INTERFACE(friends);
@@ -840,7 +898,7 @@ new file mode 100644
 +static void GCALL fr_RequestFriendList(void *self, void *l) { gx_event(LT_FRIEND_LIST, l, 1, "", 0, 0, 0, 0, NULL); }
 +static BOOL GCALL fr_IsFriend(void *self, GXID_ARG(id)) { return FALSE; }
 +static UINT32 GCALL fr_GetFriendCount(void *self) { return 0; }
-+static UINT64 *GCALL fr_GetFriendByIndex(void *self, UINT32 index, UINT64 *ret) { *ret = 0; return ret; }
++static UINT64 *GCALL fr_GetFriendByIndex(void *self, UINT64 *ret, UINT32 index) { *ret = 0; return ret; }
 +
 +static void GCALL fr_SetRichPresence(void *self, const char *key, const char *value, void *l)
 +{
@@ -1200,13 +1258,13 @@ new file mode 100644
 +static void GCALL m_FilterString(void *self, const char *k, const char *v, UINT32 cmp) { mm_filter_string(k, v, cmp); }
 +static void GCALL m_FilterNumber(void *self, const char *k, INT32 v, UINT32 cmp) { mm_filter_number(k, v, cmp); }
 +static void GCALL m_FilterNear(void *self, const char *k, INT32 v) { }
-+static UINT64 *GCALL m_GetLobbyByIndex(void *self, UINT32 index, UINT64 *ret) { *ret = mm_list_get(index); return ret; }
++static UINT64 *GCALL m_GetLobbyByIndex(void *self, UINT64 *ret, UINT32 index) { *ret = mm_list_get(index); return ret; }
 +static void GCALL m_JoinLobby(void *self, GXID_ARG(id), void *l) { mm_join(GXID(id), l); }
 +static void GCALL m_LeaveLobby(void *self, GXID_ARG(id), void *l) { mm_leave(GXID(id), l); }
 +static void GCALL m_SetMax(void *self, GXID_ARG(id), UINT32 max, void *l) { mm_set_max(GXID(id), max, l); }
 +static UINT32 GCALL m_GetMax(void *self, GXID_ARG(id)) { return mm_get_max(GXID(id)); }
 +static UINT32 GCALL m_GetNumMembers(void *self, GXID_ARG(id)) { return mm_member_count(GXID(id)); }
-+static UINT64 *GCALL m_GetMemberByIndex(void *self, GXID_ARG(id), UINT32 index, UINT64 *ret) { *ret = mm_member(GXID(id), index); return ret; }
++static UINT64 *GCALL m_GetMemberByIndex(void *self, UINT64 *ret, GXID_ARG(id), UINT32 index) { *ret = mm_member(GXID(id), index); return ret; }
 +static void GCALL m_SetType(void *self, GXID_ARG(id), UINT32 type, void *l) { mm_set_type(GXID(id), type, l); }
 +static UINT32 GCALL m_GetType(void *self, GXID_ARG(id)) { return mm_get_type(GXID(id)); }
 +static void GCALL m_SetJoinable(void *self, GXID_ARG(id), BOOL joinable, void *l) { mm_set_joinable(GXID(id), (BYTE)joinable, l); }
@@ -1234,7 +1292,7 @@ new file mode 100644
 +    return mm_member_data_index(GXID(id), GXID(member), index, key, klen, value, vlen);
 +}
 +static void GCALL m_DeleteLobbyMemberData(void *self, GXID_ARG(id), const char *key, void *l) { mm_member_del(GXID(id), key, l); }
-+static UINT64 *GCALL m_GetLobbyOwner(void *self, GXID_ARG(id), UINT64 *ret) { *ret = mm_owner(GXID(id)); return ret; }
++static UINT64 *GCALL m_GetLobbyOwner(void *self, UINT64 *ret, GXID_ARG(id)) { *ret = mm_owner(GXID(id)); return ret; }
 +static BOOL GCALL m_SendLobbyMessage(void *self, GXID_ARG(id), const void *data, UINT32 len) { return mm_send_message(GXID(id), data, len); }
 +static UINT32 GCALL m_GetLobbyMessage(void *self, GXID_ARG(id), UINT32 message, UINT64 *sender, char *msg, UINT32 len) { return mm_get_message(GXID(id), message, sender, msg, len); }
 +
@@ -1298,6 +1356,21 @@ new file mode 100644
 +    int ug = user_gen(), sg = stats_gen(), fg = friends_gen(), ag = apps_gen();
 +    fill(&reg_obj, reg_vt, reg_rows, ARRAY_SIZE(reg_rows), 0);
 +    fill(&logger_obj, logger_vt, logger_rows, ARRAY_SIZE(logger_rows), 0);
++    if (sdk_old())
++    {
++        fill_ex(&user_obj, user_vt, user_rows, ARRAY_SIZE(user_rows), 0, ar_user, ARRAY_SIZE(ar_user), 1);
++        fill_old_user_overrides(user_vt);
++        fill_ex(&friends_obj, friends_vt, friends_rows, ARRAY_SIZE(friends_rows), 0, ar_friends, ARRAY_SIZE(ar_friends), 0);
++        fill_ex(&stats_obj, stats_vt, stats_rows, ARRAY_SIZE(stats_rows), 0, ar_stats, ARRAY_SIZE(ar_stats), 0);
++        fill_ex(&utils_obj, utils_vt, utils_rows, ARRAY_SIZE(utils_rows), 0, ar_utils, ARRAY_SIZE(ar_utils), 0);
++        fill_ex(&apps_obj, apps_vt, apps_rows, ARRAY_SIZE(apps_rows), 0, ar_apps, ARRAY_SIZE(ar_apps), 0);
++        fill_ex(&storage_obj, storage_vt, storage_rows, ARRAY_SIZE(storage_rows), 0, ar_storage, ARRAY_SIZE(ar_storage), 0);
++        fill(&cloud_obj, cloud_vt, cloud_rows, ARRAY_SIZE(cloud_rows), 0);
++        fill_ex(&mm_obj, mm_vt, NULL, 0, 0, ar_mm, ARRAY_SIZE(ar_mm), 0);       /* its methods are not known: answered, without lobbies */
++        fill_ex(&net_obj, net_vt, NULL, 0, 0, ar_net, ARRAY_SIZE(ar_net), 0);
++    }
++    else
++    {
 +    fill(&user_obj, user_vt, user_rows, ARRAY_SIZE(user_rows), ug);
 +    fill(&friends_obj, friends_vt, friends_rows, ARRAY_SIZE(friends_rows), fg);
 +    fill(&stats_obj, stats_vt, stats_rows, ARRAY_SIZE(stats_rows), sg);
@@ -1307,6 +1380,7 @@ new file mode 100644
 +    fill(&cloud_obj, cloud_vt, cloud_rows, ARRAY_SIZE(cloud_rows), 0);
 +    fill(&mm_obj, mm_vt, mm_rows, ARRAY_SIZE(mm_rows), 0);
 +    fill(&net_obj, net_vt, net_rows, ARRAY_SIZE(net_rows), 0);
++    }
 +    fill(&misc_obj, misc_vt, NULL, 0, 0);
 +}
 +
@@ -2978,25 +3052,30 @@ new file mode 100644
 diff --git a/dlls/ntdll/unix/loadorder.c b/dlls/ntdll/unix/loadorder.c
 --- a/dlls/ntdll/unix/loadorder.c
 +++ b/dlls/ntdll/unix/loadorder.c
-@@ -277,6 +277,17 @@
+@@ -277,6 +277,22 @@
  }
  
  
 +void add_package_load_orders( const char *entries, BOOL replace );
 +
 +/* GOG games bring their own Galaxy.dll / Galaxy64.dll, which need the Galaxy client: wine-pogue's offline Galaxy (builtin)
-+ * is used instead, unless WINE_UWP_GOG_FAKE=0 or WINEDLLOVERRIDES says something about them */
++ * is used instead; with WINE_UWP_GOG_FAKE=0 the game's own DLLs are used (and not the builtin that is found by name);
++ * WINEDLLOVERRIDES says more about them */
 +static void add_gog_load_orders(void)
 +{
 +    const char *off = getenv( "WINE_UWP_GOG_FAKE" );
-+    if (off && (off[0] == '0' || !strcmp( off, "off" ) || !strcmp( off, "no" ))) return;
++    if (off && (off[0] == '0' || !strcmp( off, "off" ) || !strcmp( off, "no" )))
++    {
++        add_package_load_orders( "galaxy,galaxy64=n,b", FALSE );
++        return;
++    }
 +    add_package_load_orders( "galaxy,galaxy64=b", FALSE );
 +}
 +
  /***************************************************************************
   *	init_load_order
   */
-@@ -290,7 +301,7 @@
+@@ -290,7 +306,7 @@
  
      init_done = TRUE;
  
@@ -3005,7 +3084,7 @@ diff --git a/dlls/ntdll/unix/loadorder.c b/dlls/ntdll/unix/loadorder.c
      order = entry = malloc( (strlen(overrides) + 1) * sizeof(WCHAR) );
      ntdll_umbstowcs( overrides, strlen(overrides) + 1, order, strlen(overrides) + 1 );
      while (*entry)
-@@ -308,6 +319,8 @@
+@@ -308,6 +324,8 @@
      if (env_list.count)
          qsort(env_list.order, env_list.count, sizeof(env_list.order[0]), cmp_sort_func);
  
