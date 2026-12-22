@@ -314,6 +314,7 @@ Where the major parts of wine-pogue that aren't our own come from:
 - **[FluidSynth](https://www.fluidsynth.org)** (in Wine) and the **GeneralUser GS** SoundFont: MIDI music.
 - **[OpenH264](https://www.openh264.org)** (Cisco): software video recording.
 - **[SteamGridDB](https://www.steamgriddb.com)** and its contributors: the icons, covers and banners of Pogue's list of known games.
+- **[Luigi Auriemma](https://aluigi.altervista.org)**: the GameSpy game key list (from his `gslist`) that our offline GameSpy server lists use.
 
 Their licences are listed below and their notices are in [`licences/`](licences/).
 
