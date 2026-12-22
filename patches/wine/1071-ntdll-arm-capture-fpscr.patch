@@ -1,0 +1,22 @@
+Subject: ntdll: ARM's RtlCaptureContext stores FPSCR
+
+It says that it captured the floating point state (CONTEXT_FLOATING_POINT) and
+stores d0-d15, but left FPSCR as it was in the caller's uninitialized context.
+RtlUnwindEx captures a context and restores it when an exception is caught, so
+after each caught exception a thread went on with stack garbage in FPSCR: a
+random rounding mode, default NaN, flush to zero. This happened to Bad Piggies
+(Unity) early in its menu, and with "round down" its cameras' depth clearing
+quads, which lie exactly on the far plane, fell just outside it and
+were clipped: the hills hid the title and buttons in one start of four.
+diff --git a/dlls/ntdll/signal_arm.c b/dlls/ntdll/signal_arm.c
+--- a/dlls/ntdll/signal_arm.c
++++ b/dlls/ntdll/signal_arm.c
+@@ -79,6 +79,8 @@
+                     "mrs r1, CPSR\n\t"
+                     "bfi r1, lr, #5, #1\n\t"   /* Thumb bit */
+                     "str r1, [r0, #0x44]\n\t"  /* context->Cpsr */
++                    "vmrs r1, fpscr\n\t"
++                    "str r1, [r0, #0x48]\n\t"  /* context->Fpscr */
+                     "mov r1, #0\n\t"
+                     "str r1, [r0, #0x4]\n\t"   /* context->R0 */
+                     "str r1, [r0, #0x3c]\n\t"  /* context->Lr */
