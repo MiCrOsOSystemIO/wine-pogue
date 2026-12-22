@@ -70,7 +70,7 @@ diff --git a/dlls/steamclient/gameserver.c b/dlls/steamclient/gameserver.c
 new file mode 100644
 --- /dev/null
 +++ b/dlls/steamclient/gameserver.c
-@@ -0,0 +1,594 @@
+@@ -0,0 +1,674 @@
 +/* Game servers and server browsers on the local network. A game that hosts through the Steamworks game server API
 + * (ISteamGameServer) is announced to the other wine-pogue players with a UDP beacon every two seconds, and the game's
 + * server browser (ISteamMatchmakingServers: the LAN list, and the "internet" list, which here shows the same servers)
@@ -90,6 +90,8 @@ new file mode 100644
 +#define THISCALL
 +#endif
 +
++#define MAX_RULES 8
++#define MAX_PLAYERS 8
 +#define SERVER_TIMEOUT 7000
 +#define LAN_LIST_TIME 1500
 +
@@ -105,6 +107,9 @@ new file mode 100644
 +    int players, max_players, bots, version;
 +    BOOL password, secure, dedicated;
 +    DWORD seen;
++    int nrules, nplayers;      /* what the queries answer: up to MAX_RULES key/value pairs and MAX_PLAYERS players */
++    struct { char k[32], v[64]; } rules[MAX_RULES];
++    struct { UINT64 id; char name[32]; int score; DWORD since; } plist[MAX_PLAYERS];
 +};
 +
 +static struct list servers = LIST_INIT(servers);
@@ -137,11 +142,16 @@ new file mode 100644
 +    w_u16(&w, me.qport);
 +    w_u32(&w, me.appid);
 +    w_str(&w, me.name); w_str(&w, me.map); w_str(&w, me.dir); w_str(&w, me.desc); w_str(&w, me.tags);
-+    w_u32(&w, me.players + me.bots);
++    w_u32(&w, (me.players > me.nplayers ? me.players : me.nplayers) + me.bots);
 +    w_u32(&w, me.max_players);
 +    w_u32(&w, me.bots);
 +    w_u8(&w, (me.password ? 1 : 0) | (me.secure ? 2 : 0) | (me.dedicated ? 4 : 0));
 +    w_u32(&w, me.version);
++    { int i; DWORD now = GetTickCount();
++      w_u8(&w, me.nrules);
++      for (i = 0; i < me.nrules; i++) { w_str(&w, me.rules[i].k); w_str(&w, me.rules[i].v); }
++      w_u8(&w, me.nplayers);
++      for (i = 0; i < me.nplayers; i++) { w_str(&w, me.plist[i].name); w_u32(&w, me.plist[i].score); w_u32(&w, (now - me.plist[i].since) / 1000); } }
 +    lan_broadcast_kind(BEACON_SERVER, w.d, w.n);
 +    w_free(&w);
 +}
@@ -151,6 +161,7 @@ new file mode 100644
 +void server_beacon(UINT32 from_ip, struct rbuf *r)
 +{
 +    struct game_server s, *p;
++    int i;
 +    memset(&s, 0, sizeof(s));
 +    s.id = r_u64(r);
 +    s.ip = r_u32(r);
@@ -167,6 +178,17 @@ new file mode 100644
 +        s.password = f & 1; s.secure = (f & 2) != 0; s.dedicated = (f & 4) != 0;
 +    }
 +    s.version = r_u32(r);
++    s.nrules = r_u8(r);
++    if (s.nrules > MAX_RULES) return;
++    for (i = 0; i < s.nrules; i++) { if (!r_str(r, s.rules[i].k, sizeof(s.rules[i].k)) || !r_str(r, s.rules[i].v, sizeof(s.rules[i].v))) return; }
++    s.nplayers = r_u8(r);
++    if (s.nplayers > MAX_PLAYERS) return;
++    for (i = 0; i < s.nplayers; i++)
++    {
++        if (!r_str(r, s.plist[i].name, sizeof(s.plist[i].name))) return;
++        s.plist[i].score = r_u32(r);
++        s.plist[i].since = r_u32(r);   /* seconds on the server */
++    }
 +    if (r->err || !s.id || s.id == me.id) return;
 +    if (!s.ip || s.ip == htonl(INADDR_LOOPBACK)) s.ip = from_ip;
 +    if (!(p = find_server(s.id)))
@@ -240,8 +262,32 @@ new file mode 100644
 +static void WINAPI gs_SetPasswordProtected(void *self, BYTE b) { EnterCriticalSection(&steam_cs); me_setup(); me.password = b; LeaveCriticalSection(&steam_cs); }
 +static void WINAPI gs_Nothing_i(void *self, int v) {}
 +static void WINAPI gs_Nothing_s(void *self, const char *v) {}
-+static void WINAPI gs_Nothing_ss(void *self, const char *k, const char *v) {}
-+static void WINAPI gs_Nothing(void *self) {}
++static void WINAPI gs_ClearAllKeyValues(void *self) { EnterCriticalSection(&steam_cs); me_setup(); me.nrules = 0; LeaveCriticalSection(&steam_cs); }
++static void WINAPI gs_SetKeyValue(void *self, const char *k, const char *v)
++{
++    int i;
++    if (!k) return;
++    EnterCriticalSection(&steam_cs);
++    me_setup();
++    for (i = 0; i < me.nrules; i++) if (!strcmp(me.rules[i].k, k)) break;
++    if (i == me.nrules && i < MAX_RULES) { me.nrules++; lstrcpynA(me.rules[i].k, k, sizeof(me.rules[i].k)); }
++    if (i < me.nrules) lstrcpynA(me.rules[i].v, v ? v : "", sizeof(me.rules[i].v));
++    LeaveCriticalSection(&steam_cs);
++}
++static int me_find_player(UINT64 id, BOOL add)
++{
++    int i;
++    for (i = 0; i < me.nplayers; i++) if (me.plist[i].id == id) return i;
++    if (!add || me.nplayers >= MAX_PLAYERS) return -1;
++    me.plist[i].id = id; lstrcpynA(me.plist[i].name, "Player", sizeof(me.plist[i].name)); me.plist[i].score = 0; me.plist[i].since = GetTickCount();
++    return me.nplayers++;
++}
++static void me_drop_player(UINT64 id)
++{
++    int i = me_find_player(id, FALSE);
++    if (i >= 0) { memmove(&me.plist[i], &me.plist[i + 1], (me.nplayers - i - 1) * sizeof(me.plist[0])); me.nplayers--; }
++}
++
 +
 +static void connected(void)
 +{
@@ -296,6 +342,7 @@ new file mode 100644
 +    EnterCriticalSection(&steam_cs);
 +    me_users++;
 +    me.players = me_users;
++    me_find_player(who, TRUE);
 +    push_callback(201, &a, sizeof(a));   /* GSClientApprove_t */
 +    LeaveCriticalSection(&steam_cs);
 +    return TRUE;
@@ -304,6 +351,7 @@ new file mode 100644
 +{
 +    EnterCriticalSection(&steam_cs);
 +    *ret = (1ull << 56) | (1ull << 52) | (1ull << 32) | (GetTickCount() | 1);
++    me_find_player(*ret, TRUE);
 +    me_users++;
 +    me.players = me_users;
 +    LeaveCriticalSection(&steam_cs);
@@ -314,9 +362,17 @@ new file mode 100644
 +    EnterCriticalSection(&steam_cs);
 +    if (me_users > 0) me_users--;
 +    me.players = me_users;
++    me_drop_player(id);
 +    LeaveCriticalSection(&steam_cs);
 +}
-+static BOOL WINAPI gs_BUpdateUserData(void *self, UINT64 id, const char *name, UINT32 score) { return TRUE; }
++static BOOL WINAPI gs_BUpdateUserData(void *self, UINT64 id, const char *name, UINT32 score)
++{
++    int i;
++    EnterCriticalSection(&steam_cs);
++    if ((i = me_find_player(id, TRUE)) >= 0) { if (name) lstrcpynA(me.plist[i].name, name, sizeof(me.plist[i].name)); me.plist[i].score = score; }
++    LeaveCriticalSection(&steam_cs);
++    return TRUE;
++}
 +
 +static int WINAPI gs_BeginAuthSession(void *self, const BYTE *ticket, int len, UINT64 id)
 +{
@@ -324,6 +380,7 @@ new file mode 100644
 +    EnterCriticalSection(&steam_cs);
 +    me_users++;
 +    me.players = me_users;
++    me_find_player(id, TRUE);
 +    push_callback(143, &v, sizeof(v));   /* ValidateAuthTicketResponse_t: valid */
 +    LeaveCriticalSection(&steam_cs);
 +    return 0;
@@ -333,6 +390,7 @@ new file mode 100644
 +    EnterCriticalSection(&steam_cs);
 +    if (me_users > 0) me_users--;
 +    me.players = me_users;
++    me_drop_player(id);
 +    LeaveCriticalSection(&steam_cs);
 +}
 +static void WINAPI gs_CancelAuthTicket(void *self, UINT32 ticket) {}
@@ -526,8 +584,10 @@ new file mode 100644
 +typedef void (THISCALL *fn_list1)(void *obj, int v);
 +typedef void (THISCALL *fn_ptr)(void *obj, const void *p);
 +typedef void (THISCALL *fn_none)(void *obj);
++typedef void (THISCALL *fn_player)(void *obj, const char *name, int score, float time);
++typedef void (THISCALL *fn_rule)(void *obj, const char *k, const char *v);
 +
-+struct event { int kind; void *resp; BOOL old; UINT_PTR h; int v; BYTE item[ITEM_SIZE]; };
++struct event { int kind; void *resp; BOOL old; UINT_PTR h; int v; float f; char a[64], b[64]; BYTE item[ITEM_SIZE]; };
 +
 +static void fire(struct event *e)
 +{
@@ -539,12 +599,14 @@ new file mode 100644
 +    case 2: ((fn_ptr)vt[0])(e->resp, e->item); break;    /* ping: ServerResponded(gameserveritem_t &) */
 +    case 3: ((fn_none)vt[1])(e->resp); break;            /* ping failed / players failed / rules failed */
 +    case 4: ((fn_none)vt[2])(e->resp); break;            /* players / rules refresh complete */
++    case 5: ((fn_player)vt[0])(e->resp, e->a, e->v, e->f); break;   /* AddPlayerToList */
++    case 6: ((fn_rule)vt[0])(e->resp, e->a, e->b); break;           /* RulesResponded */
 +    }
 +}
 +
 +void servers_pump(void)
 +{
-+    struct event ev[48];
++    static struct event ev[128];
 +    int n = 0, i;
 +    struct sreq *r;
 +    struct pq *q, *qn;
@@ -588,19 +650,37 @@ new file mode 100644
 +    {
 +        struct game_server *s, *hit = NULL;
 +        BOOL gone = FALSE;
-+        if (n >= 46) break;
-+        if (q->kind == 0)
++        if (n >= 100) break;
++        if (me_init && me_active && ntohl(me.ip) == q->ip && (me.qport == q->port || me.port == q->port)) hit = &me;
++        LIST_FOR_EACH_ENTRY(s, &servers, struct game_server, entry)
++            if (!hit && ntohl(s->ip) == q->ip && (s->qport == q->port || s->port == q->port)) hit = s;
++        if (hit && q->kind == 0) { ev[n].kind = 2; ev[n].resp = q->resp; fill_item(ev[n].item, hit); n++; gone = TRUE; }
++        else if (hit && q->kind == 1)
 +        {
-+            if (me_init && me_active && ntohl(me.ip) == q->ip && (me.qport == q->port || me.port == q->port)) hit = &me;
-+            LIST_FOR_EACH_ENTRY(s, &servers, struct game_server, entry)
-+                if (!hit && ntohl(s->ip) == q->ip && (s->qport == q->port || s->port == q->port)) hit = s;
-+            if (hit) { ev[n].kind = 2; ev[n].resp = q->resp; fill_item(ev[n].item, hit); n++; gone = TRUE; }
-+            else if (now - q->start > 1200) { ev[n].kind = 3; ev[n].resp = q->resp; n++; gone = TRUE; }
++            int i;
++            for (i = 0; i < hit->nplayers; i++)
++            {
++                ev[n].kind = 5; ev[n].resp = q->resp;
++                lstrcpynA(ev[n].a, hit->plist[i].name, sizeof(ev[n].a));
++                ev[n].v = hit->plist[i].score;
++                ev[n].f = hit == &me ? (now - hit->plist[i].since) / 1000.0f : (float)hit->plist[i].since;
++                n++;
++            }
++            ev[n].kind = 4; ev[n].resp = q->resp; n++; gone = TRUE;
 +        }
-+        else if (now - q->start > 150)
++        else if (hit)
 +        {
-+            ev[n].kind = 4; ev[n].resp = q->resp; n++; gone = TRUE;   /* no players or rules to list */
++            int i;
++            for (i = 0; i < hit->nrules; i++)
++            {
++                ev[n].kind = 6; ev[n].resp = q->resp;
++                lstrcpynA(ev[n].a, hit->rules[i].k, sizeof(ev[n].a));
++                lstrcpynA(ev[n].b, hit->rules[i].v, sizeof(ev[n].b));
++                n++;
++            }
++            ev[n].kind = 4; ev[n].resp = q->resp; n++; gone = TRUE;
 +        }
++        else if (now - q->start > 1200) { ev[n].kind = 3; ev[n].resp = q->resp; n++; gone = TRUE; }   /* failed to respond */
 +        if (gone) { list_remove(&q->entry); HeapFree(GetProcessHeap(), 0, q); }
 +    }
 +    LeaveCriticalSection(&steam_cs);
@@ -621,8 +701,8 @@ new file mode 100644
 +    K(ISteamGameServer, SetMaxPlayerCount, gs_SetMaxPlayerCount), K(ISteamGameServer, SetBotPlayerCount, gs_SetBotPlayerCount),
 +    K(ISteamGameServer, SetServerName, gs_SetServerName), K(ISteamGameServer, SetMapName, gs_SetMapName),
 +    K(ISteamGameServer, SetPasswordProtected, gs_SetPasswordProtected), K(ISteamGameServer, SetSpectatorPort, gs_Nothing_i),
-+    K(ISteamGameServer, SetSpectatorServerName, gs_Nothing_s), K(ISteamGameServer, ClearAllKeyValues, gs_Nothing),
-+    K(ISteamGameServer, SetKeyValue, gs_Nothing_ss), K(ISteamGameServer, SetGameTags, gs_SetGameTags), K(ISteamGameServer, SetGameData, gs_Nothing_s),
++    K(ISteamGameServer, SetSpectatorServerName, gs_Nothing_s), K(ISteamGameServer, ClearAllKeyValues, gs_ClearAllKeyValues),
++    K(ISteamGameServer, SetKeyValue, gs_SetKeyValue), K(ISteamGameServer, SetGameTags, gs_SetGameTags), K(ISteamGameServer, SetGameData, gs_Nothing_s),
 +    K(ISteamGameServer, SetRegion, gs_Nothing_s), K(ISteamGameServer, SetHeartbeatInterval, gs_Nothing_i),
 +    K(ISteamGameServer, EnableHeartbeats, gs_EnableHeartbeats), K(ISteamGameServer, ForceHeartbeat, gs_ForceHeartbeat),
 +    K(ISteamGameServer, SetAdvertiseServerActive, gs_SetAdvertiseServerActive),
