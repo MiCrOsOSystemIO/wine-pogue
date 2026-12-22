@@ -124,6 +124,30 @@ for name in uwptool.CODEC_DOWNLOADS:
 sys.exit(bad)
 EOF
 
+# uwptool.py's Visual C++ redistributables (VCREDIST_DOWNLOADS), downloaded and checked by uwptool itself, then the MFC
+# DLLs unpacked from each
+python3 -I - "$REPO/scripts" "$TMP/vcredist" <<'EOF' || fail=1
+import os, shutil, sys
+sys.path.insert(0, sys.argv[1])
+import uwptool
+uwptool.load_downloads = lambda: []   # the built-in entries only: downloads.txt's were checked above
+bad = 0
+for key in uwptool.VCREDIST_DOWNLOADS:
+    try:
+        version, path, _ = uwptool.fetch_vcredist(key, sys.argv[2])
+        files = uwptool.vcredist_dlls(path)
+        arch = key.split("/")[1]
+        for name, inner in uwptool.VCREDIST_MFC.items():
+            if (inner % arch) not in files:
+                raise OSError("%s is not in the redistributable" % name)
+        print("ok    vcredist/%s %s" % (key, version))
+    except Exception as e:
+        print("FAIL  vcredist/%s: %s" % (key, e))
+        bad = 1
+    shutil.rmtree(sys.argv[2], ignore_errors=True)
+sys.exit(bad)
+EOF
+
 # the copy players fetch first (wine-pogue-downloads' main branch) and the one releases before pogue17 fetch (this
 # repository's main branch) must say the same: both are this file once pushed
 for url in https://raw.githubusercontent.com/geoffwoollams/wine-pogue-downloads/main/downloads.txt \

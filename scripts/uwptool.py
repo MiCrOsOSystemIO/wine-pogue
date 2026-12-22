@@ -31,6 +31,9 @@
   uwptool.py fetch-frameworks STORE        download and import every framework of FRAMEWORK_DOWNLOADS, x64, x86 and ARM, that
                                            STORE has no copy of at that version or newer (a new installation's first
                                            setup); print DOWNLOADED/HAVE/FAILED<TAB>name<TAB>arch<TAB>version or error
+  uwptool.py install-vcredist DRIVE_C STORE x64|x86 DLL...
+                                           unpack the MFC DLLs named (mfc110u.dll ...) from Microsoft's Visual C++ 2012
+                                           redistributable (downloaded into STORE when it isn't there) into the prefix
   uwptool.py arch PACKAGE_DIR              print x86 for a 32-bit app (a .NET one preferring 32-bit too), otherwise x64
   uwptool.py components PACKAGE_DIR        describe the package's managed WinRT components (CLRHost.dll classes) for wpnapps.dll
   uwptool.py runner-prepare PACKAGE_DIR STORE DRIVE_C
@@ -845,6 +848,153 @@ def fetch_clr(key, store):
     raise OSError("; ".join(errors) or "no download of %s" % key)
 
 
+# Microsoft's Visual C++ 2012 runtime (the redistributable's MFC part): games built with it (Worms W.M.D.) import
+# mfc110u.dll, which Wine doesn't have (it has msvcr110 and msvcp110). The redistributable is downloaded whole, from
+# Microsoft's own address, and the MFC DLLs are unpacked from it when a game needs them (install_vcredist). Kept in the
+# store's vcredist folder. downloads.txt's "vcredist/<year>/<x64|x86>" entries come first.
+VCREDIST_DOWNLOADS = {
+    "2012/x64": ("11.0.61030", "https://download.microsoft.com/download/1/6/B/16B06F60-3B20-4FF2-B699-5E9B7962F9AE/VSU_4/"
+                 "vcredist_x64.exe", "681be3e5ba9fd3da02c09d7e565adfa078640ed66a0d58583efad2c1e3cc4064"),
+    "2012/x86": ("11.0.61030", "https://download.microsoft.com/download/1/6/B/16B06F60-3B20-4FF2-B699-5E9B7962F9AE/VSU_4/"
+                 "vcredist_x86.exe", "b924ad8062eaf4e70437c8be50fa612162795ff0839479546ce907ffa8d6e386"),
+}
+# the DLLs a game's import of one of these names needs: file name -> the name of its file inside the redistributable
+VCREDIST_MFC = {name: "F_CENTRAL_%s_%%s" % name.split(".")[0] for name in
+                ("mfc110.dll", "mfc110u.dll", "mfcm110.dll", "mfcm110u.dll")}
+
+
+def vcredist_offers(key):
+    """(version, sha256, sources) to try for one of VCREDIST_DOWNLOADS: downloads.txt's first, then the built-in one"""
+    offers = [(e["version"], e["sha256"], e["sources"]) for e in load_downloads() if e["name"] == "vcredist/" + key][-1:]
+    if key in VCREDIST_DOWNLOADS:
+        version, url, sha256 = VCREDIST_DOWNLOADS[key]
+        offers.append((version, sha256, [(url, None)]))
+    return offers
+
+
+def fetch_vcredist(key, store):
+    """the checked redistributable of one of VCREDIST_DOWNLOADS in the store's vcredist folder, downloaded when it isn't
+    there: (version, path, downloaded); raises when no source gives it"""
+    folder = os.path.join(store, "vcredist")
+    os.makedirs(folder, exist_ok=True)
+    errors = []
+    for version, sha256, sources in vcredist_offers(key):
+        path = os.path.join(folder, "vcredist-%s-%s.exe" % (key.replace("/", "-"), version))
+        if os.path.exists(path):
+            with open(path, "rb") as f:
+                if hashlib.sha256(f.read()).hexdigest() == sha256:
+                    return version, path, False
+        for url, member in sources:
+            try:
+                fetch_source(url, member, path + ".part")
+                with open(path + ".part", "rb") as f:
+                    digest = hashlib.sha256(f.read()).hexdigest()
+                if digest != sha256:
+                    errors.append("%s: checksum mismatch (%s)" % (url, digest))
+                    continue
+                os.replace(path + ".part", path)
+                return version, path, True
+            except Exception as e:
+                errors.append("%s: %s" % (url, e))
+            finally:
+                if os.path.exists(path + ".part"):
+                    os.remove(path + ".part")
+    raise OSError("; ".join(errors) or "no download of vcredist/%s" % key)
+
+
+def cab_files(data):
+    """the files of every Microsoft cabinet found in data (the redistributable is an executable with cabinets appended,
+    and cabinets inside those), MSZIP-compressed or stored: {name: bytes}"""
+    import struct
+    import zlib
+    found = {}
+    pos = 0
+    while True:
+        pos = data.find(b"MSCF", pos)
+        if pos < 0:
+            break
+        cab = data[pos:]
+        pos += 4
+        try:
+            size, files_at = struct.unpack("<II", cab[8:12] + cab[16:20])
+            folders, files, flags = struct.unpack("<HHH", cab[26:32])
+            if size > len(cab) or size < 36 or folders != 1:
+                continue
+            at, rf, rd = 36, 0, 0
+            if flags & 4:
+                rh, rf, rd = struct.unpack("<HBB", cab[36:40])
+                at = 40 + rh
+            first, blocks, kind = struct.unpack("<IHH", cab[at:at + 8])
+            if kind not in (0, 1):
+                continue
+            at = first
+            decoded, last = [], b""
+            for _ in range(blocks):
+                packed, plain = struct.unpack("<HH", cab[at + 4:at + 8])
+                chunk = cab[at + 8 + rd:at + 8 + rd + packed]
+                at += 8 + rd + packed
+                if kind == 1:
+                    if chunk[:2] != b"CK":
+                        raise ValueError("not MSZIP")
+                    d = zlib.decompressobj(-15, zdict=last) if last else zlib.decompressobj(-15)
+                    chunk = d.decompress(chunk[2:]) + d.flush()
+                decoded.append(chunk)
+                last = chunk
+            whole = b"".join(decoded)
+            at = files_at
+            for _ in range(files):
+                length, offset = struct.unpack("<II", cab[at:at + 8])
+                end = cab.index(b"\0", at + 16)
+                found[cab[at + 16:end].decode("latin-1")] = whole[offset:offset + length]
+                at = end + 1
+        except (ValueError, struct.error, zlib.error, IndexError):
+            continue
+    return found
+
+
+def vcredist_dlls(path):
+    """the files inside a redistributable, {name: bytes}, looking into the cabinets inside its cabinets too"""
+    with open(path, "rb") as f:
+        found = cab_files(f.read())
+    for name, data in list(found.items()):
+        if data[:4] == b"MSCF":
+            found.update(cab_files(data))
+    return found
+
+
+def install_vcredist(drive_c, store, arch, names):
+    """put the MFC DLLs named (VCREDIST_MFC: mfc110u.dll ...) of the 2012 redistributable for this architecture into the
+    prefix (System32 for x64, SysWOW64 for x86), unless they are there. Prints INSTALLED/HAVE/FAILED<TAB>name<TAB>version
+    or error; returns False when something failed"""
+    ok = True
+    folder = os.path.join(drive_c, "windows", "system32" if arch == "x64" else "syswow64")
+    wanted = [n.lower() for n in names if n.lower() in VCREDIST_MFC]
+    missing = [n for n in wanted if not os.path.exists(os.path.join(folder, n))]
+    for n in wanted:
+        if n not in missing:
+            print("HAVE\t%s\t%s" % (n, arch), flush=True)
+    if not missing:
+        return ok
+    try:
+        version, path, _ = fetch_vcredist("2012/" + arch, store)
+        files = vcredist_dlls(path)
+        os.makedirs(folder, exist_ok=True)
+        for n in missing:
+            data = files.get(VCREDIST_MFC[n] % arch)
+            if not data:
+                print("FAILED\t%s\t%s" % (n, "not in the redistributable"), flush=True)
+                ok = False
+                continue
+            with open(os.path.join(folder, n) + ".part", "wb") as out:
+                out.write(data)
+            os.replace(os.path.join(folder, n) + ".part", os.path.join(folder, n))
+            print("INSTALLED\t%s\t%s" % (n, version), flush=True)
+    except Exception as e:
+        print("FAILED\t%s\t%s" % (",".join(missing), e), flush=True)
+        ok = False
+    return ok
+
+
 # Libraries winedmo loads when an app records video and the computer has no H.264 encoder of its own (no NVIDIA or
 # VA-API video encoding, no libopenh264.so.8 installed): Cisco's OpenH264 build, which Cisco licenses H.264's patents
 # for when it is downloaded from Cisco itself (so it is fetched from there, never copied elsewhere). bzip2-compressed;
@@ -1149,7 +1299,7 @@ def stored_version(store, name, arch):
 
 def fetch_frameworks(store):
     """every framework Microsoft publishes that the store lacks, the .NET Core runtime and WinRT metadata
-    (CLR_DOWNLOADS) and OpenH264 (CODEC_DOWNLOADS), so apps set up later need no download; True if all are there.
+    (CLR_DOWNLOADS), the Visual C++ 2012 redistributables (VCREDIST_DOWNLOADS) and OpenH264 (CODEC_DOWNLOADS), so apps set up later need no download; True if all are there.
     Prints a "==> " step for each download ("n of N") and the whole run's progress as "  42.0%" lines, which Pogue
     shows as its progress bar"""
     global download_progress
@@ -1165,6 +1315,9 @@ def fetch_frameworks(store):
                      "clr", key, arch, None))
     for name in sorted(CODEC_DOWNLOADS):
         work.append(("OpenH264 (%s)" % name, "codec", name, "x64", None))
+    for key in sorted(VCREDIST_DOWNLOADS):
+        year, arch = key.split("/")
+        work.append(("Visual C++ %s runtime (%s)" % (year, arch), "vcredist", key, arch, None))
     ok = True
     total = len(work)
     shown = [-1]
@@ -1186,6 +1339,9 @@ def fetch_frameworks(store):
         if kind == "clr":
             cached = [v for v, sha, _ in clr_offers(name)
                       if os.path.exists(os.path.join(store, "clr", "%s-%s.nupkg" % (name.replace("/", "-"), v)))]
+        elif kind == "vcredist":
+            cached = [v for v, sha, _ in vcredist_offers(name)
+                      if os.path.exists(os.path.join(store, "vcredist", "vcredist-%s-%s.exe" % (name.replace("/", "-"), v)))]
         elif kind == "codec":
             try:
                 with open(os.path.join(store, "codecs", name + ".sha256")) as f:
@@ -1203,6 +1359,10 @@ def fetch_frameworks(store):
                 version, _ = fetch_clr(name, store)
                 print("%s\tclr/%s\t%s\t%s" % ("HAVE" if version in cached else "DOWNLOADED", name.split("/")[0], arch,
                                                version), flush=True)
+            elif kind == "vcredist":
+                version, _, downloaded = fetch_vcredist(name, store)
+                print("%s\tvcredist/%s\t%s\t%s" % ("DOWNLOADED" if downloaded else "HAVE", name.split("/")[0], arch, version),
+                      flush=True)
             else:
                 version, _, downloaded = fetch_codec(name, store)
                 print("%s\tcodec/%s\tx64\t%s" % ("DOWNLOADED" if downloaded else "HAVE", name, version), flush=True)
@@ -3530,6 +3690,8 @@ if __name__ == "__main__":
         arch = clr_app_arch(sys.argv[2])
         if arch:
             print(arch)
+    elif len(sys.argv) >= 6 and sys.argv[1] == "install-vcredist":
+        sys.exit(0 if install_vcredist(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:]) else 1)
     elif len(sys.argv) >= 5 and sys.argv[1] == "install-clr":
         sys.exit(0 if install_clr(sys.argv[2], sys.argv[3], sys.argv[4:]) else 1)
     elif len(sys.argv) == 3 and sys.argv[1] == "msil-check":
