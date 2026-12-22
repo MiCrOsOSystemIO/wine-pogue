@@ -1,0 +1,500 @@
+Subject: embeddedbrowserwebview, uwpweb, pogueweb: files in messages, the find bar, "leave this page?", PDF toolbar items, file:///C:/ addresses
+
+A page's postMessageWithAdditionalObjects gives the app the files' paths as ICoreWebView2File. Ctrl+F and F3 open a find bar over the page.
+A page with a beforeunload handler that the user has used asks before it is left, by the app's ScriptDialogOpening (BEFOREUNLOAD) or a
+message box. HiddenPdfToolbarItems hides the PDF viewer's buttons, and the engine is told where the drives are, so that file:///C:/...
+addresses, which apps open their own pages with, are found; a path given as an address becomes such a one, as on Windows.
+diff --git a/dlls/embeddedbrowserwebview/Makefile.in b/dlls/embeddedbrowserwebview/Makefile.in
+--- a/dlls/embeddedbrowserwebview/Makefile.in
++++ b/dlls/embeddedbrowserwebview/Makefile.in
+@@ -1,10 +1,11 @@
+ MODULE    = embeddedbrowserwebview.dll
+-IMPORTS   = uwpweb pogueweb uuid ole32 oleaut32 shlwapi shell32 user32 advapi32
++IMPORTS   = uwpweb pogueweb uuid ole32 oleaut32 shlwapi shell32 user32 gdi32 advapi32
+ DELAYIMPORTS = comdlg32
+ 
+ SOURCES = \
+ 	environment.c \
+ 	events.c \
++	find.c \
+ 	object.c \
+ 	profile.c \
+ 	version.rc \
+diff --git a/dlls/embeddedbrowserwebview/find.c b/dlls/embeddedbrowserwebview/find.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/embeddedbrowserwebview/find.c
+@@ -0,0 +1,168 @@
++/*
++ * The find bar of WebView2's pages (Ctrl+F, F3): a small window at the page's top right corner
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include "private.h"
++#include "wingdi.h"
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(webview2);
++
++enum { ID_TEXT = 100, ID_COUNT, ID_PREVIOUS, ID_NEXT, ID_CLOSE };
++
++static void find( struct view *view, BOOL forward, BOOL first )
++{
++    struct webengine_writer w = { 0 };
++    WCHAR text[512];
++
++    if (!view->web) return;
++    GetDlgItemTextW( view->find_bar, ID_TEXT, text, ARRAY_SIZE(text) );
++    if (!text[0]) SetDlgItemTextW( view->find_bar, ID_COUNT, L"" );
++    webengine_put_str( &w, text );
++    webengine_put_u32( &w, forward );
++    webengine_put_u32( &w, first );
++    view_post( view, X_FIND, &w );
++}
++
++void find_close( struct view *view )
++{
++    struct webengine_writer w = { 0 };
++    HWND hwnd = view->find_bar;
++
++    if (!hwnd) return;
++    view->find_bar = NULL;
++    DestroyWindow( hwnd );
++    if (!view->web) return;
++    webengine_put_str( &w, L"" );
++    webengine_put_u32( &w, 1 );
++    webengine_put_u32( &w, 1 );
++    view_post( view, X_FIND, &w );
++}
++
++static LRESULT CALLBACK edit_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
++{
++    HWND bar = GetParent( hwnd );
++
++    if (msg == WM_KEYDOWN)
++    {
++        BOOL shift = GetKeyState( VK_SHIFT ) < 0;
++        switch (wparam)
++        {
++            case VK_RETURN: case VK_F3: SendMessageW( bar, WM_COMMAND, shift ? ID_PREVIOUS : ID_NEXT, 0 ); return 0;
++            case VK_ESCAPE: PostMessageW( bar, WM_COMMAND, ID_CLOSE, 0 ); return 0;
++        }
++    }
++    if (msg == WM_CHAR && (wparam == '\r' || wparam == 27)) return 0;      /* no beep */
++    return CallWindowProcW( (WNDPROC)GetWindowLongPtrW( hwnd, GWLP_USERDATA ), hwnd, msg, wparam, lparam );
++}
++
++static LRESULT CALLBACK bar_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
++{
++    struct view *view = (struct view *)GetWindowLongPtrW( hwnd, GWLP_USERDATA );
++
++    switch (msg)
++    {
++        case WM_COMMAND:
++            if (!view || view->find_bar != hwnd) return 0;
++            if (LOWORD(wparam) == ID_TEXT && HIWORD(wparam) == EN_CHANGE) find( view, TRUE, TRUE );
++            else if (LOWORD(wparam) == ID_NEXT) find( view, TRUE, FALSE );
++            else if (LOWORD(wparam) == ID_PREVIOUS) find( view, FALSE, FALSE );
++            else if (LOWORD(wparam) == ID_CLOSE)
++            {
++                find_close( view );
++                if (view->web) uwpweb_focus( view->web );
++            }
++            return 0;
++        case WM_CLOSE:
++            PostMessageW( hwnd, WM_COMMAND, ID_CLOSE, 0 );
++            return 0;
++        case WM_CTLCOLORSTATIC:
++            SetBkColor( (HDC)wparam, GetSysColor( COLOR_BTNFACE ) );
++            return (LRESULT)GetSysColorBrush( COLOR_BTNFACE );
++        case WM_NCDESTROY:
++            /* also when its owner goes */
++            if (view && view->find_bar == hwnd) view->find_bar = NULL;
++            SetWindowLongPtrW( hwnd, GWLP_USERDATA, 0 );
++            if (view) release( view );
++            break;
++    }
++    return DefWindowProcW( hwnd, msg, wparam, lparam );
++}
++
++static HWND add( HWND bar, const WCHAR *class, const WCHAR *text, DWORD style, int id, int x, int cx, int dpi )
++{
++    HWND hwnd = CreateWindowExW( 0, class, text, WS_CHILD | WS_VISIBLE | style, MulDiv( x, dpi, 96 ), MulDiv( 6, dpi, 96 ),
++                                 MulDiv( cx, dpi, 96 ), MulDiv( 24, dpi, 96 ), bar, (HMENU)(INT_PTR)id, NULL, NULL );
++    SendMessageW( hwnd, WM_SETFONT, (WPARAM)GetStockObject( DEFAULT_GUI_FONT ), FALSE );
++    return hwnd;
++}
++
++/* how: 0 to type what to look for, 1 the next one, 2 the one before */
++void find_show( struct view *view, UINT how )
++{
++    static const WCHAR name[] = L"WineWebView2FindBar";
++    struct controller *controller = view->controller;
++    WNDCLASSW class = { 0 };
++    HWND root, edit;
++    int dpi, cx, cy;
++    RECT rect;
++
++    if (!view->web || !controller || !controller->parent || controller->parent == HWND_MESSAGE) return;
++    if (view->find_bar)
++    {
++        if (how) { find( view, how == 1, FALSE ); return; }
++        edit = GetDlgItem( view->find_bar, ID_TEXT );
++        SetForegroundWindow( view->find_bar );
++        SetFocus( edit );
++        SendMessageW( edit, EM_SETSEL, 0, -1 );
++        return;
++    }
++    class.lpfnWndProc = bar_proc;
++    class.lpszClassName = name;
++    class.hCursor = LoadCursorW( NULL, (WCHAR *)IDC_ARROW );
++    class.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
++    RegisterClassW( &class );
++
++    root = GetAncestor( controller->parent, GA_ROOT );
++    dpi = GetDpiForWindow( root );
++    if (!dpi) dpi = 96;
++    cx = MulDiv( 364, dpi, 96 );
++    cy = MulDiv( 38, dpi, 96 );
++    rect = controller->bounds;
++    MapWindowPoints( controller->parent, NULL, (POINT *)&rect, 2 );
++    if (!(view->find_bar = CreateWindowExW( WS_EX_TOOLWINDOW, name, L"Find", WS_POPUP | WS_BORDER | WS_CLIPCHILDREN,
++                                            max( rect.left, rect.right - cx - MulDiv( 16, dpi, 96 ) ), rect.top, cx, cy, root, NULL, NULL, NULL ))) return;
++    SetWindowLongPtrW( view->find_bar, GWLP_USERDATA, (LONG_PTR)addref( view ) );
++    edit = add( view->find_bar, L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, ID_TEXT, 6, 190, dpi );
++    SetWindowLongPtrW( edit, GWLP_USERDATA, SetWindowLongPtrW( edit, GWLP_WNDPROC, (LONG_PTR)edit_proc ) );
++    add( view->find_bar, L"STATIC", L"", SS_CENTER | SS_CENTERIMAGE, ID_COUNT, 200, 66, dpi );
++    add( view->find_bar, L"BUTTON", L"\x25b2", WS_TABSTOP, ID_PREVIOUS, 270, 26, dpi );
++    add( view->find_bar, L"BUTTON", L"\x25bc", WS_TABSTOP, ID_NEXT, 298, 26, dpi );
++    add( view->find_bar, L"BUTTON", L"\x00d7", WS_TABSTOP, ID_CLOSE, 330, 26, dpi );
++    ShowWindow( view->find_bar, SW_SHOW );
++    SetFocus( edit );
++}
++
++void find_result( struct view *view, UINT32 at, UINT32 count )
++{
++    WCHAR text[32];
++
++    if (!view->find_bar) return;
++    swprintf( text, ARRAY_SIZE(text), L"%u/%u", at, count );
++    if (!GetWindowTextLengthW( GetDlgItem( view->find_bar, ID_TEXT ) )) text[0] = 0;
++    SetDlgItemTextW( view->find_bar, ID_COUNT, text );
++}
+diff --git a/dlls/embeddedbrowserwebview/events.c b/dlls/embeddedbrowserwebview/events.c
+--- a/dlls/embeddedbrowserwebview/events.c
++++ b/dlls/embeddedbrowserwebview/events.c
+@@ -306,7 +306,39 @@
+ 
+ /* ---- messages ---- */
+ 
+-struct web_message { struct object obj; WCHAR *source, *json, *string; };
++/* a file a page sent with postMessageWithAdditionalObjects */
++struct web_file { struct object obj; WCHAR *path; };
++GET_STR( web_file, ICoreWebView2File, Path, path )
++static void web_file_destroy( struct object *object ) { free( ((struct web_file *)object)->path ); }
++static const ICoreWebView2FileVtbl web_file_vtbl = { UNKNOWN_METHODS( ICoreWebView2File ), web_file_get_Path };
++static const IID *const web_file_iids[] = { &IID_ICoreWebView2File, NULL };
++static const struct class web_file_class = { "web_file", web_file_iids, web_file_destroy };
++
++/* those of the message that comes next */
++static void message_files( struct view *view, struct webengine_reader *r )
++{
++    WCHAR * CDECL (*get_dos_name)( const char * ) = (void *)GetProcAddress( GetModuleHandleW( L"kernel32" ), "wine_get_dos_file_name" );
++    UINT32 i, count = webengine_get_u32( r );
++
++    release( view->files );
++    if (!(view->files = collection_new( &objects_class ))) return;
++    for (i = 0; i < count; i++)
++    {
++        struct web_file *file = object_create( sizeof(*file), &web_file_class, &web_file_vtbl );
++        WCHAR *name = webengine_get_str( r ), *dos = NULL;
++        char path[4096];
++
++        if (!file) { free( name ); break; }
++        /* one a script made has no path, as in Windows */
++        if (name && name[0] && get_dos_name && WideCharToMultiByte( CP_UNIXCP, 0, name, -1, path, sizeof(path), NULL, NULL )) dos = get_dos_name( path );
++        file->path = dup( dos );
++        HeapFree( GetProcessHeap(), 0, dos );
++        free( name );
++        collection_add( view->files, file );
++    }
++}
++
++struct web_message { struct object obj; WCHAR *source, *json, *string; struct collection *files; };
+ GET_STR( web_message, ICoreWebView2WebMessageReceivedEventArgs2, Source, source )
+ GET_STR( web_message, ICoreWebView2WebMessageReceivedEventArgs2, WebMessageAsJson, json )
+ 
+@@ -320,9 +352,8 @@
+ 
+ static HRESULT WINAPI web_message_get_AdditionalObjects( ICoreWebView2WebMessageReceivedEventArgs2 *iface, ICoreWebView2ObjectCollectionView **value )
+ {
+-    /* only postMessageWithAdditionalObjects sends any, which pages here don't have */
+     if (!value) return E_POINTER;
+-    *value = NULL;
++    *value = (ICoreWebView2ObjectCollectionView *)addref( ((struct web_message *)iface)->files );
+     return S_OK;
+ }
+ 
+@@ -332,6 +363,7 @@
+     free( args->source );
+     free( args->json );
+     free( args->string );
++    release( args->files );
+ }
+ 
+ static const ICoreWebView2WebMessageReceivedEventArgs2Vtbl web_message_vtbl =
+@@ -346,11 +378,14 @@
+ };
+ static const struct class web_message_class = { "web_message", web_message_iids, web_message_destroy };
+ 
+-static void fire_message( struct event *event, void *sender, const WCHAR *source, const WCHAR *json, const WCHAR *string )
++static void fire_message( struct view *view, struct event *event, void *sender, const WCHAR *source, const WCHAR *json, const WCHAR *string )
+ {
+     struct web_message *args = object_create( sizeof(*args), &web_message_class, &web_message_vtbl );
++    struct collection *files = view->files;
+ 
+-    if (!args) return;
++    view->files = NULL;
++    if (!args) { release( files ); return; }
++    args->files = files;
+     args->source = dup( source );
+     args->json = dup( json );
+     args->string = string ? wcsdup( string ) : NULL;
+@@ -2242,6 +2277,9 @@
+         case Y_TAB_OUT: tab_out( view, webengine_get_u32( &r ) ); break;
+         case Y_PRINT: later( (task_proc)print_dialog, addref( view ) ); break;
+         case Y_DEVTOOLS: ICoreWebView2_OpenDevToolsWindow( (ICoreWebView2 *)view ); break;
++        case Y_FIND: find_show( view, webengine_get_u32( &r ) ); break;
++        case Y_FOUND: n = webengine_get_u32( &r ); find_result( view, n, webengine_get_u32( &r ) ); break;
++        case Y_MESSAGE_FILES: message_files( view, &r ); break;
+         case Y_PROCESSES: event_fire( &view->env->processes, view->env, NULL ); break;
+         case Y_NAV_STARTING:
+         {
+@@ -2263,7 +2301,7 @@
+             str2 = webengine_get_str( &r );
+             n = webengine_get_u32( &r );
+             str3 = webengine_get_str( &r );
+-            if (frame) fire_message( &frame->message, frame, str, str2, n ? str3 : NULL );
++            if (frame) fire_message( view, &frame->message, frame, str, str2, n ? str3 : NULL );
+             release( frame );
+             free( str );
+             free( str2 );
+@@ -2319,7 +2357,9 @@
+                                  COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT, NULL );
+             break;
+         case UWPWEB_CONTENT_LOADING:
+-            if (!args->is_frame) fire_loading( &view->content_loading, view, args->navigation_id );
++            if (args->is_frame) break;
++            find_close( view );
++            fire_loading( &view->content_loading, view, args->navigation_id );
+             break;
+         case UWPWEB_DOM_CONTENT_LOADED:
+             if (!args->is_frame) fire_dom_loaded( &view->dom_loaded, view, args->navigation_id );
+@@ -2330,7 +2370,7 @@
+             release( completed );
+             break;
+         case UWPWEB_WEB_MESSAGE:
+-            fire_message( &view->message, view, args->url, args->message, args->message_string );
++            fire_message( view, &view->message, view, args->url, args->message, args->message_string );
+             break;
+         case UWPWEB_TITLE_CHANGED:
+             if (view->popup) SetWindowTextW( view->popup, args->message );
+diff --git a/dlls/embeddedbrowserwebview/private.h b/dlls/embeddedbrowserwebview/private.h
+--- a/dlls/embeddedbrowserwebview/private.h
++++ b/dlls/embeddedbrowserwebview/private.h
+@@ -292,6 +292,8 @@
+     UINT32 next_cookie, options;
+     UINT64 navigation, source_navigation;                       /* the last one, and the one the address is of */
+     HWND popup;                                                 /* the window of ours it fills, or NULL */
++    HWND find_bar;                                              /* find.c's, or NULL */
++    struct collection *files;                                   /* those that go with the next message, or NULL */
+     struct controller *list_popup;                              /* that of its downloads */
+     struct view *list_of;                                       /* for that one's web view: whose they are */
+     WCHAR *status_text, *favicon;
+@@ -369,6 +371,9 @@
+ HRESULT show_downloads( struct view *view, BOOL open );
+ void browser_gone( struct environment *env, BOOL failed );
+ void downloads_gone( struct view *view );
++void find_show( struct view *view, UINT how );
++void find_close( struct view *view );
++void find_result( struct view *view, UINT32 at, UINT32 count );
+ 
+ /* webengine/webview2.js */
+ enum
+@@ -376,13 +381,13 @@
+     X_FILTERS = 300, X_CDP, X_CDP_LISTEN, X_EVAL, X_EVAL_RESULT, X_FRAME_MESSAGE, X_FRAME_HOST, X_PRINT, X_FAVICON, X_DOWNLOAD_OP, X_BODY,
+     X_SHARED, X_PROCESSES, X_PERMISSION_SET, X_PERMISSIONS, X_EXTENSION, X_OPTIONS, X_SUSPEND, X_COLOR_SCHEME, X_MENU_COMMAND,
+     X_MOVE_FOCUS, X_DEVTOOLS, X_CLEAR, X_MEMORY, X_CAPTURE, X_ADD_SCRIPT, X_COOKIES, X_LOCALE, X_DELETE_PROFILE, X_CLEAR_CERTIFICATES,
+-    X_PRINT_NOW, X_NO_ACCELERATOR,
++    X_PRINT_NOW, X_NO_ACCELERATOR, X_FIND, X_PDF_ITEMS,
+ };
+ enum
+ {
+     Y_FRAME = 300, Y_REQUEST, Y_RESPONSE, Y_NAV_STARTING, Y_DIALOG, Y_PERMISSION, Y_DOWNLOAD, Y_DOWNLOAD_STATE, Y_MENU, Y_AUTH,
+     Y_CERTIFICATE, Y_CLIENT_CERTIFICATE, Y_NEW_WINDOW, Y_EXTERNAL, Y_FAVICON, Y_STATUS, Y_CDP, Y_TAB_OUT, Y_ZOOM, Y_PRINT,
+-    Y_SHARED_BACK, Y_PROCESSES, Y_FRAME_MESSAGE, Y_CRASHED, Y_DEVTOOLS,
++    Y_SHARED_BACK, Y_PROCESSES, Y_FRAME_MESSAGE, Y_CRASHED, Y_DEVTOOLS, Y_FIND, Y_FOUND, Y_MESSAGE_FILES,
+     Y_ANSWER = 399,
+ };
+ enum { FRAME_CREATED, FRAME_NAME, FRAME_DESTROYED, FRAME_STARTING, FRAME_LOADING, FRAME_DOM, FRAME_COMPLETED };
+diff --git a/dlls/embeddedbrowserwebview/profile.c b/dlls/embeddedbrowserwebview/profile.c
+--- a/dlls/embeddedbrowserwebview/profile.c
++++ b/dlls/embeddedbrowserwebview/profile.c
+@@ -56,7 +56,18 @@
+ SETTING( IsPinchZoomEnabled, pinch )
+ SETTING( IsSwipeNavigationEnabled, swipe )
+ SETTING( IsReputationCheckingRequired, reputation )
+-PROP( settings, ICoreWebView2Settings8, HiddenPdfToolbarItems, COREWEBVIEW2_PDF_TOOLBAR_ITEMS, pdf_items )
++GET( settings, ICoreWebView2Settings8, HiddenPdfToolbarItems, COREWEBVIEW2_PDF_TOOLBAR_ITEMS, pdf_items )
++
++static HRESULT WINAPI settings_put_HiddenPdfToolbarItems( ICoreWebView2Settings8 *iface, COREWEBVIEW2_PDF_TOOLBAR_ITEMS value )
++{
++    struct settings *settings = (struct settings *)iface;
++    struct webengine_writer w = { 0 };
++
++    settings->pdf_items = value;
++    if (!settings->view || !settings->view->web) return S_OK;
++    webengine_put_u32( &w, value );
++    return view_post( settings->view, X_PDF_ITEMS, &w );
++}
+ 
+ static HRESULT WINAPI settings_get_UserAgent( ICoreWebView2Settings8 *iface, WCHAR **value )
+ {
+diff --git a/dlls/embeddedbrowserwebview/view.c b/dlls/embeddedbrowserwebview/view.c
+--- a/dlls/embeddedbrowserwebview/view.c
++++ b/dlls/embeddedbrowserwebview/view.c
+@@ -206,6 +206,12 @@
+     view_update_options( view );
+     send_filters( view );
+     send_receivers( view );
++    if (view->settings->pdf_items)
++    {
++        struct webengine_writer w = { 0 };
++        webengine_put_u32( &w, view->settings->pdf_items );
++        view_post( view, X_PDF_ITEMS, &w );
++    }
+ }
+ 
+ /* ---- the web view ---- */
+@@ -1068,6 +1074,7 @@
+     release( view->settings );
+     release( view->profile );
+     release( view->env );
++    release( view->files );
+     free( view->status_text );
+     free( view->favicon );
+ }
+@@ -1441,6 +1448,7 @@
+     if (!web) return;
+     TRACE( "%p.\n", controller );
+     view->web = NULL;
++    find_close( view );
+     view->controller = NULL;
+     view->settings->view = NULL;
+     view->profile->view = NULL;
+diff --git a/dlls/uwpweb/engine.c b/dlls/uwpweb/engine.c
+--- a/dlls/uwpweb/engine.c
++++ b/dlls/uwpweb/engine.c
+@@ -961,6 +961,8 @@
+             args.success = prompt_dialog( dialog_owner( web ), &p );
+             value = p.value;
+         }
++        else if (args.kind == UWPWEB_BEFOREUNLOAD)
++            args.success = MessageBoxW( dialog_owner( web ), L"Leave this page? Changes you made may not be saved.", title, MB_OKCANCEL | MB_ICONQUESTION ) == IDOK;
+         else if (args.kind == UWPWEB_CONFIRM) args.success = MessageBoxW( dialog_owner( web ), text, title, MB_OKCANCEL ) == IDOK;
+         else MessageBoxW( dialog_owner( web ), text, title, MB_OK );
+     }
+@@ -2698,21 +2700,22 @@
+     /* a file's path is not an address */
+     if (iswalpha( copy[0] ) && copy[1] == ':' && (copy[2] == '\\' || copy[2] == '/'))
+     {
+-        WCHAR *file = NULL;
+-        struct webengine_writer u = { 0 };
+-        if (unix_name( copy, &u ))
+-        {
+-            struct webengine_reader r;
+-            webengine_read_msg( &r, u.data, u.size );
+-            if ((file = webengine_get_str( &r )) && (p = malloc( (wcslen( file ) + 8) * sizeof(WCHAR) )))
++        const WCHAR *in;
++        WCHAR *out;
++
++        if ((p = malloc( (wcslen( copy ) * 3 + 9) * sizeof(WCHAR) )))
++        {
++            wcscpy( p, L"file:///" );
++            for (in = copy, out = p + 8; *in; in++)
+             {
+-                swprintf( p, wcslen( file ) + 8, L"file://%s", file );
+-                free( copy );
+-                copy = p;
++                if (*in == '\\') *out++ = '/';
++                else if (*in == '%' || *in == '#' || *in == '?') out += swprintf( out, 4, L"%%%02X", *in );
++                else *out++ = *in;
+             }
+-            free( file );
++            *out = 0;
++            free( copy );
++            copy = p;
+         }
+-        free( u.data );
+     }
+     if (wcsnicmp( url, L"javascript:", 11 ))
+     {
+diff --git a/include/wine/uwpweb.h b/include/wine/uwpweb.h
+--- a/include/wine/uwpweb.h
++++ b/include/wine/uwpweb.h
+@@ -64,7 +64,7 @@
+     UWPWEB_CURSOR_CHANGED,        /* see uwpweb_get_cursor */
+ };
+ 
+-enum uwpweb_dialog { UWPWEB_ALERT, UWPWEB_CONFIRM, UWPWEB_PROMPT };
++enum uwpweb_dialog { UWPWEB_ALERT, UWPWEB_CONFIRM, UWPWEB_PROMPT, UWPWEB_BEFOREUNLOAD };
+ 
+ #define UWPWEB_MENU_EDITABLE    1
+ #define UWPWEB_MENU_CUT         2
+diff --git a/dlls/pogueweb/main.c b/dlls/pogueweb/main.c
+--- a/dlls/pogueweb/main.c
++++ b/dlls/pogueweb/main.c
+@@ -389,14 +389,29 @@
+     WCHAR locale[LOCALE_NAME_MAX_LENGTH];
+     struct webengine_header *header;
+     struct io_params params;
++    DWORD drives = GetLogicalDrives();
++    WCHAR name[MAX_PATH * 4];
++    char path[MAX_PATH * 4];
+     BYTE *data;
+ 
+-    /* protocol, language, whether the network is off, refused hosts */
++    /* protocol, language, whether the network is off, refused hosts, where the drives are */
+     if (!GetUserDefaultLocaleName( locale, ARRAY_SIZE(locale) )) lstrcpyW( locale, L"en-US" );
+     webengine_put_u32( &w, WEBENGINE_PROTOCOL );
+     webengine_put_str( &w, locale );
+     webengine_put_u32( &w, is_set( L"WINE_UWP_BLOCK_NET" ) || is_set( L"WINE_UWP_OFFLINE" ) );
+     put_blocked_hosts( &w );
++    /* "C" and the folder it is */
++    webengine_put_u32( &w, __builtin_popcount( drives ) );
++    for (; drives; drives &= drives - 1)
++    {
++        WCHAR root[] = L"A:\\";
++        root[0] += __builtin_ctz( drives );
++        unix_path( root, path, sizeof(path) );
++        root[1] = 0;
++        webengine_put_str( &w, root );
++        if (!MultiByteToWideChar( CP_UNIXCP, 0, path, -1, name, ARRAY_SIZE(name) )) name[0] = 0;
++        webengine_put_str( &w, name );
++    }
+     if (!w.failed && (data = calloc( 1, sizeof(*header) + w.size )))
+     {
+         header = (struct webengine_header *)data;

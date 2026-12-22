@@ -143,6 +143,15 @@ function setup(ses) {
   if (wire.config.offline)               // what isn't a request (WebRTC's own connections) gets a proxy that isn't there
     ses.setProxy({ proxyRules: 'socks5://127.0.0.1:9', proxyBypassRules: 'localhost;*.localhost;127.0.0.1/8;[::1]' }).catch(() => {});
   for (const scheme of ['ms-appx-web', 'ms-appx']) ses.protocol.handle(scheme, r => serveFile(app.package, appPath(r.url, app), r));
+  /* Windows' own addresses of files, file:///C:/..., are in the drives' folders; others are Unix's */
+  ses.protocol.handle('file', r => {
+    const m = /^file:\/\/\/([a-z])(?::|%3a|\|)([^?#]*)/i.exec(r.url), folder = m && wire.config.drives.get(m[1].toLowerCase()), file = folder && findFile(folder, m[2]);
+    if (!m) return net.fetch(r, { bypassCustomProtocolHandlers: true });
+    if (!file || !fs.statSync(file).isFile()) { wire.log(1, `not found: ${r.url}`); return Response.error(); }
+    const answer = serveFile(path.dirname(file), encodeURIComponent(path.basename(file)), r);
+    answer.headers.delete('access-control-allow-origin');
+    return answer;
+  });
   ses.protocol.handle('ms-appdata', r => {
     const m = /^\/(local|roaming|temp)(\/.*)?$/i.exec(appPath(r.url, app));
     return m ? serveFile(app[m[1].toLowerCase()], m[2] || '', r) : new Response('', { status: 404 });

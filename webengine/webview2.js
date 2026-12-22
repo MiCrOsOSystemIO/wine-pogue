@@ -13,12 +13,12 @@ const X = {   // from the app
   FILTERS: 300, CDP: 301, CDP_LISTEN: 302, EVAL: 303, EVAL_RESULT: 304, FRAME_MESSAGE: 305, FRAME_HOST: 306, PRINT: 307, FAVICON: 308,
   DOWNLOAD_OP: 309, BODY: 310, SHARED: 311, PROCESSES: 312, PERMISSION_SET: 313, PERMISSIONS: 314, EXTENSION: 315, OPTIONS: 316,
   SUSPEND: 317, COLOR_SCHEME: 318, MENU_COMMAND: 319, MOVE_FOCUS: 320, DEVTOOLS: 321, CLEAR: 322, MEMORY: 323, CAPTURE: 324, ADD_SCRIPT: 325,
-  COOKIES: 326, LOCALE: 327, DELETE_PROFILE: 328, CLEAR_CERTIFICATES: 329, PRINT_NOW: 330, NO_ACCELERATOR: 331,
+  COOKIES: 326, LOCALE: 327, DELETE_PROFILE: 328, CLEAR_CERTIFICATES: 329, PRINT_NOW: 330, NO_ACCELERATOR: 331, FIND: 332, PDF_ITEMS: 333,
 };
 const Y = {   // to the app
   FRAME: 300, REQUEST: 301, RESPONSE: 302, NAV_STARTING: 303, DIALOG: 304, PERMISSION: 305, DOWNLOAD: 306, DOWNLOAD_STATE: 307, MENU: 308,
   AUTH: 309, CERTIFICATE: 310, CLIENT_CERTIFICATE: 311, NEW_WINDOW: 312, EXTERNAL: 313, FAVICON: 314, STATUS: 315, CDP: 316, TAB_OUT: 317,
-  ZOOM: 318, PRINT: 319, SHARED_BACK: 320, PROCESSES: 321, FRAME_MESSAGE: 322, CRASHED: 323, DEVTOOLS: 324, ANSWER: 399,
+  ZOOM: 318, PRINT: 319, SHARED_BACK: 320, PROCESSES: 321, FRAME_MESSAGE: 322, CRASHED: 323, DEVTOOLS: 324, FIND: 325, FOUND: 326, MESSAGE_FILES: 327, ANSWER: 399,
 };
 const F = { CREATED: 0, NAME: 1, DESTROYED: 2, STARTING: 3, LOADING: 4, DOM: 5, COMPLETED: 6 };   // of Y.FRAME
 const O = { MESSAGES: 1, DIALOGS: 2, STATUS: 4, DEVTOOLS: 8, MENUS: 16, HOSTS: 32, ZOOM: 64, PINCH: 128, SWIPE: 256, ERROR_PAGE: 512, WANT_MENU: 1024, WANT_AUTH: 2048, WANT_RESPONSES: 4096, WANT_CERTIFICATES: 8192, ACCELERATORS: 16384 };
@@ -26,6 +26,22 @@ const O = { MESSAGES: 1, DIALOGS: 2, STATUS: 4, DEVTOOLS: 8, MENUS: 16, HOSTS: 3
 const CONTEXTS = ['', 'Document', 'Stylesheet', 'Image', 'Media', 'Font', 'Script', 'XHR', 'Fetch', 'TextTrack', 'EventSource', 'WebSocket', 'Manifest', 'SignedExchange', 'Ping', 'CSPViolationReport', 'Other'];
 const lines = h => Object.entries(h || {}).map(([k, v]) => (Array.isArray(v) ? v : [v]).map(x => `${k}: ${x}`).join('\r\n')).join('\r\n');
 const parse = text => { const list = []; for (const l of text.split(/\r?\n/)) { const m = /^([^:]+):\s*(.*)$/.exec(l); if (m) list.push([m[1].trim(), m[2]]); } return list; };
+
+/* runs in Chromium's PDF viewer: hides the parts whose bits are in items, once they are there. Its toolbar has one save button and
+ * no search button. */
+const hidePdfItems = String(items => {
+  let tries = 0;
+  const hide = () => {
+    const viewer = document.querySelector('pdf-viewer'), bar = viewer && viewer.shadowRoot && viewer.shadowRoot.querySelector('#toolbar'), root = bar && bar.shadowRoot;
+    if (!root || !root.querySelector('#more')) { if (tries++ < 100) setTimeout(hide, 50); return; }
+    const zoom = root.querySelectorAll('#zoom-controls cr-icon-button');
+    const parts = [[1 | 4, [root.querySelector('#downloads')]], [2, [root.querySelector('#print')]], [8, [zoom[1]]], [16, [zoom[0]]], [32, [root.querySelector('#rotate')]],
+      [64, [root.querySelector('#fit')]], [128, [root.querySelector('#twoPageViewButton')]], [256, [root.querySelector('#sidenavToggle'), viewer.shadowRoot.querySelector('#sidenav-container')]],
+      [512, [root.querySelector('viewer-page-selector')]], [2048, [root.querySelector('#presentButton')]], [4096, [root.querySelector('#more')]]];
+    for (const [bits, list] of parts) for (const e of list) if (e) e.style.display = items & bits ? 'none' : '';
+  };
+  hide();
+});
 
 /* WebView2's wildcards: * and ?, with \ before one that is meant */
 function wildcard(pattern) {
@@ -102,6 +118,7 @@ class Page extends uwpweb.Page {
     super.listen(c);
     c.on('frame-created', (event, { frame }) => this.frameCreated(frame));
     c.on('did-frame-navigate', (event, url, status, text, main, pid, rid) => {
+      if (this.pdfHidden && url.startsWith('chrome-extension:')) this.pdfToolbar();
       if (main || this.quiet) return;
       const frame = require('electron').webFrameMain.fromId(pid, rid), id = frame && frame.frameTreeNodeId;
       if (id === undefined) return;
@@ -116,6 +133,7 @@ class Page extends uwpweb.Page {
       const frame = require('electron').webFrameMain.fromId(pid, rid);
       if (frame) this.frame(F.COMPLETED, frame.frameTreeNodeId, url, 0, uwpweb.netError(code));
     });
+    c.on('found-in-page', (event, found) => { if (found.finalUpdate) this.channel.post(Y.FOUND, w => w.u32(found.activeMatchOrdinal).u32(found.matches)); });
     c.on('page-favicon-updated', (event, icons) => { this.icon = icons[0] || ''; this.channel.post(Y.FAVICON, w => w.str(this.icon)); });
     c.on('update-target-url', (event, url) => { if (this.options & O.STATUS) this.channel.post(Y.STATUS, w => w.str(url)); });
     c.on('certificate-error', (event, url, error, certificate, callback, main) => {
@@ -240,6 +258,7 @@ class Page extends uwpweb.Page {
     switch (kind) {
       case 'message':
         if (!(this.options & O.MESSAGES)) return;
+        if (args[2]) this.channel.post(Y.MESSAGE_FILES, w => { w.u32(args[2].length); for (const p of args[2]) w.str(p); });    // the next message's
         if (sub) { this.channel.post(Y.FRAME_MESSAGE, w => w.u32(sub).str(this.url(frame.url)).str(args[0]).u32(args[1] === null ? 0 : 1).str(args[1])); return; }
         break;
       case 'loaded': if (sub) { this.frame(F.DOM, sub, frame.url); const s = this.frameStatus && this.frameStatus.get(sub) || 200; this.frame(F.COMPLETED, sub, frame.url, s < 400, s); this.frameNames(); } return;
@@ -265,6 +284,9 @@ class Page extends uwpweb.Page {
       case 'forward': if (c.navigationHistory.canGoForward()) { this.kind = 1; c.navigationHistory.goForward(); } break;
       case 'print': this.channel.post(Y.PRINT); break;
       case 'devtools': if (this.options & O.DEVTOOLS) this.channel.post(Y.DEVTOOLS); break;
+      case 'find': this.channel.post(Y.FIND, w => w.u32(0)); break;
+      case 'findnext': this.channel.post(Y.FIND, w => w.u32(1)); break;
+      case 'findback': this.channel.post(Y.FIND, w => w.u32(2)); break;
       case 'larger': zoom(steps.find(x => x > this.zoom + 0.001)); break;
       case 'smaller': zoom(steps.reverse().find(x => x < this.zoom - 0.001)); break;
       case 'normal': zoom(1); break;
@@ -275,6 +297,8 @@ class Page extends uwpweb.Page {
     if (!frame && (cmd.k === 'host' || cmd.k === 'unhost') && /^\d+\//.test(cmd.name)) return Promise.resolve({ value: null });
     return super.run(cmd, frame);
   }
+
+  unloading() {}      // stays: the page's script has asked already (uwpweb-preload.js)
 
   async ask(kind, args, event) {
     const from = event && event.senderFrame;
@@ -374,6 +398,12 @@ class Page extends uwpweb.Page {
       if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') { const b = this.bodies.get(p.requestId); if (b) { b.done = true; if (b.waits) for (const f of b.waits) f(); } }
     }
     super.debugMessage(method, p, session);
+  }
+
+  /* the buttons of the PDF viewer the app doesn't want (COREWEBVIEW2_PDF_TOOLBAR_ITEMS) */
+  pdfToolbar() {
+    const frames = this.contents.mainFrame.framesInSubtree.filter(f => /^chrome-extension:\/\/mhjfbmdgcfjbbpaeojofohoefgiehjai\//.test(f.url));
+    for (const f of frames) f.executeJavaScript(`(${hidePdfItems})(${this.pdfHidden || 0})`).catch(e => this.channel.log(1, `PDF toolbar: ${e.message}`));
   }
 
   /* ---- downloads ---- */
@@ -533,6 +563,12 @@ class Page extends uwpweb.Page {
           c.print(o, (ok, why) => { if (!ok) this.channel.log(2, `print: ${why}`); this.answer(cookie, S_OK, w => w.u32(ok ? 0 : 2)); });
         });
       }
+      case X.FIND: {
+        const text = r.str(), forward = !!r.u32(), first = !!r.u32();
+        if (text) c.findInPage(text, { forward, findNext: first }); else c.stopFindInPage('keepSelection');
+        break;
+      }
+      case X.PDF_ITEMS: this.pdfHidden = r.u32(); this.pdfToolbar(); break;
       case X.NO_ACCELERATOR: this.skip = Date.now(); break;
       case X.FAVICON: {
         const jpeg = !!r.u32();

@@ -78,6 +78,7 @@ function receive(type, id, call, flags, status, data) {
     config.language = r.str();
     config.offline = !!r.u32();
     config.blocked = Array.from({ length: r.u32() }, () => r.str().toLowerCase()).filter(Boolean);
+    config.drives = new Map(Array.from({ length: r.u32() }, () => [r.str().toLowerCase(), r.str()]));
     return;
   }
   if (type === T.OPEN) {

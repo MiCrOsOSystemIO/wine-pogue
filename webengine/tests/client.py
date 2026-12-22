@@ -51,10 +51,10 @@ class Engine:
 class Page:
     """on: {event type: function(page, R) -> None or (status, reply data)}"""
     last = 0
-    def __init__(self, eng, w=800, h=600, flags=3, scale=1, agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36 Edg/156.0.0.0', on=None, package='', name='Test.App'):
+    def __init__(self, eng, w=800, h=600, flags=3, scale=1, agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36 Edg/156.0.0.0', on=None, package='', name='Test.App', kind=1):
         Page.last += 1; self.id = Page.last; self.e = eng; self.on = on or {}; self.events = []; self.cond = threading.Condition(); self.fd = os.memfd_create('t'); self.frames = 0; self.pic = None
         eng.pages[self.id] = self
-        eng.send(2, self.id, 0, 0, u32(1) + u32(self.fd))
+        eng.send(2, self.id, 0, 0, u32(kind) + u32(self.fd))
         eng.send(100, self.id, 0, 0, u32(w) + u32(h) + u32(flags) + f64(scale) + s(agent) + s(name) + s(package) + s(package) + s('') + s('') + s(''))
         self.q = queue.Queue(); threading.Thread(target=self.work, daemon=True).start()
     def got(self, type, id, r): self.q.put((type, id, r))

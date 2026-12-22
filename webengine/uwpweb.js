@@ -264,7 +264,7 @@ class Page {
     };
     c.on('will-frame-navigate', other);
     c.on('will-redirect', other);
-    c.on('will-prevent-unload', event => event.preventDefault());     // "leave this page?" is never asked
+    c.on('will-prevent-unload', event => this.unloading(event));
     this.win.on('close', event => { event.preventDefault(); this.channel.post(E.CLOSE); });
     c.on('cursor-changed', (event, type, image, scale, size, hotspot) => this.cursor(type, image, hotspot));
     c.on('context-menu', (event, p) => {
@@ -440,6 +440,8 @@ class Page {
       case 'release': this.channel.post(E.HOST, w => w.u32(OP.release).u32(args[0]).str('').u32(0)); break;
     }
   }
+
+  unloading(event) { event.preventDefault(); }      // "leave this page?" is never asked
 
   /* what a script asks the app, and waits for (or gets as a promise) */
   async ask(kind, args) {
@@ -841,6 +843,7 @@ const LOCAL_HOSTS = ['xboxlive.com', '*.xboxlive.com', '*.minecraft-services.net
 
 /* schemes a web view shows itself; others (mailto:, ms-windows-store:, steam: ...) are the system's */
 function scheme(url) {
+  if (/^chrome-extension:\/\/mhjfbmdgcfjbbpaeojofohoefgiehjai\//.test(url)) return true;     // Chromium's PDF viewer
   const m = /^([a-z][a-z0-9+.-]*):/i.exec(url || '');
   return !m || ['http', 'https', 'ms-appx-web', 'ms-appx', 'ms-appdata', 'ms-local-stream', 'about', 'javascript', 'data', 'file', 'blob', 'res', 'uwpweb-string', 'chrome-error'].includes(m[1].toLowerCase());
 }

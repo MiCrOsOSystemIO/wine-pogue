@@ -22,6 +22,6 @@ class Writer {
 }
 
 /* set from the app's first message */
-const config = { language: 'en-US', offline: false, blocked: [] };
+const config = { language: 'en-US', offline: false, blocked: [], drives: new Map() };
 
 module.exports = { Reader, Writer, S_OK, S_FALSE, E_FAIL, E_ABORT, config, log() {} };

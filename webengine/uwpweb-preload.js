@@ -1,7 +1,7 @@
 'use strict';
 /* Runs in every document of a web view before its own scripts, in a world of its own; world() is what it puts into the
  * page's: chrome.webview, window.external.notify, host objects, dialogs. uwpweb.js is the other end. */
-const { ipcRenderer, contextBridge, webFrame } = require('electron');
+const { ipcRenderer, contextBridge, webFrame, webUtils } = require('electron');
 
 /* asks the app and waits; meanwhile the app may use the page (uwpweb.js, 'uwpweb:sync') */
 function sync(kind, args) {
@@ -141,7 +141,13 @@ function world(bridge, start) {
       const j = JSON.stringify(m);
       bridge.tell('message', j === undefined ? 'null' : j, typeof m === 'string' ? m : null);
     },
-    postMessageWithAdditionalObjects(m) { webview.postMessage(m); },
+    /* files go with the message as their paths (ICoreWebView2File) */
+    postMessageWithAdditionalObjects(m, objects) {
+      if (arguments.length < 2) throw new TypeError(`Failed to execute 'postMessageWithAdditionalObjects': 2 arguments required, but only ${arguments.length} present.`);
+      const list = Array.from(objects), j = JSON.stringify(m);
+      if (list.some(o => !(o instanceof File))) throw new DOMException("Failed to execute 'postMessageWithAdditionalObjects': an object is of a type that can't be sent.", 'DataCloneError');
+      bridge.tell('message', j === undefined ? 'null' : j, typeof m === 'string' ? m : null, list.map(f => bridge.pathOf(f)));
+    },
     addEventListener(type, f, o) { target.addEventListener(type, f, o); },
     removeEventListener(type, f, o) { target.removeEventListener(type, f, o); },
     dispatchEvent(e) { return target.dispatchEvent(e); },
@@ -163,6 +169,18 @@ function world(bridge, start) {
   });
 
   /* ---- what the app shows for a page ---- */
+  /* "leave this page?": Chromium's own question can't wait for an answer here, so this listener, the first there is, gives the page's
+   * handlers an event of their own, asks, and lets the real one stop the navigation only when the answer was to stay */
+  let unloading = false;
+  if (start.webview2) window.addEventListener('beforeunload', e => {
+    if (unloading) return;
+    e.stopImmediatePropagation();
+    const own = document.createEvent('BeforeUnloadEvent');
+    own.initEvent('beforeunload', false, true);
+    unloading = true;
+    try { window.dispatchEvent(own); } finally { unloading = false; }
+    if ((own.defaultPrevented || own.returnValue) && navigator.userActivation.hasBeenActive && !(bridge.sync('dialog', [3, '', '']) || {}).ok) e.preventDefault();
+  }, true);
   define(window, 'alert', function (text) { bridge.sync('dialog', [0, arguments.length ? String(text) : '', '']); });
   define(window, 'confirm', function (text) { const r = bridge.sync('dialog', [1, arguments.length ? String(text) : '', '']); return !!(r && r.ok); });
   define(window, 'prompt', function (text, value) { const r = bridge.sync('dialog', [2, arguments.length ? String(text) : '', value === undefined ? '' : String(value)]); return r && r.ok ? r.text : null; });
@@ -239,7 +257,7 @@ function world(bridge, start) {
   };
 }
 
-const page = contextBridge.executeInMainWorld({ func: world, args: [{ sync, tell, ask }, start] });
+const page = contextBridge.executeInMainWorld({ func: world, args: [{ sync, tell, ask, pathOf: f => webUtils.getPathForFile(f) }, start] });
 
 /* the app's scripts for every new document, before the page's own */
 for (const script of start.scripts) webFrame.executeJavaScript(script, false, () => {}).catch(() => {});
@@ -302,7 +320,7 @@ if (start.webview2) window.addEventListener('keydown', e => {
   if (!e.isTrusted) return;
   const ctrl = e.ctrlKey && !e.altKey && !e.metaKey, alt = e.altKey && !e.ctrlKey && !e.metaKey, plain = !e.ctrlKey && !e.altKey && !e.metaKey, k = e.key;
   const name = plain && k === 'F5' && !e.shiftKey || ctrl && !e.shiftKey && e.code === 'KeyR' || k === 'BrowserRefresh' ? 'reload' : k === 'F5' && (ctrl || plain) || ctrl && e.shiftKey && e.code === 'KeyR' ? 'refresh'
-    : alt && k === 'ArrowLeft' || k === 'BrowserBack' ? 'back' : alt && k === 'ArrowRight' || k === 'BrowserForward' ? 'forward' : ctrl && e.code === 'KeyP' ? 'print'
+    : alt && k === 'ArrowLeft' || k === 'BrowserBack' ? 'back' : alt && k === 'ArrowRight' || k === 'BrowserForward' ? 'forward' : ctrl && e.code === 'KeyP' ? 'print' : ctrl && !e.shiftKey && e.code === 'KeyF' ? 'find' : plain && k === 'F3' || ctrl && e.code === 'KeyG' ? (e.shiftKey ? 'findback' : 'findnext')
     : plain && k === 'F12' || ctrl && e.shiftKey && (e.code === 'KeyI' || e.code === 'KeyJ' || e.code === 'KeyC') ? 'devtools' : ctrl && (k === '+' || k === '=') ? 'larger' : ctrl && k === '-' ? 'smaller' : ctrl && k === '0' ? 'normal' : null;
   if (name) setTimeout(() => { if (!e.defaultPrevented) tell('accelerator', name); }, 0);
 }, true);
