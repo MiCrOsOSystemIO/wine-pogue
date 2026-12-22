@@ -6,7 +6,8 @@ for a in x86_64 i686; do
   while kill -0 $t 2>/dev/null; do
     c=$(grep -ac KILL "$WEB_TEST_DIR/killed")
     if [ "$c" -gt $n ]; then n=$c; sleep 0.7
-      for p in /proc/[0-9]*; do tr '\0' ' ' 2>/dev/null < "$p/cmdline" | grep -F -- "--user-data-dir=$WINEPREFIX/" | grep -qv -- --type= && kill -9 "${p#/proc/}"; done 2>/dev/null; fi
+      # one look at all processes: one for each takes longer than the program waits, on a busy computer
+      pgrep -af -- "--user-data-dir=$WINEPREFIX/" | grep -v -- ' --type=' | while read -r p _; do kill -9 "$p"; done; fi
     sleep 0.25; done
   cat "$WEB_TEST_DIR/killed"; grep -q " 0 failed" "$WEB_TEST_DIR/killed" && [ $n = 3 ] || bad=1
 done; exit $bad

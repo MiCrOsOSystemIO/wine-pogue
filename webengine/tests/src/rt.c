@@ -1,6 +1,7 @@
 /* the WebView2 runtime through an app's own WebView2Loader.dll: rt.exe LOADER */
 #define COBJMACROS
 #define INITGUID
+#include <wchar.h>
 #include <windows.h>
 #include <stdio.h>
 #include <shlwapi.h>
@@ -76,8 +77,13 @@ int main(int argc, char **argv)
   CoInitializeEx(NULL, COINIT_APARTMENTTHREADED); WNDCLASSW wc = { 0 }; wc.lpfnWndProc = wp; wc.lpszClassName = L"rt"; RegisterClassW(&wc); hwnd = CreateWindowW(L"rt", L"rt", WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, 820, 640, 0, 0, 0, 0);
   m = LoadLibraryA(argv[1]); ok(m != NULL, "loader"); create = (void *)GetProcAddress(m, "CreateCoreWebView2EnvironmentWithOptions"); ver = (void *)GetProcAddress(m, "GetAvailableCoreWebView2BrowserVersionString");
   hr = ver(NULL, &s); ok(hr == S_OK && s, "version %#lx", hr); printf("version %ls\n", s ? s : L"-");
-  t0 = GetTickCount(); hr = create(NULL, L"C:\\rtdata", NULL, &he); ok(hr == S_OK, "create %#lx", hr); WAIT(he.n, 15000); ok(he.hr == S_OK && he.p, "environment %#lx", he.hr); if (!he.p) { printf("%d ok, %d failed\n", oks, fails); return 1; }
+  t0 = GetTickCount(); hr = create(NULL, argc > 2 ? NULL : L"C:\\rtdata", NULL, &he); ok(hr == S_OK, "create %#lx", hr); WAIT(he.n, 15000); ok(he.hr == S_OK && he.p, "environment %#lx", he.hr); if (!he.p) { printf("%d ok, %d failed\n", oks, fails); return 1; }
   env0 = he.p; ok(ICoreWebView2Environment_QueryInterface(env0, &IID_ICoreWebView2Environment13, (void **)&env) == S_OK, "environment 13");
+  if (argc > 2) { WCHAR want[MAX_PATH], exe[MAX_PATH]; DWORD z = GetTickCount();     /* where its data goes when it doesn't say: argv[2] below LOCALAPPDATA, or "exe" for beside the program */
+    ICoreWebView2Environment13_get_UserDataFolder(env, &s); GetModuleFileNameW(NULL, exe, MAX_PATH); if (!strcmp(argv[2], "exe")) swprintf(want, MAX_PATH, L"%ls.WebView2", exe); else { WCHAR l[MAX_PATH]; GetEnvironmentVariableW(L"LOCALAPPDATA", l, MAX_PATH); swprintf(want, MAX_PATH, L"%ls\\%hs", l, argv[2]); }
+    ok(!lstrcmpiW(s, want), "data in %ls, not %ls", s, want); ICoreWebView2Environment13_CreateCoreWebView2Controller(env, hwnd, (void *)&hc); WAIT(hc.n, 20000); ok(hc.hr == S_OK && hc.p, "controller %#lx", hc.hr);
+    if (hc.p) { lstrcatW(want, L"\\EBWebView\\Default"); WAIT(GetFileAttributesW(want) != INVALID_FILE_ATTRIBUTES, 10000); ok(GetFileAttributesW(want) != INVALID_FILE_ATTRIBUTES, "nothing in %ls", want); ICoreWebView2Controller_Close((ICoreWebView2Controller *)hc.p); pump(500); }
+    printf("%d ok, %d failed\n", oks, fails); fflush(stdout); return fails != 0; }
   { static struct h x = { V2, on_exit_ }; ICoreWebView2Environment13_add_BrowserProcessExited(env, (void *)&x, &tok); }
   hr = ICoreWebView2Environment13_CreateCoreWebView2Controller(env, hwnd, (void *)&hc); ok(hr == S_OK && !hc.n, "controller %#lx, called %d", hr, hc.n); WAIT(hc.n, 20000); ok(hc.hr == S_OK && hc.p, "controller %#lx", hc.hr); if (!hc.p) return 1; printf("environment and controller in %lu ms\n", GetTickCount() - t0);
   ICoreWebView2Controller_QueryInterface((ICoreWebView2Controller *)hc.p, &IID_ICoreWebView2Controller4, (void **)&ctl); { ICoreWebView2 *b = NULL; ICoreWebView2Controller4_get_CoreWebView2(ctl, &b); ok(ICoreWebView2_QueryInterface(b, &IID_ICoreWebView2_22, (void **)&wv) == S_OK, "webview 22"); }

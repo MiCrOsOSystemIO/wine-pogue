@@ -1,0 +1,52 @@
+Subject: embeddedbrowserwebview: a packaged app's web data goes to its LocalState by default
+
+An app that doesn't say where its WebView2 data goes has it beside its program, in <program>.WebView2, only when it isn't packaged. A
+package's is in ApplicationData.LocalFolder, as Microsoft documents it for UWP and WinUI 3: its own folder may not be writable, and games
+got a folder of web data in theirs.
+diff --git a/dlls/embeddedbrowserwebview/environment.c b/dlls/embeddedbrowserwebview/environment.c
+--- a/dlls/embeddedbrowserwebview/environment.c
++++ b/dlls/embeddedbrowserwebview/environment.c
+@@ -19,6 +19,7 @@
+  */
+ 
+ #include "private.h"
++#include "appmodel.h"
+ #include "shlobj.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(webview2);
+@@ -773,6 +774,20 @@
+     free( task );
+ }
+ 
++/* ApplicationData.LocalFolder of a packaged app, whose program may be where nothing can be written */
++static BOOL package_folder( WCHAR *path, DWORD size )
++{
++    WCHAR family[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1], *local;
++    UINT32 len = ARRAY_SIZE(family);
++    int ret;
++
++    if (GetCurrentPackageFamilyName( &len, family )) return FALSE;
++    if (FAILED(SHGetKnownFolderPath( &FOLDERID_LocalAppData, 0, NULL, &local ))) return FALSE;
++    ret = swprintf( path, size, L"%s\\Packages\\%s\\LocalState", local, family );
++    CoTaskMemFree( local );
++    return ret > 0;
++}
++
+ /***********************************************************************
+  *      CreateWebViewEnvironmentWithOptionsInternal (embeddedbrowserwebview.@)
+  *
+@@ -799,12 +814,12 @@
+     task->env = env;
+     task->handler = addref( handler );
+ 
+-    /* as the runtime does: beside the program, named after it, unless the app or the user says where */
++    /* unless the app or the user says where: a package's own folder for its data, else beside the program and named after it */
+     len = GetEnvironmentVariableW( L"WEBVIEW2_USER_DATA_FOLDER", path, ARRAY_SIZE(path) );
+     if (!len || len >= ARRAY_SIZE(path))
+     {
+         if (folder && *folder) lstrcpynW( path, folder, ARRAY_SIZE(path) );
+-        else
++        else if (!package_folder( path, ARRAY_SIZE(path) ))
+         {
+             GetModuleFileNameW( NULL, path, MAX_PATH );
+             wcscat( path, L".WebView2" );
