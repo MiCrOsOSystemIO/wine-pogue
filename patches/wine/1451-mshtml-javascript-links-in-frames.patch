@@ -1,0 +1,86 @@
+Subject: mshtml: javascript: links work in frames.
+
+Only links in the main document ran their script, those in frames were loaded like an address, which failed. The tour of
+Windows 98 opens its chapters that way.
+
+diff --git a/dlls/mshtml/navigate.c b/dlls/mshtml/navigate.c
+--- a/dlls/mshtml/navigate.c
++++ b/dlls/mshtml/navigate.c
+@@ -2091,7 +2091,8 @@
+     VARIANT v;
+     HRESULT hres;
+ 
+-    window->readystate = READYSTATE_COMPLETE;
++    if(is_main_content_window(window))
++        window->readystate = READYSTATE_COMPLETE;
+     if(window->browser) {
+         doc = window->browser->doc;
+         IUnknown_AddRef(doc->outer_unk);
+@@ -2249,6 +2250,20 @@
+     return S_OK;
+ }
+ 
++static HRESULT navigate_javascript(HTMLOuterWindow *window, IUri *uri)
++{
++    navigate_javascript_task_t *task;
++
++    task = malloc(sizeof(*task));
++    if(!task)
++        return E_OUTOFMEMORY;
++
++    IUri_AddRef(uri);
++    task->window = window;
++    task->uri = uri;
++    return push_task(&task->header, navigate_javascript_proc, navigate_javascript_task_destr, window->task_magic);
++}
++
+ HRESULT super_navigate(HTMLOuterWindow *window, IUri *uri, DWORD flags, const WCHAR *headers, BYTE *post_data, DWORD post_data_size)
+ {
+     HTMLDocumentObj *doc_obj;
+@@ -2318,26 +2333,15 @@
+ 
+     hres = IUri_GetScheme(uri, &scheme);
+     if(hres == S_OK && scheme == URL_SCHEME_JAVASCRIPT) {
+-        navigate_javascript_task_t *task;
+-
+         IBindStatusCallback_Release(&bsc->bsc.IBindStatusCallback_iface);
+         IMoniker_Release(mon);
+ 
+-        task = malloc(sizeof(*task));
+-        if(!task) {
+-            hres = E_OUTOFMEMORY;
+-            goto done;
+-        }
+-
+         /* Why silently? */
+         window->readystate = READYSTATE_COMPLETE;
+         if(!(flags & BINDING_FROMHIST))
+             call_docview_84(doc_obj);
+ 
+-        IUri_AddRef(uri);
+-        task->window = window;
+-        task->uri = uri;
+-        hres = push_task(&task->header, navigate_javascript_proc, navigate_javascript_task_destr, window->task_magic);
++        hres = navigate_javascript(window, uri);
+     }else if(flags & BINDING_SUBMIT) {
+         hres = set_moniker(window, mon, uri, NULL, bsc, TRUE);
+         if(SUCCEEDED(hres))
+@@ -2530,7 +2534,7 @@
+ static HRESULT navigate_uri(HTMLOuterWindow *window, IUri *uri, const WCHAR *display_uri, const request_data_t *request_data,
+         DWORD flags)
+ {
+-    DWORD post_data_len = request_data ? request_data->post_data_len : 0;
++    DWORD post_data_len = request_data ? request_data->post_data_len : 0, scheme;
+     nsWineURI *nsuri;
+     HRESULT hres;
+ 
+@@ -2587,6 +2591,9 @@
+         }
+     }
+ 
++    if(SUCCEEDED(IUri_GetScheme(uri, &scheme)) && scheme == URL_SCHEME_JAVASCRIPT && window->base.inner_window)
++        return navigate_javascript(window, uri);
++
+     hres = create_doc_uri(uri, &nsuri);
+     if(FAILED(hres))
+         return hres;
