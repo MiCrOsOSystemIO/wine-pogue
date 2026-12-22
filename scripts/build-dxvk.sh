@@ -44,6 +44,7 @@ if [ "${1:-}" = "--arm64" ]; then
             \$dir /build/src/dxvk > /build/arm64/obj/dxvk-setup.log || { tail -30 /build/arm64/obj/dxvk-setup.log; exit 1; }
         ninja -C \$dir ${JOBS:+-j $JOBS} src/dxgi/dxgi.dll src/d3d11/d3d11.dll src/d3d10/d3d10core.dll > /build/arm64/obj/dxvk-ninja.log 2>&1 || { tail -30 /build/arm64/obj/dxvk-ninja.log; exit 1; }
         for f in dxgi/dxgi d3d11/d3d11 d3d10/d3d10core; do llvm-strip --strip-debug -o /build/arm64/dxvk/\${f#*/}.dll \$dir/src/\$f.dll; done"
+    python3 -I "$REPO/scripts/check-arm64ec-thunks.py" "$LLVM_MINGW/bin/llvm-objdump" "$ARM64"/obj/dxvk/src/{dxgi/dxgi,d3d11/d3d11,d3d10/d3d10core}.dll || die "x64 programs can't call these DLLs' functions"
     echo "$DXVK_COMMIT" > "$ARM64/dxvk/.commit"
     info "Built the ARM64X DXVK in $ARM64/dxvk"
     exit 0
