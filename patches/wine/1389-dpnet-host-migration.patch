@@ -1,0 +1,355 @@
+Subject: dpnet: a peer session with DPNSESSION_MIGRATE_HOST goes on when its host leaves
+
+A computer that joins such a session now also waits for connections (it binds a port of the DirectPlay 8 range and tells the host which one), and the host passes every player's address on with the player list. When the host leaves, crashes or closes, every remaining computer drops its player, picks the player with the lowest id as the new host (all of them reach the same answer), tells the application with DPN_MSGID_HOST_MIGRATE, and connects to it; the new host starts answering enumeration queries and joins, relays data, and removes the players that do not come within ten seconds. A new host that cannot be reached is dropped in turn and the next one is chosen. A session without the flag still ends with DPN_MSGID_TERMINATE_SESSION.
+
+diff --git a/dlls/dpnet/session.c b/dlls/dpnet/session.c
+--- a/dlls/dpnet/session.c
++++ b/dlls/dpnet/session.c
+@@ -53,6 +53,7 @@
+     M_HELLO = 1, M_ACCEPT, M_REJECT, M_PLAYER_ADD, M_PLAYER_DEL, M_PLAYER_INFO, M_DATA, M_TERMINATE,
+     M_APPDESC, M_GROUP_ADD, M_GROUP_DEL, M_GROUP_JOIN, M_GROUP_LEAVE,
+     M_REQ_GROUP_CREATE, M_REQ_GROUP_DEL, M_REQ_GROUP_JOIN, M_REQ_GROUP_LEAVE,
++    M_REHELLO,
+ };
+ 
+ /* ---------- serialisation ---------- */
+@@ -162,6 +163,10 @@
+     DWORD flags;                 /* DPNPLAYER_LOCAL, DPNPLAYER_HOST */
+     struct dpn_conn *conn;       /* the host's connection to a remote player */
+     SOCKADDR_IN addr;
++    /* where the player waits for the others if the host goes (a session that migrates its host): the address
++     * in network order (0: the host's own) and the port, 0 for a player that cannot become the host */
++    DWORD ip;
++    WORD lport;
+ };
+ 
+ struct dpn_group
+@@ -227,6 +232,7 @@
+     HANDLE accept_thread;
+     struct dpn_conn *host_conn;
+     SOCKADDR_IN host_addr;
++    HANDLE migrate_thread;
+ 
+     /* message handler calls: one thread, in order */
+     CRITICAL_SECTION cb_cs;
+@@ -388,7 +394,7 @@
+     p->data_size = p->data ? data_size : 0;
+     p->flags = flags;
+     p->conn = conn;
+-    if (conn) p->addr = conn->addr;
++    if (conn) { p->addr = conn->addr; p->ip = conn->addr.sin_addr.s_addr; }
+     list_add_tail( &s->players, &p->entry );
+     return p;
+ }
+@@ -618,6 +624,8 @@
+     w_dw( w, p->flags & DPNPLAYER_HOST );
+     w_wstr( w, p->name );
+     w_blob( w, p->data, p->data_size );
++    w_dw( w, p->ip );
++    w_dw( w, p->lport );
+ }
+ 
+ /* a computer left (or was removed): everyone else is told */
+@@ -835,6 +843,7 @@
+     DWORD data_size, connect_size, i;
+     void *data = r_blob_dup( r, &data_size );
+     void *connect_data = r_blob_dup( r, &connect_size );
++    WORD lport = (WORD)r_dw( r );
+     HRESULT hr = DPN_OK;
+     DPNMSG_INDICATE_CONNECT ind = { 0 };
+     struct dpn_player *p;
+@@ -879,6 +888,7 @@
+     EnterCriticalSection( &s->cs );
+     id = s->next_id++;
+     p = add_player( s, id, ind.pvPlayerContext, name, data, data_size, 0, c );
++    if (p && ( s->desc.dwFlags & DPNSESSION_MIGRATE_HOST )) p->lport = lport;
+     c->player = id;
+     s->desc.dwCurrentPlayers++;
+ 
+@@ -934,6 +944,33 @@
+         if (!c->player) host_handle_hello( c, r );
+         return;
+     }
++    if (type == M_REHELLO)
++    {
++        /* a player that was connected to the host that left, and now to this one */
++        DPNID id = r_dw( r );
++        struct wbuf w = { 0 };
++        BOOL ok = FALSE;
++
++        if (c->player) return;
++        EnterCriticalSection( &s->cs );
++        if (!r->err && s->hosting && !s->closing)
++        {
++            struct dpn_player *p = find_player( s, id );
++            if (p && !( p->flags & DPNPLAYER_LOCAL ) && !p->conn)
++            {
++                p->conn = c;
++                p->addr.sin_addr = c->addr.sin_addr;
++                c->player = id;
++                ok = TRUE;
++            }
++        }
++        w_dw( &w, ok ? DPN_OK : DPNERR_INVALIDPLAYER );
++        send_wbuf( c, ok ? M_ACCEPT : M_REJECT, &w );
++        LeaveCriticalSection( &s->cs );
++        free( w.p );
++        if (!ok) c->dead = TRUE;
++        return;
++    }
+     if (!c->player) return;
+ 
+     EnterCriticalSection( &s->cs );
+@@ -1020,10 +1057,12 @@
+         DWORD flags = r_dw( r ), len, cur;
+         WCHAR *name = r_wstr( r );
+         void *data = r_blob_dup( r, &len );
++        DWORD ip = r_dw( r ), lport = r_dw( r );
+         cur = r_dw( r );
+         if (!r->err && !find_player( s, id ))
+         {
+             struct dpn_player *p = add_player( s, id, NULL, name, data, len, flags, NULL );
++            if (p) { p->ip = ip; p->lport = (WORD)lport; }
+             s->desc.dwCurrentPlayers = cur;
+             if (p && s->role == DPN_ROLE_PEER) notify_create_player( s, p );
+         }
+@@ -1134,6 +1173,8 @@
+     LeaveCriticalSection( &s->cs );
+ }
+ 
++static DWORD WINAPI migrate_thread_proc( void *param );
++
+ static DWORD WINAPI conn_thread( void *param )
+ {
+     struct dpn_conn *c = param;
+@@ -1167,6 +1208,14 @@
+             struct dpn_player *p = c->player ? find_player( s, c->player ) : NULL;
+             if (p) host_remove_player( s, p, DPNDESTROYPLAYERREASON_CONNECTIONLOST );
+         }
++        else if (s->connected && c == s->host_conn && s->role == DPN_ROLE_PEER &&
++                 ( s->desc.dwFlags & DPNSESSION_MIGRATE_HOST ) && s->listen_sock != INVALID_SOCKET)
++        {
++            /* the host is gone: the session goes on with another computer as its host */
++            s->host_conn = NULL;
++            if (s->migrate_thread) CloseHandle( s->migrate_thread );
++            s->migrate_thread = CreateThread( NULL, 0, migrate_thread_proc, s, 0, NULL );
++        }
+         else if (s->connected)
+         {
+             /* the host is gone */
+@@ -1327,6 +1376,140 @@
+ 
+ /* ---------- API: creating and ending ---------- */
+ 
++/* ---------- the host leaves: the session goes on ---------- */
++
++/* connects to the player that is the host from now on, and tells it which player this is */
++static struct dpn_conn *connect_to_new_host( struct dpn *s, const SOCKADDR_IN *addr )
++{
++    DWORD deadline = GetTickCount() + 8000;
++
++    while (!s->closing && (int)( deadline - GetTickCount() ) > 0)
++    {
++        SOCKET sock = socket( AF_INET, SOCK_STREAM, IPPROTO_TCP );
++        if (!connect( sock, (const SOCKADDR *)addr, sizeof(*addr) ))
++        {
++            struct dpn_conn *c = new_conn( s, sock, addr );
++            BOOL on = TRUE;
++            struct wbuf w = { 0 };
++
++            setsockopt( sock, IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof(on) );
++            if (c)
++            {
++                c->answer_event = CreateEventW( NULL, FALSE, FALSE, NULL );
++                EnterCriticalSection( &s->cs );
++                list_add_tail( &s->conns, &c->entry );
++                LeaveCriticalSection( &s->cs );
++                c->thread = CreateThread( NULL, 0, conn_thread, c, 0, NULL );
++                w_dw( &w, s->local_id );
++                send_wbuf( c, M_REHELLO, &w );
++                free( w.p );
++                if (WaitForSingleObject( c->answer_event, 5000 ) == WAIT_OBJECT_0 && c->answer.p &&
++                    c->answer_type == M_ACCEPT)
++                    return c;
++                c->dead = TRUE;
++                shutdown( c->sock, SD_BOTH );
++            }
++            else closesocket( sock );
++        }
++        else closesocket( sock );
++        Sleep( 150 );
++    }
++    return NULL;
++}
++
++static DWORD WINAPI migrate_thread_proc( void *param )
++{
++    struct dpn *s = param;
++    DPNID lost;
++    BOOL now_host = FALSE;
++
++    EnterCriticalSection( &s->cs );
++    lost = s->host_id;
++    while (!s->closing)
++    {
++        struct dpn_player *p, *best = NULL, *old = find_player( s, lost );
++        DPNMSG_HOST_MIGRATE *m;
++        struct dpn_conn *c;
++        SOCKADDR_IN a = { 0 };
++
++        if (old)
++        {
++            list_remove( &old->entry );
++            drop_player_from_groups( s, old->id );
++            if (s->desc.dwCurrentPlayers) s->desc.dwCurrentPlayers--;
++            notify_destroy_player( s, old, DPNDESTROYPLAYERREASON_CONNECTIONLOST );
++            free_player( old );
++        }
++        /* the player with the lowest id that can host is the new host: every computer reaches the same answer */
++        LIST_FOR_EACH_ENTRY( p, &s->players, struct dpn_player, entry )
++        {
++            p->flags &= ~DPNPLAYER_HOST;
++            if (p->lport && ( !best || p->id < best->id )) best = p;
++        }
++        if (!best)
++        {
++            DPNMSG_TERMINATE_SESSION *t = calloc( 1, sizeof(*t) );
++            s->connected = FALSE;
++            if (t)
++            {
++                t->dwSize = sizeof(*t);
++                t->hResultCode = DPNERR_CONNECTIONLOST;
++                cb_async( s, DPN_MSGID_TERMINATE_SESSION, t, free_msg );
++            }
++            break;
++        }
++        best->flags |= DPNPLAYER_HOST;
++        s->host_id = best->id;
++        m = calloc( 1, sizeof(*m) );
++        if (m)
++        {
++            m->dwSize = sizeof(*m);
++            m->dpnidNewHost = best->id;
++            m->pvPlayerContext = best->context;
++            cb_async( s, DPN_MSGID_HOST_MIGRATE, m, free_msg );
++        }
++        if (best->id == s->local_id)
++        {
++            s->hosting = TRUE;
++            s->accept_thread = CreateThread( NULL, 0, accept_thread_proc, s, 0, NULL );
++            now_host = TRUE;
++            break;
++        }
++        a.sin_family = AF_INET;
++        a.sin_addr.s_addr = best->ip;
++        a.sin_port = htons( best->lport );
++        lost = best->id;
++        LeaveCriticalSection( &s->cs );
++        c = connect_to_new_host( s, &a );
++        EnterCriticalSection( &s->cs );
++        if (c) { s->host_conn = c; break; }
++    }
++    LeaveCriticalSection( &s->cs );
++
++    if (now_host)
++    {
++        /* the others come to this computer; one that does not within a few seconds is gone too */
++        DWORD deadline = GetTickCount() + 10000;
++        for (;;)
++        {
++            struct dpn_player *p, *missing = NULL;
++            BOOL all = TRUE;
++
++            EnterCriticalSection( &s->cs );
++            if (s->closing) { LeaveCriticalSection( &s->cs ); break; }
++            LIST_FOR_EACH_ENTRY( p, &s->players, struct dpn_player, entry )
++                if (!( p->flags & DPNPLAYER_LOCAL ) && !p->conn) { all = FALSE; missing = p; break; }
++            if (!all && (int)( deadline - GetTickCount() ) <= 0)
++                host_remove_player( s, missing, DPNDESTROYPLAYERREASON_CONNECTIONLOST );
++            LeaveCriticalSection( &s->cs );
++            if (all) break;
++            Sleep( 100 );
++        }
++    }
++    cb_flush( s );
++    return 0;
++}
++
+ struct dpn *dpn_create( enum dpn_role role )
+ {
+     struct dpn *s = calloc( 1, sizeof(*s) );
+@@ -1403,6 +1586,12 @@
+         if (nthreads) WaitForMultipleObjects( nthreads, threads, TRUE, 5000 );
+     }
+ 
++    if (s->migrate_thread && GetCurrentThreadId() != s->cb_thread_id)
++    {
++        WaitForSingleObject( s->migrate_thread, 15000 );
++        CloseHandle( s->migrate_thread );
++        s->migrate_thread = NULL;
++    }
+     EnterCriticalSection( &s->cs );
+     if (s->enum_sock != INVALID_SOCKET) { closesocket( s->enum_sock ); s->enum_sock = INVALID_SOCKET; }
+     LIST_FOR_EACH_ENTRY_SAFE( c, next, &s->conns, struct dpn_conn, entry )
+@@ -1533,6 +1722,7 @@
+         p = add_player( s, s->host_id, player_context, s->info_name, s->info_data, s->info_data_size,
+                         DPNPLAYER_LOCAL | DPNPLAYER_HOST, NULL );
+         s->desc.dwCurrentPlayers = 1;
++        if (p) { p->lport = s->port; p->ip = 0; }
+         if (p) notify_create_player( s, p );
+     }
+     s->accept_thread = CreateThread( NULL, 0, accept_thread_proc, s, 0, NULL );
+@@ -1897,6 +2087,13 @@
+     w_wstr( &w, s->info_name );
+     w_blob( &w, s->info_data, s->info_data_size );
+     w_blob( &w, o->connect_data, o->connect_size );
++    /* where this computer waits for the others, should the host leave */
++    if (s->role == DPN_ROLE_PEER && s->listen_sock == INVALID_SOCKET)
++    {
++        WORD p;
++        for (p = DPN_PORT_FIRST; p <= DPN_PORT_LAST; p++) if (bind_both( s, p )) break;
++    }
++    w_dw( &w, s->role == DPN_ROLE_PEER && s->listen_sock != INVALID_SOCKET ? s->port : 0 );
+     send_wbuf( c, M_HELLO, &w );
+ 
+     if (WaitForSingleObject( c->answer_event, 15000 ) != WAIT_OBJECT_0 || !c->answer.p)
+@@ -1947,7 +2144,9 @@
+             DWORD flags = r_dw( &r ), dlen;
+             WCHAR *name = r_wstr( &r );
+             void *data = r_blob_dup( &r, &dlen );
++            DWORD ip = r_dw( &r ), lport = r_dw( &r );
+             struct dpn_player *p = add_player( s, id, NULL, name, data, dlen, flags, NULL );
++            if (p) { p->ip = ip ? ip : c->addr.sin_addr.s_addr; p->lport = (WORD)lport; }
+             if (p && s->role == DPN_ROLE_PEER) notify_create_player( s, p );
+             free( name );
+             free( data );
+@@ -1981,8 +2180,16 @@
+         {
+             struct dpn_player *p = add_player( s, my_id, o->player_context, s->info_name, s->info_data,
+                                                s->info_data_size, DPNPLAYER_LOCAL, NULL );
++            if (p && ( d->dwFlags & DPNSESSION_MIGRATE_HOST )) p->lport = s->port;
+             if (p && s->role == DPN_ROLE_PEER) notify_create_player( s, p );
+         }
++        /* only a session that migrates its host needs to be reachable by the others */
++        if (!( d->dwFlags & DPNSESSION_MIGRATE_HOST ) && s->listen_sock != INVALID_SOCKET)
++        {
++            closesocket( s->listen_sock ); s->listen_sock = INVALID_SOCKET;
++            closesocket( s->enum_sock ); s->enum_sock = INVALID_SOCKET;
++            s->port = 0;
++        }
+         {
+             struct dpn_player *hp = find_player( s, host_id );
+             if (hp) hp->flags |= DPNPLAYER_HOST;
+@@ -1994,6 +2201,12 @@
+ 
+ fail:
+     EnterCriticalSection( &s->cs );
++    if (s->listen_sock != INVALID_SOCKET && !s->hosting)
++    {
++        closesocket( s->listen_sock ); s->listen_sock = INVALID_SOCKET;
++        closesocket( s->enum_sock ); s->enum_sock = INVALID_SOCKET;
++        s->port = 0;
++    }
+     s->host_conn = NULL;
+     c->dead = TRUE;
+     shutdown( c->sock, SD_BOTH );
