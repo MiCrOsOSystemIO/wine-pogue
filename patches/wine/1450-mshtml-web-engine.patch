@@ -14140,7 +14140,7 @@ diff --git a/dlls/mshtml/unixlib.c b/dlls/mshtml/unixlib.c
 new file mode 100644
 --- /dev/null
 +++ b/dlls/mshtml/unixlib.c
-@@ -0,0 +1,497 @@
+@@ -0,0 +1,500 @@
 +/*
 + * The page engine process and the channels to it
 + *
@@ -14424,8 +14424,9 @@ new file mode 100644
 +    return version != 0;
 +}
 +
-+/* the program that fetches Electron for the web engine (uwptool.py) gets one, as it does for apps' web views */
-+static BOOL fetch_electron( const char *datadir )
++/* the program that fetches Electron for the web engine (uwptool.py) gets one, as it does for apps' web views; without
++ * waiting, it brings the one there is up to date for the next start (it asks at most once a day) */
++static BOOL fetch_electron( const char *datadir, BOOL wait )
 +{
 +    static const char * const pythons[] = { "/usr/bin/python3", "/usr/local/bin/python3", "/bin/python3", "/run/host/usr/bin/python3" };
 +    const char *tool = getenv( "WINE_UWP_TOOL" );
@@ -14452,6 +14453,7 @@ new file mode 100644
 +        const char *argv[] = { pythons[i], "-I", tool, "fetch-electron", NULL };
 +        sigset_t set;
 +
++        if (!wait && fork()) _exit( 0 );    /* nobody has to wait for it */
 +        setsid();
 +        sigemptyset( &set );
 +        sigprocmask( SIG_SETMASK, &set, NULL );
@@ -14502,7 +14504,8 @@ new file mode 100644
 +    int sv[2], lock_fd;
 +    pid_t pid;
 +
-+    if (!find_electron( datadir, dir, sizeof(dir) ) && !(params->fetch && fetch_electron( datadir ) && find_electron( datadir, dir, sizeof(dir) )))
++    if (find_electron( datadir, dir, sizeof(dir) )) fetch_electron( datadir, FALSE );
++    else if (!params->fetch || !fetch_electron( datadir, TRUE ) || !find_electron( datadir, dir, sizeof(dir) ))
 +    {
 +        WARN( "no Electron\n" );
 +        return STATUS_DLL_NOT_FOUND;
