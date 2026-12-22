@@ -624,13 +624,6 @@ public abstract partial class WebBrowserBase : global::System.Windows.Controls.C
 }
 }
 namespace Microsoft.Phone.Controls {
-public static partial class WebBrowserExtensions {
-    [global::WinePogue.Phone.Stub] public static global::System.Net.CookieCollection GetCookies(global::Microsoft.Phone.Controls.WebBrowser browserControl) { global::WinePogue.Phone.Stub.Missing("WebBrowserExtensions.GetCookies"); return default; }
-    [global::WinePogue.Phone.Stub] public static global::System.Threading.Tasks.Task ClearCookiesAsync(global::Microsoft.Phone.Controls.WebBrowser browserControl) { global::WinePogue.Phone.Stub.Missing("WebBrowserExtensions.ClearCookiesAsync"); return default; }
-    [global::WinePogue.Phone.Stub] public static global::System.Threading.Tasks.Task ClearInternetCacheAsync(global::Microsoft.Phone.Controls.WebBrowser browserControl) { global::WinePogue.Phone.Stub.Missing("WebBrowserExtensions.ClearInternetCacheAsync"); return default; }
-}
-}
-namespace Microsoft.Phone.Controls {
 public partial class WebBrowserNavigationException : global::System.Exception {
     [global::WinePogue.Phone.Stub] internal WebBrowserNavigationException() { }
 }

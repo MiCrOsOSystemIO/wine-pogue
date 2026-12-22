@@ -161,6 +161,8 @@ namespace System.Windows
         internal virtual bool HitsSelf() => false;
         /* whether touches on it are its alone, not the native content's under the page too */
         internal virtual bool TakesPointers => false;
+        /* a finger that went down on such an element, every one of several, in the screen's coordinates */
+        internal virtual void OnPointer(int id, System.Windows.Input.TouchAction action, Point screen) { }
 
         public bool CaptureMouse() { PointerInput.Captured = this; return true; }
         public void ReleaseMouseCapture() { if (PointerInput.Captured == this) PointerInput.Captured = null; }

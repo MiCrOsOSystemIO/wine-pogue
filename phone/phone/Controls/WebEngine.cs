@@ -1,5 +1,5 @@
 // The web engine behind WebBrowser: uwpwebhost.exe (programs/uwpwebhost in Wine), a process of the computer's own
-// architecture, as Wine Gecko doesn't exist for ARM. It draws pages in memory; their pictures come through named
+// architecture, over Wine's web engine. It draws pages in memory; their pictures come through named
 // sections, everything else through its stdin and stdout (its main.c describes the messages; the numbers are the same).
 using System;
 using System.Collections.Generic;
@@ -9,14 +9,15 @@ using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using WinePogue.Phone;
 
 namespace Microsoft.Phone.Controls
 {
     internal static class WebEngine
     {
-        enum Msg { Init = 1, Create, Destroy, Size, Navigate, NavigateString, Invoke, Eval, Answer, Pointer, Key, Char, Focus, Back, Forward, Script, Drawn,
-                   Question = 100, Navigated, Completed, Notify, Result, History, Frame, Open }
+        enum Msg { Init = 1, Create, Destroy, Size, Navigate, NavigateString, Invoke, Eval, Answer, Wheel, Key, Char, Focus, Back, Forward, Script, Drawn, Touch, Cookies, Clear,
+                   Question = 100, Navigated, Completed, Notify, Result, History, Frame, Open, Ready }
         public const int AskNavigate = 0, AskAlert = 1, AskConfirm = 2;
         public const string AppPrefix = "ms-local-stream://app/";
         internal const string UserAgent = "Mozilla/5.0 (compatible; MSIE 10.0; Windows Phone 8.0; Trident/6.0; IEMobile/10.0; ARM; Touch; NOKIA; Lumia 920)";
@@ -25,46 +26,39 @@ namespace Microsoft.Phone.Controls
         static readonly Dictionary<uint, WeakReference<WebBrowser>> views = new Dictionary<uint, WeakReference<WebBrowser>>();
         static readonly Dictionary<uint, (int hr, string text)> results = new Dictionary<uint, (int, string)>();
         static readonly Queue<Action> asked = new Queue<Action>();   // questions for the UI thread
+        static readonly Dictionary<uint, TaskCompletionSource<(int, string)>> tasks = new Dictionary<uint, TaskCompletionSource<(int, string)>>();
         static bool? available;
+        static bool? ready;
         static Stream toHost, fromHost;
         static uint lastView, lastRequest;
         static bool dead;
 
-        /* Wine Gecko is there: in the runner, or installed in the prefix. Without it nothing is started */
+        /* the helper runs and found a web engine */
         public static bool Available
         {
             get
             {
                 lock (sync)
                 {
-                    if (available == null) available = HasGecko() && Start();
+                    if (available == null) available = Start() && Ready();
                     return available.Value && !dead;
                 }
             }
         }
 
-        static bool HasGecko()
+        static bool Ready()
         {
-            const string version = "2.47.4";
-            try
+            long until = Environment.TickCount64 + 15000;
+            while (ready == null && !dead)
             {
-                foreach (var o in (Environment.GetEnvironmentVariable("WINEDLLOVERRIDES") ?? "").Split(';'))
-                {
-                    int eq = o.IndexOf('=');
-                    if (eq < 0 || Array.IndexOf(o.Substring(0, eq).ToLowerInvariant().Split(','), "mshtml") < 0) continue;
-                    var how = o.Substring(eq + 1).Trim();
-                    if (how == "" || how.StartsWith("d", StringComparison.OrdinalIgnoreCase)) return false;   // turned off
-                }
-                var data = Environment.GetEnvironmentVariable("WINEDATADIR");
-                if (!string.IsNullOrEmpty(data))
-                {
-                    if (data.StartsWith(@"\??\", StringComparison.Ordinal)) data = @"\\?\" + data.Substring(4);
-                    if (Directory.Exists(data + @"\gecko\wine-gecko-" + version + "-x86_64")) return true;
-                }
-                return Directory.Exists(SystemFolder + @"\gecko\" + version + @"\wine_gecko");
+                long left = until - Environment.TickCount64;
+                if (left <= 0) { Log.Write("WebBrowser: the web engine does not answer"); return false; }
+                Monitor.Wait(sync, (int)left);
             }
-            catch (Exception e) { Log.Write("WebBrowser: looking for Wine Gecko: " + e.Message); return false; }
+            if (ready == false) Log.Write("WebBrowser: there is no web engine (Electron) yet: pages stay empty");
+            return ready == true;
         }
+
         /* the 64-bit one, whatever this process is */
         static string SystemFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), Environment.Is64BitProcess ? "system32" : "sysnative");
 
@@ -152,6 +146,8 @@ namespace Microsoft.Phone.Controls
             {
                 if (!dead) Log.Write("WebBrowser: the web engine ended");
                 dead = true;
+                foreach (var task in tasks.Values) task.TrySetResult((unchecked((int)0x80004005), ""));
+                tasks.Clear();
                 Monitor.PulseAll(sync);
             }
         }
@@ -182,9 +178,12 @@ namespace Microsoft.Phone.Controls
                     if (type == Msg.Result)
                     {
                         uint request = r.ReadUInt32(); int hr = r.ReadInt32(); var text = Text(r);
-                        lock (sync) { results[request] = (hr, text); Monitor.PulseAll(sync); }
+                        TaskCompletionSource<(int, string)> task;
+                        lock (sync) { if (!tasks.Remove(request, out task)) { results[request] = (hr, text); Monitor.PulseAll(sync); } }
+                        task?.TrySetResult((hr, text));
                         continue;
                     }
+                    if (type == Msg.Ready) { lock (sync) { ready = r.ReadInt32() != 0; Monitor.PulseAll(sync); } continue; }
                     WebBrowser view = null;
                     lock (sync) if (views.TryGetValue(id, out var weak)) weak.TryGetTarget(out view);
                     if (type == Msg.Question)
@@ -278,8 +277,25 @@ namespace Microsoft.Phone.Controls
             Send(Msg.Eval, id, w => { w.Write(request); Put(w, script); });
             return Wait(request);
         }
-        public static void Pointer(uint id, int kind, double x, double y, int delta = 0)
-            => Send(Msg.Pointer, id, w => { w.Write(kind); w.Write((int)x); w.Write((int)y); w.Write(delta); });
+        public static void Touch(uint id, ICollection<KeyValuePair<int, System.Windows.Point>> down)
+            => Send(Msg.Touch, id, w => { w.Write(down.Count); foreach (var p in down) { w.Write(p.Key); w.Write((int)p.Value.X); w.Write((int)p.Value.Y); } });
+        public static void Wheel(uint id, double x, double y, int delta, bool pinch)
+            => Send(Msg.Wheel, id, w => { w.Write((int)x); w.Write((int)y); w.Write(delta); w.Write(pinch ? 1 : 0); });
+        public static string Cookies(uint id, string url)
+        {
+            uint request = ++lastRequest;
+            Send(Msg.Cookies, id, w => { w.Write(request); Put(w, url); });
+            return Wait(request).text;
+        }
+        public const int AllCookies = 1, Cache = 0x100;   // UWPWEB_DATA_*
+        public static Task Clear(uint id, int kinds)
+        {
+            uint request = ++lastRequest;
+            var task = new TaskCompletionSource<(int, string)>(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (sync) { if (dead) return Task.CompletedTask; tasks[request] = task; }
+            Send(Msg.Clear, id, w => { w.Write(request); w.Write(kinds); });
+            return task.Task;
+        }
         public static void Key(uint id, int vk, bool down) => Send(Msg.Key, id, w => { w.Write(vk); w.Write(down ? 1 : 0); });
         public static void Char(uint id, char c) => Send(Msg.Char, id, w => w.Write((int)c));
         public static void Focus(uint id) => Send(Msg.Focus, id);

@@ -1,5 +1,5 @@
-// The phone's WebBrowser control. With Wine Gecko its pages are real ones: loaded, drawn and run by the web engine
-// (WebEngine.cs), a picture in the control's place. Without it (most runners leave it out) a page loads (Navigating,
+// The phone's WebBrowser control. Its pages are loaded, drawn and run by Wine's web engine (WebEngine.cs), a
+// picture in the control's place. While there is none (it is still to be downloaded) a page loads (Navigating,
 // Navigated, LoadCompleted, in that order, as on the phone) and shows nothing, and scripts return nothing; a web address
 // is really fetched, and one that can't be had, or a file the app doesn't have, raises NavigationFailed.
 using System;
@@ -35,6 +35,14 @@ namespace Microsoft.Phone.Controls
         public HttpStatusCode StatusCode => status;
     }
 
+    public static partial class WebBrowserExtensions
+    {
+        static WebBrowser Of(WebBrowser b) => b ?? throw new ArgumentNullException("browserControl");
+        public static CookieCollection GetCookies(this WebBrowser browserControl) => Of(browserControl).PageCookies();
+        public static Task ClearCookiesAsync(this WebBrowser browserControl) => Of(browserControl).Clear(WebEngine.AllCookies);
+        public static Task ClearInternetCacheAsync(this WebBrowser browserControl) => Of(browserControl).Clear(WebEngine.Cache);
+    }
+
     public sealed partial class WebBrowser : WebBrowserBase, System.ComponentModel.ISupportInitialize
     {
         string page = "";
@@ -42,7 +50,7 @@ namespace Microsoft.Phone.Controls
         int at = -1, latest;
         bool quiet;   // Source is being set by a navigation, not by the app
         uint view;    // the engine's web view; 0 without one, or before the first page
-        static readonly CookieContainer cookies = new CookieContainer();
+        static CookieContainer cookies = new CookieContainer();
 
         public WebBrowser() { }
         public override void OnApplyTemplate() { }
@@ -235,25 +243,65 @@ namespace Microsoft.Phone.Controls
 
         internal override bool HitsSelf() => view != 0 || base.HitsSelf();
         internal override bool TakesPointers => view != 0;
-        void Pointer(int kind, System.Windows.Input.MouseEventArgs e, int delta = 0)
+        /* the page gets the fingers as they are: it scrolls, flings and pinches by itself */
+        readonly System.Collections.Generic.Dictionary<int, Point> fingers = new System.Collections.Generic.Dictionary<int, Point>();
+        internal override void OnPointer(int id, System.Windows.Input.TouchAction action, Point screen)
         {
-            var p = e.GetPosition(this);
-            WebEngine.Pointer(view, kind, p.X, p.Y, delta);
+            if (view == 0) return;
+            var p = WinePogue.Phone.Input.Relative(screen, this);
+            if (action == System.Windows.Input.TouchAction.Up) { if (!fingers.Remove(id)) return; }
+            else if (fingers.TryGetValue(id, out var before) && (int)before.X == (int)p.X && (int)before.Y == (int)p.Y) return;
+            else fingers[id] = p;
+            WebEngine.Touch(view, fingers);
         }
         protected override void OnMouseLeftButtonDown(System.Windows.Input.MouseButtonEventArgs e)
         {
             if (view == 0) return;
             Focus(); CaptureMouse(); pressed = true; e.Handled = true;
-            Pointer(1, e);
         }
-        protected override void OnMouseMove(System.Windows.Input.MouseEventArgs e) { if (view != 0) Pointer(0, e); }
         protected override void OnMouseLeftButtonUp(System.Windows.Input.MouseButtonEventArgs e)
         {
             if (view == 0 || !pressed) return;
             pressed = false; e.Handled = true;
-            Pointer(2, e);
         }
-        protected override void OnMouseWheel(System.Windows.Input.MouseWheelEventArgs e) { if (view != 0) { Pointer(3, e, e.Delta); e.Handled = true; } }
+        /* a mouse's wheel, with control pinching */
+        protected override void OnMouseWheel(System.Windows.Input.MouseWheelEventArgs e)
+        {
+            if (view == 0) return;
+            var p = e.GetPosition(this);
+            WebEngine.Wheel(view, p.X, p.Y, e.Delta, ctrl);
+            e.Handled = true;
+        }
+
+        /* WebBrowserExtensions */
+        internal CookieCollection PageCookies()
+        {
+            var list = new CookieCollection();
+            var uri = Source;
+            if (uri == null || !uri.IsAbsoluteUri) return list;
+            if (view == 0) return cookies.GetCookies(uri);
+            foreach (var line in WebEngine.Cookies(view, uri.AbsoluteUri).Split('\n'))
+            {
+                var part = line.Split('\t');
+                if (part.Length < 6) continue;
+                try
+                {
+                    var c = new Cookie { Name = part[0], Value = part[1], Domain = part[2], Path = part[3] };
+                    if (double.TryParse(part[4], System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var t) && t >= 0)
+                        c.Expires = DateTimeOffset.FromUnixTimeSeconds((long)Math.Min(t, 253402300799)).LocalDateTime;
+                    int.TryParse(part[5], out var flags);
+                    c.Secure = (flags & 1) != 0; c.HttpOnly = (flags & 2) != 0;
+                    list.Add(c);
+                }
+                catch (CookieException x) { Log.Write("WebBrowser: cookie " + part[0] + ": " + x.Message); }
+            }
+            return list;
+        }
+        internal Task Clear(int kinds)
+        {
+            if ((kinds & WebEngine.AllCookies) != 0) cookies = new CookieContainer();
+            return OpenView() ? WebEngine.Clear(view, kinds) : Task.CompletedTask;
+        }
 
         // characters come as text; the other keys, and shortcuts, as keys
         static bool ctrl;

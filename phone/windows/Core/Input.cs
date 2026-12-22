@@ -246,6 +246,7 @@ namespace WinePogue.Phone
             bool primary = contacts.Count == 0;
             contacts[id] = c;
             Frame(id, p, TouchAction.Down, hit);
+            if (hit != null && hit.TakesPointers) hit.OnPointer(id, TouchAction.Down, p);
             if (!primary || hit == null) return;
             Input.Raise(hit, "MouseLeftButtonDown", new MouseButtonEventArgs(p));
             var started = new ManipulationStartedEventArgs(hit, Input.Relative(p, hit));
@@ -260,6 +261,7 @@ namespace WinePogue.Phone
             if (!contacts.TryGetValue(id, out var c)) { Hover(p); return; }
             var hit = Input.HitTest(p);
             Frame(id, p, TouchAction.Move, hit);
+            if (c.Down != null && c.Down.TakesPointers) c.Down.OnPointer(id, TouchAction.Move, p);
             if (c.Down == null || !IsPrimary(id)) return;
             long now = Environment.TickCount64;
             var delta = new Point(p.X - c.Last.X, p.Y - c.Last.Y);
@@ -292,6 +294,7 @@ namespace WinePogue.Phone
             contacts.Remove(id);
             var hit = Input.HitTest(p);
             Frame(id, p, TouchAction.Up, hit);
+            if (c.Down != null && c.Down.TakesPointers) c.Down.OnPointer(id, TouchAction.Up, p);
             if (!primary || c.Down == null) return;
             var target = Captured ?? hit ?? c.Down;
             Input.Raise(target, "MouseLeftButtonUp", new MouseButtonEventArgs(p));

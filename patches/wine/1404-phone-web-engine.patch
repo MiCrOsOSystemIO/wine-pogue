@@ -1,0 +1,908 @@
+Subject: uwpwebhost: Windows Phone's web pages on the web engine.
+
+The phone's WebBrowser gets its pages from Electron as other web views do. Fingers go to the page as they are, so it scrolls,
+flings and pinches by itself, and pictures are sent when they change (uwpweb gives them to who asks: the frame callback)
+instead of being copied off a window thirty times a second. The page's IE 10 side (MSPointer events, @-ms-viewport,
+prefixed styles) is webengine/phone.js. The app can read and clear cookies and clear the cache.
+
+diff --git a/programs/uwpwebhost/main.c b/programs/uwpwebhost/main.c
+--- a/programs/uwpwebhost/main.c
++++ b/programs/uwpwebhost/main.c
+@@ -1,5 +1,5 @@
+ /*
+- * The web engine of Windows Phone apps' WebBrowser controls: uwpweb (mshtml with Wine Gecko) in a process of its own
++ * The web engine of Windows Phone apps' WebBrowser controls: uwpweb in a process of its own
+  *
+  * Copyright 2026 wine-uwp contributors
+  *
+@@ -18,7 +18,7 @@
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
+ 
+-/* Phone apps run in an ARM process and Wine Gecko exists only for x86 and x86-64, so their web pages live here. The
++/* Phone apps run in an emulated ARM process, their web pages here, in one of the computer's own architecture. The
+  * phone runtime (phone/phone/Controls/WebEngine.cs, the other end of all this) starts one of these for an app, on a
+  * desktop of the invisible window station, where windows are drawn in memory only: nothing is ever shown on the
+  * player's screen. Messages go through stdin and stdout, each a header (struct header) and its data, in which a string is its
+@@ -39,6 +39,7 @@
+ #include "shlwapi.h"
+ #include "wine/debug.h"
+ #include "wine/list.h"
++#include "wine/webengine.h"
+ #include "wine/uwpweb.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(uwpweb);
+@@ -55,7 +56,7 @@
+     MSG_INVOKE,           /* request, function, count, arguments */
+     MSG_EVAL,             /* request, script */
+     MSG_ANSWER,           /* question, answer */
+-    MSG_POINTER,          /* 0 move, 1 down, 2 up, 3 wheel; x, y, wheel delta */
++    MSG_WHEEL,            /* x, y, delta, with control */
+     MSG_KEY,              /* virtual key, down */
+     MSG_CHAR,             /* character */
+     MSG_FOCUS,
+@@ -63,6 +64,9 @@
+     MSG_FORWARD,
+     MSG_SCRIPT,           /* enabled */
+     MSG_DRAWN,            /* the last frame was taken */
++    MSG_TOUCH,            /* count, and of every finger that is down: id, x, y */
++    MSG_COOKIES,          /* request, url: a result of lines, name value domain path expires flags (1 secure, 2 HTTP only) */
++    MSG_CLEAR,            /* request, UWPWEB_DATA_*: a result once it is done */
+ };
+ 
+ /* to the app */
+@@ -76,6 +80,7 @@
+     MSG_HISTORY,          /* can go back, can go forward */
+     MSG_FRAME,            /* width, height, section name */
+     MSG_OPEN,             /* url: of a scheme that is another app's */
++    MSG_READY,            /* whether there is a web engine; the answer to MSG_INIT */
+ };
+ 
+ enum { ASK_NAVIGATE, ASK_ALERT, ASK_CONFIRM };
+@@ -110,30 +115,23 @@
+     UINT32 id;
+     HWND hwnd;            /* the web view's parent */
+     struct uwpweb *view;
+-    int width, height, zoom;
+-    IDispatch dialogs_iface;
+-    /* the picture */
+-    HDC hdc;
+-    HBITMAP dib;
++    int width, height;
++    /* the picture, as the engine's thread gives it */
++    CRITICAL_SECTION cs;
++    BYTE *bits;
++    UINT32 bits_width, bits_height;
++    BOOL changed;
++    /* and what the app gets of it */
+     HANDLE section;
+-    DWORD *bits, *shared;
+-    UINT32 generation;
++    BYTE *shared;
++    UINT32 shared_width, shared_height, generation;
+     WCHAR section_name[64];
+-    BOOL first, waiting;  /* nothing sent at this size yet; sent, and not drawn yet */
+-    /* the viewport */
+-    BOOL settling;        /* a new page whose width isn't known yet: not shown */
+-    DWORD navigated;
+-    /* a finger */
+-    enum { TOUCH_NONE, TOUCH_PENDING, TOUCH_PANNING, TOUCH_PRESSED } touch;
+-    POINT start, last;
+-    int pan_x, pan_y;
+-    HWND pressed;         /* the window the button went down in */
++    BOOL waiting;         /* sent, and not drawn yet */
+ };
+ 
+ #define WM_APP_MESSAGE  (WM_APP + 1)
+ #define WM_APP_NAVIGATE (WM_APP + 2)   /* wparam: the web view's id, lparam: the address */
+-#define TIMER_FRAME     1
+-#define TIMER_VIEWPORT  2
++#define WM_APP_FRAME    (WM_APP + 3)   /* wparam: the web view's id */
+ 
+ static struct list webs = LIST_INIT( webs );
+ static HANDLE in, out;
+@@ -298,66 +296,6 @@
+     return NULL;
+ }
+ 
+-/* ---- the page's dialogs: alert and confirm, shown by the app (nobody would see one of ours) ---- */
+-
+-static HRESULT WINAPI dialogs_QueryInterface( IDispatch *iface, REFIID iid, void **obj )
+-{
+-    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IDispatch ))
+-    {
+-        *obj = iface;
+-        return S_OK;
+-    }
+-    *obj = NULL;
+-    return E_NOINTERFACE;
+-}
+-
+-static ULONG WINAPI dialogs_AddRef( IDispatch *iface ) { return 2; }    /* web views are never freed, see destroy_web */
+-static ULONG WINAPI dialogs_Release( IDispatch *iface ) { return 1; }
+-static HRESULT WINAPI dialogs_GetTypeInfoCount( IDispatch *iface, UINT *count ) { *count = 0; return S_OK; }
+-static HRESULT WINAPI dialogs_GetTypeInfo( IDispatch *iface, UINT index, LCID lcid, ITypeInfo **info ) { return E_NOTIMPL; }
+-
+-static HRESULT WINAPI dialogs_GetIDsOfNames( IDispatch *iface, REFIID iid, LPOLESTR *names, UINT count, LCID lcid, DISPID *ids )
+-{
+-    if (!count) return S_OK;
+-    if (!wcscmp( names[0], L"alert" )) ids[0] = 1 + ASK_ALERT;
+-    else if (!wcscmp( names[0], L"confirm" )) ids[0] = 1 + ASK_CONFIRM;
+-    else { ids[0] = DISPID_UNKNOWN; return DISP_E_UNKNOWNNAME; }
+-    return S_OK;
+-}
+-
+-static HRESULT WINAPI dialogs_Invoke( IDispatch *iface, DISPID id, REFIID iid, LCID lcid, WORD flags, DISPPARAMS *params,
+-                                      VARIANT *result, EXCEPINFO *excep, UINT *arg_err )
+-{
+-    struct web *web = CONTAINING_RECORD( iface, struct web, dialogs_iface );
+-    const WCHAR *text = L"";
+-    UINT32 answer;
+-
+-    if (id != 1 + ASK_ALERT && id != 1 + ASK_CONFIRM) return DISP_E_MEMBERNOTFOUND;
+-    if (!(flags & DISPATCH_METHOD)) return DISP_E_MEMBERNOTFOUND;
+-    if (params->cArgs && V_VT(&params->rgvarg[params->cArgs - 1]) == VT_BSTR)
+-        text = V_BSTR(&params->rgvarg[params->cArgs - 1]);
+-    answer = ask( web->id, id - 1, text ? text : L"" );
+-    if (result)
+-    {
+-        V_VT(result) = VT_BOOL;
+-        V_BOOL(result) = answer ? VARIANT_TRUE : VARIANT_FALSE;
+-    }
+-    return S_OK;
+-}
+-
+-static const IDispatchVtbl dialogs_vtbl =
+-{
+-    dialogs_QueryInterface, dialogs_AddRef, dialogs_Release, dialogs_GetTypeInfoCount, dialogs_GetTypeInfo,
+-    dialogs_GetIDsOfNames, dialogs_Invoke,
+-};
+-
+-/* (the phone's browser control has no prompt box either) */
+-static const WCHAR dialogs_script[] =
+-    L"(function(){var w=window,d=w.__pogueDialogs;if(!d)return;"
+-    L"w.alert=function(m){d.alert(m===undefined?'':String(m));};"
+-    L"w.confirm=function(m){return !!d.confirm(m===undefined?'':String(m));};"
+-    L"w.prompt=function(){return null;};})();";
+-
+ /* ---- the app's own pages ---- */
+ 
+ /* An address of the app's own: ms-local-stream://app/<path>. Its files are those of its isolated storage, then those of
+@@ -394,11 +332,6 @@
+     WCHAR path[MAX_PATH], *p, *part;
+     HRESULT hr;
+ 
+-    if (refused( url ))
+-    {
+-        request->status = 403;
+-        return CreateStreamOnHGlobal( NULL, TRUE, &request->stream );
+-    }
+     if (wcsnicmp( url, APP_PREFIX, wcslen( APP_PREFIX ) )) return S_FALSE;
+     lstrcpynW( path, url + wcslen( APP_PREFIX ), ARRAY_SIZE(path) );
+     path[wcscspn( path, L"?#" )] = 0;
+@@ -453,8 +386,6 @@
+         else if (!args->is_frame) args->cancel = ask( web->id, ASK_NAVIGATE, args->url ) != 0;
+         break;
+     case UWPWEB_SOURCE_CHANGED:
+-        web->settling = TRUE;
+-        web->navigated = GetTickCount();
+         send_text( MSG_NAVIGATED, web->id, args->url );
+         break;
+     case UWPWEB_NAVIGATION_COMPLETED:
+@@ -478,6 +409,15 @@
+         args->handled = TRUE;
+         if (!args->is_frame && !ask( web->id, ASK_NAVIGATE, args->url )) send_text( MSG_OPEN, web->id, args->url );
+         break;
++    case UWPWEB_DIALOG:
++        /* shown by the app; the phone's browser control has no prompt box */
++        args->handled = TRUE;
++        args->success = args->kind != UWPWEB_PROMPT &&
++                        ask( web->id, args->kind == UWPWEB_CONFIRM ? ASK_CONFIRM : ASK_ALERT, args->message );
++        break;
++    case UWPWEB_DOWNLOAD_STARTING:
++        args->cancel = TRUE;   /* nor does it save files */
++        break;
+     default:
+         break;
+     }
+@@ -487,254 +427,86 @@
+ 
+ static void free_picture( struct web *web )
+ {
+-    if (web->hdc) DeleteDC( web->hdc );
+-    if (web->dib) DeleteObject( web->dib );
+     if (web->shared) UnmapViewOfFile( web->shared );
+     if (web->section) CloseHandle( web->section );
+-    web->hdc = NULL;
+-    web->dib = NULL;
+-    web->bits = web->shared = NULL;
++    web->shared = NULL;
+     web->section = NULL;
+ }
+ 
+-static void make_picture( struct web *web )
++/* (on the engine's thread) */
++static void take_frame( void *context, const void *bits, UINT32 width, UINT32 height, const RECT *dirty )
+ {
+-    BITMAPINFO info = {{ sizeof(info.bmiHeader), web->width, -web->height, 1, 32, BI_RGB }};
+-    DWORD size = web->width * web->height * 4;
+-
+-    free_picture( web );
+-    swprintf( web->section_name, ARRAY_SIZE(web->section_name), L"Local\\PogueWeb.%lu.%u.%u", GetCurrentProcessId(),
+-              web->id, ++web->generation );
+-    web->section = CreateFileMappingW( INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, size, web->section_name );
+-    if (web->section) web->shared = MapViewOfFile( web->section, FILE_MAP_WRITE, 0, 0, size );
+-    web->dib = CreateDIBSection( NULL, &info, DIB_RGB_COLORS, (void **)&web->bits, NULL, 0 );
+-    web->hdc = CreateCompatibleDC( NULL );
+-    if (!web->shared || !web->dib || !web->hdc)
+-    {
+-        ERR( "no memory for a picture of %dx%d.\n", web->width, web->height );
+-        free_picture( web );
+-        return;
++    struct web *web = context;
++    SIZE_T stride = width * 4;
++    BOOL post = FALSE;
++    RECT rect = *dirty;
++
++    EnterCriticalSection( &web->cs );
++    if (width != web->bits_width || height != web->bits_height)
++    {
++        free( web->bits );
++        web->bits = malloc( stride * height );
++        web->bits_width = web->bits ? width : 0;
++        web->bits_height = web->bits ? height : 0;
++        SetRect( &rect, 0, 0, width, height );
++    }
++    if (web->bits)
++    {
++        memcpy( web->bits + rect.top * stride, (const BYTE *)bits + rect.top * stride, (rect.bottom - rect.top) * stride );
++        post = !web->changed;
++        web->changed = TRUE;
+     }
+-    SelectObject( web->hdc, web->dib );
+-    web->first = TRUE;
+-    web->waiting = FALSE;
++    LeaveCriticalSection( &web->cs );
++    if (post) PostMessageW( main_hwnd, WM_APP_FRAME, web->id, 0 );
+ }
+ 
+ /* what the page shows now, when it changed, for the app to draw */
+ static void send_frame( struct web *web )
+ {
+-    DWORD count = web->width * web->height, i;
+     struct writer w = { 0 };
+-    HDC hdc;
+-
+-    if (!web->bits || web->waiting || web->settling) return;
+-    if (!(hdc = GetDCEx( web->hwnd, 0, DCX_CACHE ))) return;   /* with its child windows */
+-    BitBlt( web->hdc, 0, 0, web->width, web->height, hdc, 0, 0, SRCCOPY );
+-    ReleaseDC( web->hwnd, hdc );
+-    GdiFlush();
+-    for (i = 0; i < count; i++) web->bits[i] |= 0xff000000;
+-    if (!web->first && !memcmp( web->bits, web->shared, count * 4 )) return;
+-    memcpy( web->shared, web->bits, count * 4 );
+-    web->first = FALSE;
+-    web->waiting = TRUE;
+-    write_int( &w, web->width );
+-    write_int( &w, web->height );
+-    write_string( &w, web->section_name );
+-    send_to_app( MSG_FRAME, web->id, &w );
+-}
+-
+-/* ---- the viewport ---- */
+-
+-/* The width the page asks to be laid out in, as the phone's Internet Explorer reads it: @-ms-viewport in a style, the
+- * viewport meta tag ("device" for device-width), MobileOptimized; else the 1024 pixels of pages made for computers.
+- * Nothing yet while the page has no body. */
+-static const WCHAR viewport_script[] =
+-    L"(function(){var d=document,i,m,t,s=d.getElementsByTagName('style'),e=d.getElementsByTagName('meta');"
+-    L"if(!d.body)return '';"
+-    L"for(i=s.length-1;i>=0;i--){t=s[i].innerHTML||'';m=/@-ms-viewport\\s*\\{[^}]*?width\\s*:\\s*([\\w-]+)/i.exec(t);"
+-    L"if(m){if(/^device/i.test(m[1]))return 'device';if(parseInt(m[1],10)>0)return String(parseInt(m[1],10));}}"
+-    L"for(i=e.length-1;i>=0;i--){if(!/^viewport$/i.test(e[i].name||''))continue;t=e[i].content||'';"
+-    L"m=/(?:^|[\\s,;])width\\s*=\\s*([\\w-]+)/i.exec(t);"
+-    L"if(m){if(/^device/i.test(m[1]))return 'device';if(parseInt(m[1],10)>0)return String(parseInt(m[1],10));}"
+-    L"m=/initial-scale\\s*=\\s*([\\d.]+)/i.exec(t);if(m&&parseFloat(m[1])>0)return 'device/'+parseFloat(m[1]);}"
+-    L"for(i=0;i<e.length;i++)if(/^MobileOptimized$/i.test(e[i].name||'')&&parseInt(e[i].content,10)>0)"
+-    L"return String(parseInt(e[i].content,10));"
+-    L"return '1024';})()";
+-
+-static void apply_viewport( struct web *web )
+-{
+-    double width;
+-    BSTR str = NULL;
+-    int zoom;
+-
+-    if (FAILED(uwpweb_eval( web->view, viewport_script, FALSE, &str )) || !str || !str[0])
+-    {
+-        SysFreeString( str );
+-        if (web->settling && GetTickCount() - web->navigated > 3000) web->settling = FALSE;
+-        return;
+-    }
+-    /* a phone 480 pixels wide says it is 320 */
+-    if (!wcsncmp( str, L"device", 6 ))
+-    {
+-        width = web->width / 1.5;
+-        if (str[6] == '/') width /= wcstod( str + 7, NULL );
+-    }
+-    else width = wcstol( str, NULL, 10 );
+-    SysFreeString( str );
+-    width = min( max( width, 1 ), 10000 );
+-    zoom = min( max( (int)(web->width * 100.0 / width), 10 ), 1000 );
+-    if (web->settling || zoom != web->zoom)
+-    {
+-        TRACE( "%u: %d pixels wide, laid out in %d: zoom %d%%.\n", web->id, web->width, (int)width, zoom );
+-        web->zoom = zoom;
+-        uwpweb_set_zoom( web->view, zoom / 100.0 );
+-        web->settling = FALSE;
+-    }
+-}
+-
+-/* ---- input ---- */
+-
+-/* The desktop is not one the user sees, so the server takes no SendInput for it: Gecko's window gets the messages that the
+- * mouse and the keyboard would have sent it. The cursor's place and the keys' state are set too, as it asks for them. */
+-static void bring_to_front( struct web *web )
+-{
+-    if (GetForegroundWindow() != web->hwnd)
+-    {
+-        SetWindowPos( web->hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE );
+-        SetForegroundWindow( web->hwnd );
+-        uwpweb_focus( web->view );
+-    }
+-}
+-
+-/* moves the cursor, and sends the window under it (the one that has the button, while that is down) a mouse message */
+-static void mouse( struct web *web, UINT msg, int x, int y )
+-{
+-    HWND hwnd = web->pressed, child;
+-    POINT pt = { x, y };
++    SIZE_T size;
+ 
+-    ClientToScreen( web->hwnd, &pt );
+-    SetCursorPos( pt.x, pt.y );
+-    if (!hwnd || !IsWindow( hwnd ))
+-    {
+-        POINT at = { x, y };
+-        for (hwnd = web->hwnd; (child = ChildWindowFromPointEx( hwnd, at, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED )) && child != hwnd; hwnd = child)
+-            MapWindowPoints( hwnd, child, &at, 1 );
+-    }
+-    if (msg == WM_LBUTTONDOWN) web->pressed = hwnd;
+-    else if (msg == WM_LBUTTONUP) web->pressed = NULL;
+-    if (msg == WM_LBUTTONDOWN)
++    if (web->waiting) return;
++    EnterCriticalSection( &web->cs );
++    if (!web->changed || !web->bits) { LeaveCriticalSection( &web->cs ); return; }
++    size = (SIZE_T)web->bits_width * web->bits_height * 4;
++    if (!web->shared || web->shared_width != web->bits_width || web->shared_height != web->bits_height)
+     {
+-        /* as the system does for a button: mshtml activates Gecko with it */
+-        for (child = hwnd; child != web->hwnd && (child = GetAncestor( child, GA_PARENT ));)
++        free_picture( web );
++        swprintf( web->section_name, ARRAY_SIZE(web->section_name), L"Local\\PogueWeb.%lu.%u.%u", GetCurrentProcessId(),
++                  web->id, ++web->generation );
++        web->section = CreateFileMappingW( INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, size, web->section_name );
++        if (web->section) web->shared = MapViewOfFile( web->section, FILE_MAP_WRITE, 0, 0, size );
++        web->shared_width = web->bits_width;
++        web->shared_height = web->bits_height;
++        if (!web->shared)
+         {
+-            POINT at = pt;
+-            ScreenToClient( child, &at );
+-            SendMessageTimeoutW( child, WM_PARENTNOTIFY, WM_LBUTTONDOWN, MAKELPARAM( at.x, at.y ), SMTO_NORMAL, 1000, NULL );
++            ERR( "no memory for a picture of %ux%u.\n", web->bits_width, web->bits_height );
++            free_picture( web );
++            LeaveCriticalSection( &web->cs );
++            return;
+         }
+     }
+-    ScreenToClient( hwnd, &pt );
+-    PostMessageW( hwnd, msg, web->pressed ? MK_LBUTTON : 0, MAKELPARAM( pt.x, pt.y ) );
+-}
+-
+-static HWND focus_window( struct web *web )
+-{
+-    GUITHREADINFO info = { .cbSize = sizeof(info) };
+-    HWND child;
+-
+-    if (GetGUIThreadInfo( 0, &info ) && info.hwndFocus && IsChild( web->hwnd, info.hwndFocus )) return info.hwndFocus;
+-    for (info.hwndFocus = web->hwnd; (child = GetWindow( info.hwndFocus, GW_CHILD )); info.hwndFocus = child) ;
+-    return info.hwndFocus;
+-}
+-
+-/* scrolls what is under the finger: the innermost element that can go that way, else the page. Without dx and dy: whether
+- * anything there scrolls */
+-static BOOL pan( struct web *web, POINT pt, int dx, int dy )
+-{
+-    static const WCHAR script[] =
+-        L"(function(x,y,dx,dy){var d=document,z=%d/100,e=d.elementFromPoint(x/z,y/z),r=d.documentElement,b=d.body,s,"
+-        L"ask=!dx&&!dy,did=false;dx/=z;dy/=z;"
+-        L"for(;e&&e!==r&&e!==b;e=e.parentNode){if(e.nodeType!==1)continue;s=window.getComputedStyle(e,null);"
+-        L"var h=e.scrollWidth>e.clientWidth+1&&/auto|scroll/.test(s.overflowX),v=e.scrollHeight>e.clientHeight+1&&/auto|scroll/.test(s.overflowY);"
+-        L"if(!h&&!v)continue;if(ask)return 1;var l=e.scrollLeft,t=e.scrollTop;"
+-        L"if(h)e.scrollLeft=l+dx;if(v)e.scrollTop=t+dy;if(e.scrollLeft!==l||e.scrollTop!==t)return 1;}"
+-        L"if(ask){if(/hidden/.test(window.getComputedStyle(r,null).overflow)||(b&&/hidden/.test(window.getComputedStyle(b,null).overflow)))return 0;"
+-        L"return Math.max(r.scrollHeight,b?b.scrollHeight:0)>window.innerHeight+1||Math.max(r.scrollWidth,b?b.scrollWidth:0)>window.innerWidth+1?1:0;}"
+-        L"window.scrollBy(dx,dy);return 1;})(%d,%d,%d,%d)";
+-    WCHAR code[ARRAY_SIZE(script) + 80];
+-    BSTR str = NULL;
+-    BOOL ret;
+-
+-    swprintf( code, ARRAY_SIZE(code), script, web->zoom ? web->zoom : 100, (int)pt.x, (int)pt.y, dx, dy );
+-    ret = SUCCEEDED(uwpweb_eval( web->view, code, FALSE, &str )) && str && str[0] == '1';
+-    SysFreeString( str );
+-    return ret;
+-}
+-
+-static void flush_pan( struct web *web )
+-{
+-    if (!web->pan_x && !web->pan_y) return;
+-    pan( web, web->start, web->pan_x, web->pan_y );
+-    web->pan_x = web->pan_y = 0;
++    memcpy( web->shared, web->bits, size );
++    web->changed = FALSE;
++    LeaveCriticalSection( &web->cs );
++    web->waiting = TRUE;
++    write_int( &w, web->shared_width );
++    write_int( &w, web->shared_height );
++    write_string( &w, web->section_name );
++    send_to_app( MSG_FRAME, web->id, &w );
+ }
+ 
+-/* A finger drags what scrolls under it, and otherwise is a mouse's left button: where something scrolls the button waits
+- * until the finger lifts without having moved. */
+-static void pointer( struct web *web, UINT32 kind, int x, int y, int delta )
+-{
+-    POINT pt = { x, y };
+-
+-    switch (kind)
+-    {
+-    case 0:
+-        if (web->touch == TOUCH_PENDING && (abs( x - web->start.x ) > 10 || abs( y - web->start.y ) > 10))
+-        {
+-            web->touch = TOUCH_PANNING;
+-            web->last = web->start;
+-        }
+-        if (web->touch == TOUCH_PANNING)
+-        {
+-            web->pan_x += web->last.x - x;   /* scrolled with the next frame */
+-            web->pan_y += web->last.y - y;
+-            web->last = pt;
+-        }
+-        else if (web->touch != TOUCH_PENDING) mouse( web, WM_MOUSEMOVE, x, y );
+-        break;
+-    case 1:
+-        bring_to_front( web );
+-        mouse( web, WM_MOUSEMOVE, x, y );
+-        web->start = web->last = pt;
+-        if (pan( web, pt, 0, 0 )) web->touch = TOUCH_PENDING;
+-        else
+-        {
+-            web->touch = TOUCH_PRESSED;
+-            mouse( web, WM_LBUTTONDOWN, x, y );
+-        }
+-        break;
+-    case 2:
+-        if (web->touch == TOUCH_PENDING)
+-        {
+-            mouse( web, WM_LBUTTONDOWN, web->start.x, web->start.y );
+-            mouse( web, WM_LBUTTONUP, web->start.x, web->start.y );
+-        }
+-        else if (web->touch == TOUCH_PRESSED)
+-            mouse( web, WM_LBUTTONUP, x, y );
+-        else flush_pan( web );
+-        web->touch = TOUCH_NONE;
+-        break;
+-    case 3:
+-        web->start = pt;
+-        pan( web, pt, 0, -delta );
+-        break;
+-    }
+-}
++/* ---- input ---- */
+ 
++/* nobody types in this window station: what the app gets goes straight to the web view's window, whose thread shares this
++ * one's state of the keys */
+ static void key( struct web *web, UINT32 vk, BOOL down )
+ {
+     LPARAM lparam = 1 | (MapVirtualKeyW( vk, MAPVK_VK_TO_VSC ) << 16);
+     BYTE state[256];
+ 
+     vk &= 0xff;
+-    bring_to_front( web );
+     if (GetKeyboardState( state ))
+     {
+         state[vk] = down ? 0x80 : 0;
+@@ -745,53 +517,67 @@
+     }
+     if ((vk >= VK_PRIOR && vk <= VK_DOWN) || vk == VK_INSERT || vk == VK_DELETE) lparam |= KF_EXTENDED << 16;
+     if (!down) lparam |= (LPARAM)(KF_REPEAT | KF_UP) << 16;
+-    PostMessageW( focus_window( web ), down ? WM_KEYDOWN : WM_KEYUP, vk, lparam );
++    uwpweb_send_input( web->view, down ? WM_KEYDOWN : WM_KEYUP, vk, lparam );
+ }
+ 
+-static void character( struct web *web, WCHAR ch )
++static void touch( struct web *web, struct reader *r )
+ {
+-    bring_to_front( web );
+-    PostMessageW( focus_window( web ), WM_CHAR, ch, 1 );
++    struct uwpweb_touch touches[10] = {{ 0 }};
++    UINT32 i, count = read_int( r );
++
++    count = min( count, ARRAY_SIZE(touches) );
++    for (i = 0; i < count; i++)
++    {
++        touches[i].id = read_int( r );
++        touches[i].x = (int)read_int( r );
++        touches[i].y = (int)read_int( r );
++        touches[i].width = touches[i].height = 10;
++    }
++    uwpweb_send_touch( web->view, touches, count );
+ }
+ 
+ /* ---- web views ---- */
+ 
+ static void create_web( UINT32 id, int width, int height, BOOL scripts )
+ {
++    struct uwpweb_options options = { .phone = TRUE, .frame = take_frame };
+     struct web *web;
+     RECT rect;
+-    UINT32 script_id;
+ 
+     if (find_web( id ) || !(web = calloc( 1, sizeof(*web) ))) return;
+     web->id = id;
+     web->width = min( max( width, 1 ), 4096 );
+     web->height = min( max( height, 1 ), 4096 );
+-    web->dialogs_iface.lpVtbl = &dialogs_vtbl;
++    InitializeCriticalSection( &web->cs );
+     list_add_tail( &webs, &web->entry );
+     web->hwnd = CreateWindowExW( 0, L"UWPWebHost", NULL, WS_POPUP | WS_VISIBLE, 0, 0, web->width, web->height,
+                                  NULL, NULL, GetModuleHandleW( NULL ), NULL );
+-    if (!(web->view = uwpweb_create( web->hwnd, web_event, web )))
++    if (!(web->view = uwpweb_create_ex( web->hwnd, web_event, web, &options )))
+     {
+         ERR( "no web view.\n" );
+         return;
+     }
++    AttachThreadInput( GetCurrentThreadId(), GetWindowThreadProcessId( uwpweb_get_window( web->view ), NULL ), TRUE );
++    uwpweb_set_scale( web->view, 1.5 );   /* a phone 480 pixels wide says it is 320 */
+     uwpweb_set_resource_callback( web->view, resource, web );
+     uwpweb_set_script_enabled( web->view, scripts );
+-    uwpweb_add_host_object( web->view, L"__pogueDialogs", &web->dialogs_iface, TRUE );
+-    uwpweb_add_document_script( web->view, dialogs_script, &script_id );
+     SetRect( &rect, 0, 0, web->width, web->height );
+     uwpweb_set_bounds( web->view, &rect, TRUE );
+-    make_picture( web );
+ }
+ 
+-/* (the structure stays: its page's scripts may still hold the dialogs' object) */
++/* (the structure stays: the engine's thread may be giving it a last picture) */
+ static void destroy_web( struct web *web )
+ {
+     list_remove( &web->entry );
+     if (web->view) uwpweb_destroy( web->view );
+     web->view = NULL;
++    EnterCriticalSection( &web->cs );
+     free_picture( web );
+-    ShowWindow( web->hwnd, SW_HIDE );   /* its child is destroyed later, by the browser thread */
++    free( web->bits );
++    web->bits = NULL;
++    web->bits_width = web->bits_height = 0;
++    LeaveCriticalSection( &web->cs );
++    ShowWindow( web->hwnd, SW_HIDE );   /* its child is destroyed later, by its own thread */
+ }
+ 
+ static void resize_web( struct web *web, int width, int height )
+@@ -806,8 +592,6 @@
+     SetWindowPos( web->hwnd, 0, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE );
+     SetRect( &rect, 0, 0, width, height );
+     uwpweb_set_bounds( web->view, &rect, TRUE );
+-    make_picture( web );
+-    if (web->zoom) apply_viewport( web );
+ }
+ 
+ static void send_result( UINT32 web, UINT32 request, HRESULT hr, const WCHAR *text )
+@@ -819,12 +603,40 @@
+     send_to_app( MSG_RESULT, web, &w );
+ }
+ 
++static void send_cookies( struct web *web, UINT32 request, const WCHAR *url )
++{
++    struct uwpweb_cookie *cookies = NULL;
++    struct writer text = { 0 };
++    UINT32 count = 0, i;
++    WCHAR numbers[80];
++    HRESULT hr = uwpweb_get_cookies( web->view, url, &cookies, &count );
++
++    for (i = 0; i < count; i++)
++    {
++        const WCHAR *parts[] = { cookies[i].name, cookies[i].value, cookies[i].domain, cookies[i].path };
++        UINT j;
++        for (j = 0; j < ARRAY_SIZE(parts); j++)
++        {
++            write_bytes( &text, parts[j], wcslen( parts[j] ) * sizeof(WCHAR) );
++            write_bytes( &text, L"\t", sizeof(WCHAR) );
++        }
++        swprintf( numbers, ARRAY_SIZE(numbers), L"%.0f\t%u\n", cookies[i].expires, (cookies[i].secure ? 1 : 0) | (cookies[i].http_only ? 2 : 0) );
++        write_bytes( &text, numbers, wcslen( numbers ) * sizeof(WCHAR) );
++    }
++    write_bytes( &text, L"", sizeof(WCHAR) );
++    uwpweb_free_cookies( cookies, count );
++    send_result( web->id, request, hr, (WCHAR *)text.data );
++    free( text.data );
++}
++
+ static void handle_message( struct message *msg )
+ {
+     struct reader r = { msg->data, msg->data + msg->header.size };
+     struct web *web = find_web( msg->header.web );
+     WCHAR *a, *b, **args;
+     UINT32 request, count, i, x, y;
++    static struct web fetcher;
++    struct writer w = { 0 };
+     BSTR str = NULL;
+     HRESULT hr;
+ 
+@@ -839,6 +651,11 @@
+         a = read_string( &r );
+         lstrcpynW( package_folder, a, ARRAY_SIZE(package_folder) );
+         free( a );
++        x = webengine_available();
++        write_int( &w, x );
++        send_to_app( MSG_READY, 0, &w );
++        /* without one, opening a page has it fetched for the next time */
++        if (!x) uwpweb_create( main_hwnd, web_event, &fetcher );
+         return;
+     }
+     if (msg->header.type == MSG_CREATE)
+@@ -851,7 +668,7 @@
+     if (!web || !web->view)
+     {
+         /* the app may be waiting for a result */
+-        if (msg->header.type == MSG_INVOKE || msg->header.type == MSG_EVAL)
++        if (msg->header.type == MSG_INVOKE || msg->header.type == MSG_EVAL || msg->header.type == MSG_COOKIES || msg->header.type == MSG_CLEAR)
+             send_result( msg->header.web, read_int( &r ), E_FAIL, NULL );
+         return;
+     }
+@@ -902,21 +719,40 @@
+         free( a );
+         SysFreeString( str );
+         break;
+-    case MSG_POINTER:
+-        i = read_int( &r );
++    case MSG_WHEEL:
+         x = read_int( &r );
+         y = read_int( &r );
+-        pointer( web, i, x, y, read_int( &r ) );
++        i = read_int( &r );
++        if (read_int( &r )) uwpweb_pinch( web->view, (int)x, (int)y, (int)i > 0 ? 1.25 : 0.8 );
++        else
++        {
++            POINT pt = { (int)x, (int)y };
++            ClientToScreen( web->hwnd, &pt );
++            uwpweb_send_input( web->view, WM_MOUSEWHEEL, MAKEWPARAM( 0, (int)i ), MAKELPARAM( pt.x, pt.y ) );
++        }
++        break;
++    case MSG_TOUCH:
++        touch( web, &r );
++        break;
++    case MSG_COOKIES:
++        request = read_int( &r );
++        a = read_string( &r );
++        send_cookies( web, request, a );
++        free( a );
++        break;
++    case MSG_CLEAR:
++        request = read_int( &r );
++        send_result( web->id, request, uwpweb_clear_data( web->view, read_int( &r ) ), NULL );
+         break;
+     case MSG_KEY:
+         x = read_int( &r );
+         key( web, x, read_int( &r ) );
+         break;
+     case MSG_CHAR:
+-        character( web, read_int( &r ) );
++        uwpweb_send_input( web->view, WM_CHAR, read_int( &r ), 1 );
+         break;
+     case MSG_FOCUS:
+-        bring_to_front( web );
++        uwpweb_focus( web->view );
+         break;
+     case MSG_BACK:
+         uwpweb_go_back( web->view );
+@@ -929,13 +765,14 @@
+         break;
+     case MSG_DRAWN:
+         web->waiting = FALSE;
++        send_frame( web );
+         break;
+     }
+ }
+ 
+ static LRESULT CALLBACK main_wndproc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
+ {
+-    struct web *web, *next;
++    struct web *web;
+ 
+     switch (msg)
+     {
+@@ -947,19 +784,8 @@
+         if ((web = find_web( wparam )) && web->view) uwpweb_navigate( web->view, (WCHAR *)lparam, NULL, NULL, NULL, 0 );
+         free( (void *)lparam );
+         return 0;
+-    case WM_TIMER:
+-        LIST_FOR_EACH_ENTRY_SAFE( web, next, &webs, struct web, entry )
+-        {
+-            if (!web->view) continue;
+-            if (wparam == TIMER_FRAME)
+-            {
+-                if (web->settling) apply_viewport( web );
+-                flush_pan( web );
+-                send_frame( web );
+-            }
+-            /* pages change their viewport too (FIFA 14's does with each of its screens) */
+-            else if (web->zoom && !web->waiting) apply_viewport( web );
+-        }
++    case WM_APP_FRAME:
++        if ((web = find_web( wparam ))) send_frame( web );
+         return 0;
+     }
+     return DefWindowProcW( hwnd, msg, wparam, lparam );
+@@ -967,9 +793,7 @@
+ 
+ int WINAPI wWinMain( HINSTANCE instance, HINSTANCE prev, WCHAR *cmdline, int show )
+ {
+-    static const WCHAR emulation[] = L"Software\\Microsoft\\Internet Explorer\\Main\\FeatureControl\\FEATURE_BROWSER_EMULATION";
+     WNDCLASSW cls = { 0 };
+-    DWORD mode = 10001;   /* the phone's Internet Explorer 10 */
+     MSG msg;
+ 
+     InitializeCriticalSection( &questions_cs );
+@@ -977,7 +801,6 @@
+     in = GetStdHandle( STD_INPUT_HANDLE );
+     out = GetStdHandle( STD_OUTPUT_HANDLE );
+     if (GetFileType( in ) != FILE_TYPE_PIPE) return 1;   /* only the phone runtime starts it */
+-    RegSetKeyValueW( HKEY_CURRENT_USER, emulation, L"uwpwebhost.exe", REG_DWORD, &mode, sizeof(mode) );
+     OleInitialize( NULL );
+     cls.lpfnWndProc = DefWindowProcW;
+     cls.hInstance = instance;
+@@ -987,8 +810,6 @@
+     cls.lpszClassName = L"UWPWebHostMain";
+     RegisterClassW( &cls );
+     main_hwnd = CreateWindowW( L"UWPWebHostMain", NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, instance, NULL );
+-    SetTimer( main_hwnd, TIMER_FRAME, 33, NULL );
+-    SetTimer( main_hwnd, TIMER_VIEWPORT, 500, NULL );
+     CloseHandle( CreateThread( NULL, 0, reader_thread, NULL, 0, NULL ) );
+     while (GetMessageW( &msg, NULL, 0, 0 ))
+     {
+diff --git a/programs/uwpwebhost/Makefile.in b/programs/uwpwebhost/Makefile.in
+--- a/programs/uwpwebhost/Makefile.in
++++ b/programs/uwpwebhost/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = uwpwebhost.exe
+-IMPORTS   = uwpweb uuid ole32 oleaut32 shlwapi user32 gdi32 advapi32
++IMPORTS   = uwpweb pogueweb uuid ole32 oleaut32 shlwapi user32
+ 
+ EXTRADLLFLAGS = -mwindows -municode
+ 
+diff --git a/dlls/uwpweb/engine.c b/dlls/uwpweb/engine.c
+--- a/dlls/uwpweb/engine.c
++++ b/dlls/uwpweb/engine.c
+@@ -57,7 +57,7 @@
+     M_CREATE = 100, M_SIZE, M_NAVIGATE, M_NAVIGATE_STRING, M_EVAL, M_INVOKE, M_ADD_SCRIPT, M_REMOVE_SCRIPT, M_POST_MESSAGE,
+     M_ADD_HOST, M_REMOVE_HOST, M_HISTORY, M_RELOAD, M_STOP, M_BACKGROUND, M_SCRIPT_ENABLED, M_ZOOM, M_FOCUS, M_CAPTURE,
+     M_MOUSE, M_TOUCH, M_KEY, M_IME, M_FRAME_DONE, M_MAP_HOST, M_INTERCEPT, M_COOKIES, M_CLIPBOARD, M_PAD, M_SETTINGS,
+-    M_CLEAR_DATA, M_JS_OBJECT, M_EXIT_FULLSCREEN, M_USER_AGENT, M_EDIT, M_DEVTOOLS, M_PRINT_PDF, M_MUTE, M_DRAG,
++    M_CLEAR_DATA, M_JS_OBJECT, M_EXIT_FULLSCREEN, M_USER_AGENT, M_EDIT, M_DEVTOOLS, M_PRINT_PDF, M_MUTE, M_DRAG, M_PINCH,
+ };
+ 
+ enum   /* from the page */
+@@ -103,6 +103,7 @@
+     uwpweb_resource_callback resource;
+     void *resource_context;
+     uwpweb_extra_callback extra;
++    uwpweb_frame_callback frame;
+     BOOL watch_keys;                /* the app sees keys first */
+     BOOL eat_char;                  /* and took the last: its character isn't the page's */
+     double fixed_scale;
+@@ -1509,6 +1510,7 @@
+     {
+         GdiFlush();
+         webengine_read_shared( web->page, offset + (UINT64)y * width * 4, web->bits + (SIZE_T)y * width * 4, h * width * 4 );
++        if (web->frame) web->frame( web->context, web->bits, width, height, &rect );
+     }
+     LeaveCriticalSection( &web->cs );
+     InvalidateRect( web->hwnd, &rect, FALSE );
+@@ -2593,6 +2595,7 @@
+     web->in_private = options && options->in_private;
+     web->phone = options && options->phone;
+     web->extra = options ? options->extra : NULL;
++    web->frame = options ? options->frame : NULL;
+     web->IDropTarget_iface.lpVtbl = &drop_vtbl;
+     list_init( &web->scripts );
+     list_init( &web->hosts );
+@@ -3200,6 +3203,17 @@
+     else free( w.data );
+ }
+ 
++void engine_pinch( struct uwpweb *web, int x, int y, double factor )
++{
++    struct webengine_writer w = { 0 };
++
++    if (!web) return;
++    webengine_put_u32( &w, x );
++    webengine_put_u32( &w, y );
++    webengine_put_f64( &w, factor );
++    post( web, M_PINCH, &w );
++}
++
+ void engine_send_input( struct uwpweb *web, UINT msg, WPARAM wparam, LPARAM lparam )
+ {
+     if (web && !web->destroyed && web->hwnd) SendMessageW( web->hwnd, msg, wparam, lparam );
+diff --git a/dlls/uwpweb/engine.h b/dlls/uwpweb/engine.h
+--- a/dlls/uwpweb/engine.h
++++ b/dlls/uwpweb/engine.h
+@@ -62,6 +62,7 @@
+ void engine_set_muted( struct uwpweb *web, BOOL muted );
+ void engine_exit_full_screen( struct uwpweb *web );
+ void engine_send_touch( struct uwpweb *web, const struct uwpweb_touch *touches, UINT32 count );
++void engine_pinch( struct uwpweb *web, int x, int y, double factor );
+ void engine_send_input( struct uwpweb *web, UINT msg, WPARAM wparam, LPARAM lparam );
+ BOOL engine_gamepad( struct uwpweb *web, WORD buttons, short lx, short ly, short rx, short ry );
+ HRESULT engine_drag( struct uwpweb *web, enum uwpweb_drag how, IDataObject *data, DWORD keys, POINT pt, DWORD *effect );
+diff --git a/dlls/uwpweb/main.c b/dlls/uwpweb/main.c
+--- a/dlls/uwpweb/main.c
++++ b/dlls/uwpweb/main.c
+@@ -330,6 +330,11 @@
+     engine_send_touch( web, touches, count );
+ }
+ 
++void WINAPI uwpweb_pinch( struct uwpweb *web, int x, int y, double factor )
++{
++    if (!gecko) engine_pinch( web, x, y, factor );
++}
++
+ void WINAPI uwpweb_send_input( struct uwpweb *web, UINT msg, WPARAM wparam, LPARAM lparam )
+ {
+     if (gecko) return;
+diff --git a/dlls/uwpweb/uwpweb.spec b/dlls/uwpweb/uwpweb.spec
+--- a/dlls/uwpweb/uwpweb.spec
++++ b/dlls/uwpweb/uwpweb.spec
+@@ -15,6 +15,7 @@
+ @ stdcall uwpweb_set_muted(ptr long)
+ @ stdcall uwpweb_exit_full_screen(ptr)
+ @ stdcall uwpweb_send_touch(ptr ptr long)
++@ stdcall uwpweb_pinch(ptr long long double)
+ @ stdcall uwpweb_send_input(ptr long long long)
+ @ stdcall uwpweb_set_bounds(ptr ptr long)
+ @ stdcall uwpweb_get_window(ptr)
+diff --git a/include/wine/uwpweb.h b/include/wine/uwpweb.h
+--- a/include/wine/uwpweb.h
++++ b/include/wine/uwpweb.h
+@@ -118,6 +118,9 @@
+ 
+ typedef void (*uwpweb_extra_callback)( void *context, UINT32 type, UINT32 id, const void *data, UINT32 size );
+ 
++/* every new picture (BGRA, from the top) and what changed in it, on another thread, for web views nobody sees */
++typedef void (*uwpweb_frame_callback)( void *context, const void *bits, UINT32 width, UINT32 height, const RECT *dirty );
++
+ /* what a web view is made with, all optional */
+ struct uwpweb_options
+ {
+@@ -125,6 +128,7 @@
+     BOOL in_private;          /* nothing is kept; profile is then only a name */
+     BOOL phone;               /* laid out as on a phone: the viewport tag, pinch zoom, MSPointer events */
+     uwpweb_extra_callback extra;   /* the WebView2 runtime's messages (webengine/webview2.js), 300 and up */
++    uwpweb_frame_callback frame;
+ };
+ 
+ struct uwpweb_cookie
+@@ -207,6 +211,8 @@
+  * composition controller): touches in the web view's pixels; every contact still down each time */
+ struct uwpweb_touch { UINT32 id; double x, y, width, height, pressure; };
+ void WINAPI uwpweb_send_touch( struct uwpweb *web, const struct uwpweb_touch *touches, UINT32 count );
++/* pinches the page larger or smaller around a point, where it lets itself (a phone's page) */
++void WINAPI uwpweb_pinch( struct uwpweb *web, int x, int y, double factor );
+ /* a mouse or key message as a window gets it, its position in the web view's pixels */
+ void WINAPI uwpweb_send_input( struct uwpweb *web, UINT msg, WPARAM wparam, LPARAM lparam );
+ /* for the WebView2 runtime: messages of its own to the page, and answers to the page's */

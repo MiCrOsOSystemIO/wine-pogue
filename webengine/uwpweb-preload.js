@@ -280,6 +280,14 @@ if (!start.top) document.addEventListener('DOMContentLoaded', () => tell('loaded
 for (const type of ['copy', 'cut']) window.addEventListener(type, () => tell('copied'), true);
 for (const type of ['pointerdown', 'keydown']) window.addEventListener(type, e => { if (e.isTrusted) tell('gesture'); }, true);
 
+/* how much larger a phone's page is shown, by its viewport or two fingers */
+if (start.phone && start.top) {
+  let told = 0;
+  const pinched = () => { const s = visualViewport.scale; if (s !== told) tell('pinched', told = s); };
+  visualViewport.addEventListener('resize', pinched);
+  for (const type of ['DOMContentLoaded', 'load']) window.addEventListener(type, pinched);
+}
+
 /* the first or last thing the Tab key stops at */
 const stops = () => [...document.querySelectorAll('a[href],button,input:not([type=hidden]),select,textarea,summary,[tabindex],[contenteditable=true],iframe,video[controls],audio[controls]')].filter(e => !e.disabled && e.tabIndex >= 0 && (!e.checkVisibility || e.checkVisibility({ checkVisibilityCSS: true })));
 function edge(last) { const list = stops(), e = list[last ? list.length - 1 : 0]; if (e) e.focus({ focusVisible: true }); }

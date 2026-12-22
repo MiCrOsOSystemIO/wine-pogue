@@ -5,6 +5,7 @@ const { BrowserWindow, ClipboardItem, ipcMain, clipboard } = require('electron')
 const fs = require('fs');
 const path = require('path');
 const { S_OK, S_FALSE, E_FAIL } = require('./wire.js');
+const phone = require('./phone.js');
 const sessions = require('./sessions.js');
 
 const M = {   // from the app
@@ -12,7 +13,7 @@ const M = {   // from the app
   POST_MESSAGE: 108, ADD_HOST: 109, REMOVE_HOST: 110, HISTORY: 111, RELOAD: 112, STOP: 113, BACKGROUND: 114, SCRIPT_ENABLED: 115,
   ZOOM: 116, FOCUS: 117, CAPTURE: 118, MOUSE: 119, TOUCH: 120, KEY: 121, IME: 122, FRAME_DONE: 123, MAP_HOST: 124, INTERCEPT: 125,
   COOKIES: 126, CLIPBOARD: 127, PAD: 128, SETTINGS: 129, CLEAR_DATA: 130, JS_OBJECT: 131, EXIT_FULLSCREEN: 132, USER_AGENT: 133,
-  EDIT: 134, DEVTOOLS: 135, PRINT_PDF: 136, MUTE: 137, DRAG: 138,
+  EDIT: 134, DEVTOOLS: 135, PRINT_PDF: 136, MUTE: 137, DRAG: 138, PINCH: 139,
 };
 const E = {   // to the app
   NAV_STARTING: 200, CONTENT_LOADING: 201, DOM_LOADED: 202, COMPLETED: 203, NOTIFY: 204, WEB_MESSAGE: 205, NEW_WINDOW: 206,
@@ -143,7 +144,7 @@ class Page {
       webPreferences: {
         offscreen: true, sandbox: true, contextIsolation: true, nodeIntegration: false, nodeIntegrationInSubFrames: true,
         preload: path.join(__dirname, 'uwpweb-preload.js'), backgroundThrottling: false, ...(popup ? {} : { session: this.session }),
-        javascript: this.javascript, spellcheck: false, disableDialogs: true, webviewTag: false, zoomFactor: this.scale,
+        javascript: this.javascript, spellcheck: false, disableDialogs: true, webviewTag: false, zoomFactor: this.phone ? 1 : this.scale,
         plugins: true, disableHtmlFullscreenWindowResize: true,
       },
     };
@@ -189,9 +190,10 @@ class Page {
   /* phones lay pages out by their viewport tag and pinch them larger */
   metrics() {
     if (!this.phone) return;
+    /* (pictures come in the view's own size whatever the device's scale is, so phone.js makes the pages larger) */
     const [width, height] = this.win.getContentSize();
     this.command('Emulation.setDeviceMetricsOverride', {
-      width: Math.round(width / this.scale), height: Math.round(height / this.scale), deviceScaleFactor: this.scale, mobile: true,
+      width: 0, height: 0, deviceScaleFactor: 1, mobile: true,
       screenWidth: Math.round(width / this.scale), screenHeight: Math.round(height / this.scale),
     });
   }
@@ -319,6 +321,8 @@ class Page {
   /* every request of the page (webRequest): a new document's is held until the app has said whether it may go there */
   request(d, callback) {
     const frame = d.resourceType === 'subFrame';
+    /* a phone's apps signed in there: Microsoft's account servers are never contacted */
+    if (this.phone && /^https?:\/\/([^/?#]*@)?login\.live\.com\.?([:/?#]|$)/i.test(d.url)) { callback({ cancel: true }); return; }
     if (this.quiet || (d.resourceType !== 'mainFrame' && !frame)) { callback({}); return; }
     this.channel.call(E.NAV_STARTING, w => w.str(this.url(d.url)).u32(frame ? 1 : 0).u32(this.navigation).u32(this.gesture ? 1 : 0).u32(this.asked === d.id ? 1 : 0)).then(({ status }) => {
       if (!frame) this.asked = d.id;     // asked again: redirected
@@ -372,7 +376,7 @@ class Page {
 
   initFor(event) {
     const main = event.senderFrame && !event.senderFrame.parent;
-    return { scripts: [...this.scripts.values()], hosts: [...this.hosts], phone: this.phone, top: main, touch: this.touch, scale: this.scale };
+    return { scripts: [...(this.phone ? [phone.script(this.scale)] : []), ...this.scripts.values()], hosts: [...this.hosts], phone: this.phone, top: main, touch: this.touch, scale: this.scale };
   }
 
   /* something for the page's own script world: a promise of { value } or { failed, text } */
@@ -409,6 +413,7 @@ class Page {
       case 'notify': this.channel.post(E.NOTIFY, w => w.str(this.url(url)).str(args[0])); break;
       case 'message': this.channel.post(E.WEB_MESSAGE, w => w.str(this.url(url)).str(args[0]).u32(args[1] === null ? 0 : 1).str(args[1])); break;
       case 'close': this.channel.post(E.CLOSE); break;
+      case 'pinched': this.pinched = args[0]; this.channel.log(0, `shown ${args[0]} times as large`); break;
       case 'loaded': if (!this.quiet && event.senderFrame && event.senderFrame.parent) {
         this.channel.post(E.DOM_LOADED, w => w.str(this.url(url)).u32(1).u32(this.navigation));
         this.channel.post(E.COMPLETED, w => w.str(this.url(url)).u32(1).u32(this.navigation).u32(1).u32(200));
@@ -481,6 +486,7 @@ class Page {
       for (const host of LOCAL_HOSTS) list.push({ urlPattern: `http*://${host}/*` });
       if (this.extraPatterns) list.push(...this.extraPatterns());
     }
+    if (this.phone) list.push({ urlPattern: '*', resourceType: 'Stylesheet', requestStage: 'Response' });
     this.patternList = list;
     this.command('Fetch.enable', { patterns: list });
     this.command('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
@@ -495,7 +501,21 @@ class Page {
     }
   }
 
+  /* a phone's style sheets, in today's words (phone.js) */
+  async styles(p, session) {
+    const type = (p.responseHeaders || []).find(h => h.name.toLowerCase() === 'content-type');
+    const got = p.responseErrorReason || p.responseStatusCode !== 200 ? null : await this.command('Fetch.getResponseBody', { requestId: p.requestId }, session);
+    const charset = type && /charset=["']?([\w-]+)/i.exec(type.value), bytes = got && Buffer.from(got.body, got.base64Encoded ? 'base64' : 'utf8');
+    if (!got || !bytes.includes('-ms-')) { await this.command('Fetch.continueRequest', { requestId: p.requestId }, session); return; }
+    let text;
+    try { text = new TextDecoder(charset ? charset[1] : 'utf-8').decode(bytes); } catch (e) { text = bytes.toString('utf8'); }
+    const headers = p.responseHeaders.filter(h => !/^content-(type|length|encoding)$/i.test(h.name));
+    headers.push({ name: 'content-type', value: 'text/css; charset=utf-8' });
+    await this.command('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: 200, responseHeaders: headers, body: Buffer.from(phone.translate(text)).toString('base64') }, session);
+  }
+
   async paused(p, session) {
+    if (p.responseStatusCode || p.responseErrorReason) { await this.styles(p, session); return; }
     const url = p.request.url, host = (/^https?:\/\/(?:[^/?#]*@)?([^/:?#]*)/i.exec(url) || [])[1];
     const fulfil = (status, headers, body, phrase) => this.command('Fetch.fulfillRequest', {
       requestId: p.requestId, responseCode: status, body: body && body.length ? body.toString('base64') : undefined,
@@ -585,8 +605,10 @@ class Page {
       case M.SIZE: {
         const width = Math.max(1, r.u32()), height = Math.max(1, r.u32()), visible = !!r.u32(), scale = r.f64() || 1;
         const [w, h] = this.win.getContentSize();
-        if (scale !== this.scale) { this.scale = scale; this.applyZoom(); }
-        if (w !== width || h !== height) { this.win.setContentSize(width, height); this.metrics(); }
+        const scaled = scale !== this.scale;
+        if (scaled) { this.scale = scale; this.applyZoom(); }
+        if (w !== width || h !== height) this.win.setContentSize(width, height);
+        if (scaled || w !== width || h !== height) this.metrics();
         if (visible !== this.visible) { this.visible = visible; if (visible) { c.startPainting(); c.invalidate(); } else c.stopPainting(); }
         break;
       }
@@ -618,6 +640,7 @@ class Page {
       case M.CAPTURE: { const jpeg = !!r.u32(); return c.capturePage().then(image => this.channel.reply(id, image.isEmpty() ? E_FAIL : S_OK, w => w.bytes(image.isEmpty() ? Buffer.alloc(0) : jpeg ? image.toJPEG(90) : image.toPNG()))); }
       case M.MOUSE: this.mouse(r); break;
       case M.TOUCH: this.touches(r); break;
+      case M.PINCH: this.pinch(r.i32(), r.i32(), r.f64()); break;
       case M.KEY: this.after(() => this.key(r)); break;
       case M.IME: {
         const kind = r.u32(), text = r.str(), start = r.u32(), end = r.u32();
@@ -662,7 +685,7 @@ class Page {
         const type = ['dragEnter', 'dragOver', 'dragCancel', 'drop'][r.u32()], x = r.i32(), y = r.i32(), flags = r.u32(), mask = r.u32();
         const items = Array.from({ length: r.u32() }, () => ({ mimeType: r.str(), data: r.str() })), files = Array.from({ length: r.u32() }, () => r.str());
         if (type === 'dragEnter') this.outside = { items, files, dragOperationsMask: mask };
-        if (this.outside) this.command('Input.dispatchDragEvent', { type, x: x / this.pointScale(), y: y / this.pointScale(), data: this.outside, modifiers: devModifiers(flags) });
+        if (this.outside) this.command('Input.dispatchDragEvent', { type, x: x, y: y, data: this.outside, modifiers: devModifiers(flags) });
         if (type === 'drop' || type === 'dragCancel') this.outside = null;
         break;
       }
@@ -710,7 +733,7 @@ class Page {
       return;
     }
     if (this.drag && kind !== 3) {      // what the page lets be dragged moves over it
-      const send = type => this.command('Input.dispatchDragEvent', { type, x: x / this.pointScale(), y: y / this.pointScale(), data: this.drag, modifiers: devModifiers(flags) });
+      const send = type => this.command('Input.dispatchDragEvent', { type, x: x, y: y, data: this.drag, modifiers: devModifiers(flags) });
       if (!this.dragOver) { this.dragOver = true; send('dragEnter'); }
       send('dragOver');
       if (kind !== 2) return;
@@ -726,12 +749,29 @@ class Page {
   }
 
   touches(r) {
-    const type = ['touchStart', 'touchMove', 'touchEnd', 'touchCancel'][r.u32()], modifiers = r.u32(), count = r.u32(), touchPoints = [];
-    for (let i = 0; i < count; i++) touchPoints.push({ id: r.u32(), x: r.f64() / this.pointScale(), y: r.f64() / this.pointScale(), radiusX: r.f64() || 1, radiusY: r.f64() || 1, force: r.f64() || 1 });
-    this.command('Input.dispatchTouchEvent', { type, modifiers: devModifiers(modifiers), touchPoints });
+    const type = ['touchStart', 'touchMove', 'touchEnd', 'touchCancel'][r.u32()], modifiers = r.u32(), count = r.u32(), points = [];
+    for (let i = 0; i < count; i++) points.push({ id: r.u32(), x: r.f64(), y: r.f64(), radiusX: r.f64() || 1, radiusY: r.f64() || 1, force: r.f64() || 1 });
+    this.touching = count > 0;
+    this.touch_(type, points, modifiers);
   }
 
-  pointScale() { return this.phone ? this.scale : 1; }
+  /* the protocol's points are in the page's pixels, however much larger it is shown now (uwpweb-preload.js tells) */
+  touch_(type, points, modifiers) {
+    const by = this.pinched || 1;
+    this.command('Input.dispatchTouchEvent', { type, modifiers: devModifiers(modifiers || 0), touchPoints: points.map(p => ({ ...p, x: p.x / by, y: p.y / by })) });
+  }
+
+  /* control and the wheel over a phone's page: two fingers (Chromium's own Input.synthesizePinchGesture may end it) */
+  async pinch(x, y, factor) {
+    if (this.pinching || this.touching) return;
+    this.pinching = true;
+    const at = d => [{ id: 1001, x: x - d, y, force: 1 }, { id: 1002, x: x + d, y, force: 1 }];
+    const from = 100 + 24 * Math.sign(factor - 1), steps = [from, ...[1, 2, 3, 4, 5, 6].map(i => from * (1 + (factor - 1) * i / 6))];
+    this.touch_('touchStart', at(100));      // (it is a pinch once they have moved a little)
+    for (const d of steps) { await new Promise(done => setTimeout(done, 16)); if (this.win) this.touch_('touchMove', at(d)); }
+    if (this.win) this.touch_('touchEnd', []);
+    this.pinching = false;
+  }
 
   key(r) {
     const kind = r.u32(), vk = r.u32(), scan = r.u32(), flags = r.u32(), repeat = !!r.u32(), text = r.str(), extended = !!(scan & 0x100);
