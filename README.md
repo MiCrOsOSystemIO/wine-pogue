@@ -275,6 +275,7 @@ Fetching everything ahead of time for a computer without the internet, and mirro
 | `WINE_UWP_IMU_AXES="x,y,z"` | Which of a controller's motion axes is which of the game's (`"-y,x,z"`: a minus flips one), for games that steer by tilting. |
 | `WINE_UWP_IMU_FAKE=1` | A synthetic motion sensor, for testing tilt games without a controller that has one. |
 | `WINE_UWP_BLOCK_ADS=1` | No ads: the names of ad servers (Microsoft Advertising, AdMob, Unity Ads and other ad networks and exchanges) don't resolve, so an app's ad SDK and the ads in its web pages get none, as when offline, and the rest of the app's network works. A list instead of `1` (`name;name`, a name matching its subdomains) blocks those names too. Pogue's "Block ads" option sets it for one game |
+| `WINE_UWP_BLOCK_TELEMETRY=0` | Let apps reach `signals.minecraft.net` and `self.events.data.microsoft.com`, the telemetry servers Minecraft reports to. By default these names don't resolve in any app |
 | `WINE_UWP_WEB_BLOCK=name;name` | More web addresses web views refuse (a name matches its subdomains), added to the built-in telemetry list; `0` refuses nothing |
 | `WINE_UWP_WEB_DEBUG=1` | With `WINEDEBUG=warn+uwpweb`: web pages' script errors, unhandled promise rejections, console output and frames in the log |
 | `WINE_UWP_WEB_CONVERT=0` | Don't convert web pages' scripts for current browsers into ES5, and give pages no polyfills |
