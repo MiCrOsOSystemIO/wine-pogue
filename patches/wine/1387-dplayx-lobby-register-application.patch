@@ -1,7 +1,6 @@
 Subject: dplayx: the DirectPlay lobby can register and unregister applications, and RunApplication of an unknown one fails cleanly
 
 IDirectPlayLobby::RegisterApplication and UnregisterApplication did nothing, so a launcher could not list or start a game, and RunApplication of an application that is not registered crashed on a missing registry entry. Applications are now kept under Software\Microsoft\DirectPlay\Applications (name, Guid, File, Path, CommandLine, CurrentDirectory, description) where EnumLocalApplications and RunApplication already look, and RunApplication returns DPERR_UNKNOWNAPPLICATION when the entry is missing.
-
 diff --git a/dlls/dplayx/dplobby.c b/dlls/dplayx/dplobby.c
 --- a/dlls/dplayx/dplobby.c
 +++ b/dlls/dplayx/dplobby.c
