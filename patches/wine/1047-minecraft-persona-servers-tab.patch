@@ -62,7 +62,22 @@ diff --git a/dlls/msxml3/mc_fake.c b/dlls/msxml3/mc_fake.c
      };
      const char *version = strrchr( path, '/' );
      unsigned int i;
-@@ -253,6 +270,190 @@
+@@ -248,11 +265,205 @@
+             strcpy( type, "title_player_account" );
+         add_entity( sb, type );
+     }
++    else if (strstr( path, "/client/getuserpublisherdata" ))   /* as a real account's */
++    {
++        char now[40];
++
++        time_string( now, sizeof(now), 0 );
++        sb_add( sb, "\"Data\":{\"GamertagHint\":{\"Value\":\"" );
++        json_escape( sb, player_name( name, sizeof(name) ) );
++        sb_add( sb, "\",\"LastUpdated\":\"%s\",\"Permission\":\"Public\"},\"PlayFabCommerceEnabled\":{\"Value\":\"true\","
++                    "\"LastUpdated\":\"%s\",\"Permission\":\"Public\"}},\"DataVersion\":1", now, now );
++    }
+     else if (strstr( path, "/catalog/" )) sb_add( sb, "\"Items\":[],\"Count\":0" ); /* a search that finds nothing */
+     sb_add( sb, "}}" );
      return "mc playfab";
  }
  
@@ -253,7 +268,7 @@ diff --git a/dlls/msxml3/mc_fake.c b/dlls/msxml3/mc_fake.c
  /* Answers a request to one of the hosts mc_fake_host names: the route it took, for the log.  path: the URL, lower case */
  const char *mc_fake_response( const char *host, const char *method, const char *path, const char *req, DWORD *status,
                                struct sbuf *sb )
-@@ -289,6 +490,20 @@
+@@ -289,6 +500,20 @@
          {
              struct sbuf claims = { 0 };
  
@@ -274,7 +289,7 @@ diff --git a/dlls/msxml3/mc_fake.c b/dlls/msxml3/mc_fake.c
              if (!json_string( req, "publicKey", key, sizeof(key) )) { *status = 400; return "mc multiplayer, no key"; }
              player_claims( &claims );
              sb_add( &claims, ",\"cpk\":\"%s\"", key );
-@@ -305,8 +520,14 @@
+@@ -305,8 +530,14 @@
              player_claims( &claims );
              sb_add( sb, "{\"result\":{\"authorizationHeader\":\"MCToken " );
              if (claims.data) add_jwt( sb, "api://auth-minecraft-services/api", claims.data );
@@ -291,7 +306,7 @@ diff --git a/dlls/msxml3/mc_fake.c b/dlls/msxml3/mc_fake.c
              free( claims.data );
              return "mc session";
          }
-@@ -316,6 +537,137 @@
+@@ -316,6 +547,137 @@
              return "mc config";
          }
      }
