@@ -902,7 +902,7 @@ function steer(root, action) {
     if (!frame.win || !frame.win.document) return;
     for (const e of frame.win.document.querySelectorAll(CHOICES)) {
       const b = e.getBoundingClientRect();
-      if (e.disabled || b.width < 2 || b.height < 2 || !e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+      if (e === e.ownerDocument.body || e.disabled || b.width < 2 || b.height < 2 || !e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
       all.push([e, { l: b.left + dx, t: b.top + dy, r: b.right + dx, b: b.bottom + dy, x: (b.left + b.right) / 2 + dx, y: (b.top + b.bottom) / 2 + dy, w: b.width, h: b.height }]);
     }
     for (const child of new FrameList(frame.win).list) { const b = child.element.getBoundingClientRect(); visit(child, dx + b.left, dy + b.top); }
@@ -916,10 +916,11 @@ function steer(root, action) {
   }
   const { innerWidth: W, innerHeight: H } = root.win, vertical = action < 2;
   let from = now ? now[1] : null;
+  if (now && all.some(([e]) => e !== now[0] && now[0].contains(e))) { const t = Math.max(0, from.t); from = { ...from, t, b: t, y: t }; }     /* what is in it comes next */
   if (!from || from.b < 0 || from.t > H) from = { l: 0, r: W, t: 0, b: 0, x: W / 2, y: 0 };
   let best = null, least = Infinity;
   for (const [e, b] of all) {
-    if (now && e === now[0]) continue;
+    if (now && e.contains(now[0])) continue;      /* nor what is around it */
     const along = [from.t - b.b, b.t - from.b, from.l - b.r, b.l - from.r][action];
     const ahead = [b.y < from.y, b.y > from.y, b.x < from.x, b.x > from.x][action];
     if (!ahead || along < -Math.min(b.w, b.h) / 2) continue;
