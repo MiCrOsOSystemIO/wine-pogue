@@ -1,0 +1,2242 @@
+Subject: mshtml, appwiz.cpl: Wine Gecko is no longer looked for, loaded or offered.
+
+Pages are shown by the web engine alone. Gone are xul.dll's loading and set-up, its plugin interface (npplugin.c), the
+services only it called (nsservice.c), its serializer, WINE_UWP_WEB_ENGINE=gecko and appwiz.cpl's "Wine Gecko Installer".
+Registering mshtml doesn't start an engine. The nsI* interfaces and names such as GeckoBrowser stay: they are how the rest
+of mshtml talks to the engine, and changing them would only make Wine's updates harder to take over.
+
+diff --git a/dlls/appwiz.cpl/addons.c b/dlls/appwiz.cpl/addons.c
+--- a/dlls/appwiz.cpl/addons.c
++++ b/dlls/appwiz.cpl/addons.c
+@@ -44,18 +44,6 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(appwizcpl);
+ 
+-#define GECKO_VERSION "2.47.4"
+-#ifdef __i386__
+-#define GECKO_ARCH "x86"
+-#define GECKO_SHA "26cecc47706b091908f7f814bddb074c61beb8063318e9efc5a7f789857793d6"
+-#elif defined(__x86_64__)
+-#define GECKO_ARCH "x86_64"
+-#define GECKO_SHA "e590b7d988a32d6aa4cf1d8aa3aa3d33766fdd4cf4c89c2dcc2095ecb28d066f"
+-#else
+-#define GECKO_ARCH ""
+-#define GECKO_SHA "???"
+-#endif
+-
+ #define MONO_VERSION "11.3.0"
+ #if defined(__i386__) || defined(__x86_64__)
+ #define MONO_ARCH "x86"
+@@ -86,16 +74,6 @@
+  * is checked with a hardcoded cryptographically secure hash. */
+ static const addon_info_t addons_info[] = {
+     {
+-        GECKO_VERSION,
+-        L"wine-gecko-" GECKO_VERSION "-" GECKO_ARCH ".msi",
+-        L"gecko",
+-        GECKO_SHA,
+-        "http://source.winehq.org/winegecko.php",
+-        GECKO_ARCH,
+-        L"MSHTML", L"GeckoUrl", L"GeckoCabDir",
+-        MAKEINTRESOURCEW(ID_DWL_GECKO_DIALOG)
+-    },
+-    {
+         MONO_VERSION,
+         L"wine-mono-" MONO_VERSION "-" MONO_ARCH ".msi",
+         L"mono",
+@@ -782,9 +760,8 @@
+      * - /opt/wine/$addon_subdir/
+      * - download from URL stored in $url_config_key value of HKCU/Software/Wine/$config_key key
+      */
+-    /* wine-pogue: no download dialog unless WINE_UWP_ADDON_DOWNLOAD=1. UWP apps don't need Mono, and Gecko (web
+-     * views) ships in the release's wine-pogue-runner-gecko and full packages; without it a web view stays empty,
+-     * instead of a dialog asking, in the middle of a game's start, to download something. */
++    /* wine-pogue: no download dialog unless WINE_UWP_ADDON_DOWNLOAD=1. UWP apps don't need Mono, and a dialog asking, in
++     * the middle of a game's start, to download something is no help. */
+     if (install_from_registered_dir() == INSTALL_NEXT
+         && install_from_default_dir() == INSTALL_NEXT
+         && install_from_cache() == INSTALL_NEXT)
+diff --git a/dlls/appwiz.cpl/appwiz.c b/dlls/appwiz.cpl/appwiz.c
+--- a/dlls/appwiz.cpl/appwiz.c
++++ b/dlls/appwiz.cpl/appwiz.c
+@@ -951,11 +951,6 @@
+     if(!params)
+         return FALSE;
+ 
+-    if(!wcscmp(params, L"install_gecko")) {
+-        install_addon(ADDON_GECKO);
+-        return TRUE;
+-    }
+-
+     if(!wcscmp(params, L"install_mono")) {
+         install_addon(ADDON_MONO);
+         return TRUE;
+diff --git a/dlls/appwiz.cpl/appwiz.h b/dlls/appwiz.cpl/appwiz.h
+--- a/dlls/appwiz.cpl/appwiz.h
++++ b/dlls/appwiz.cpl/appwiz.h
+@@ -19,7 +19,6 @@
+ #include "winnls.h"
+ 
+ typedef enum {
+-    ADDON_GECKO,
+     ADDON_MONO
+ } addon_t;
+ 
+diff --git a/dlls/appwiz.cpl/appwiz.rc b/dlls/appwiz.cpl/appwiz.rc
+--- a/dlls/appwiz.cpl/appwiz.rc
++++ b/dlls/appwiz.cpl/appwiz.rc
+@@ -96,21 +96,6 @@
+  CONTROL "", IDC_INFO_COMMENTS, "static", SS_LEFT | WS_CHILD | WS_VISIBLE, 100, 105, 150, 8
+ }
+ 
+-ID_DWL_GECKO_DIALOG DIALOG  0, 0, 260, 95
+-STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU
+-CAPTION "Wine Gecko Installer"
+-FONT 8, "MS Shell Dlg"
+-{
+-    CONTROL "Wine could not find a Gecko package which is needed for applications embedding HTML " \
+-          "to work correctly. Wine can automatically download and install it for you.\n\n" \
+-          "Note: it is recommended to use your distribution's packages instead. " \
+-          "See <a href=\"https://gitlab.winehq.org/wine/wine/-/wikis/Gecko\">https://gitlab.winehq.org/wine/wine/-/wikis/Gecko</a> for details.",
+-          ID_DWL_STATUS, "SysLink", 0, 10, 10, 240, 65
+-    CONTROL "", ID_DWL_PROGRESS, PROGRESS_CLASSA, WS_BORDER|PBS_SMOOTH, 10, 40, 240, 12
+-    DEFPUSHBUTTON "&Install", ID_DWL_INSTALL, 200, 76, 50, 14, WS_GROUP | WS_TABSTOP
+-    PUSHBUTTON "Cancel", IDCANCEL, 144, 76, 50, 14, WS_GROUP | WS_TABSTOP
+-}
+-
+ ID_DWL_MONO_DIALOG DIALOG  0, 0, 260, 95
+ STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU
+ CAPTION "Wine Mono Installer"
+diff --git a/dlls/appwiz.cpl/res.h b/dlls/appwiz.cpl/res.h
+--- a/dlls/appwiz.cpl/res.h
++++ b/dlls/appwiz.cpl/res.h
+@@ -45,7 +45,6 @@
+ #define IDC_INFO_COMMENTS   1107
+ #define IDC_INFO_LABEL      1108
+ 
+-#define ID_DWL_GECKO_DIALOG 1200
+ #define ID_DWL_PROGRESS     1201
+ #define ID_DWL_INSTALL      1202
+ #define ID_DWL_STATUS       1203
+diff --git a/dlls/mshtml/Makefile.in b/dlls/mshtml/Makefile.in
+--- a/dlls/mshtml/Makefile.in
++++ b/dlls/mshtml/Makefile.in
+@@ -52,14 +52,12 @@
+ 	mshtml_private_iface.idl \
+ 	mutation.c \
+ 	navigate.c \
+-	npplugin.c \
+ 	nsbridge.c \
+ 	nsembed.c \
+ 	nsevents.c \
+ 	nsiface.idl \
+ 	nsio.c \
+ 	nsproxy.c \
+-	nsservice.c \
+ 	nsshell.c \
+ 	nsprint.c \
+ 	nsview.c \
+diff --git a/dlls/mshtml/main.c b/dlls/mshtml/main.c
+--- a/dlls/mshtml/main.c
++++ b/dlls/mshtml/main.c
+@@ -374,7 +374,7 @@
+ {
+     compat_config_t *config;
+ 
+-    close_gecko();
++    close_engine();
+     release_typelib();
+ 
+     while(!list_empty(&compat_config)) {
+@@ -616,8 +616,6 @@
+ 
+     if(cmdline && *cmdline)
+         FIXME("unsupported cmdline: %s\n", debugstr_w(cmdline));
+-    else if(install)
+-        load_gecko();
+ 
+     return S_OK;
+ }
+diff --git a/dlls/mshtml/mshtml.spec b/dlls/mshtml/mshtml.spec
+--- a/dlls/mshtml/mshtml.spec
++++ b/dlls/mshtml/mshtml.spec
+@@ -12,6 +12,3 @@
+ @ stdcall ShowHTMLDialog(ptr ptr ptr wstr ptr)
+ @ stub ShowModalDialog
+ @ stub ShowModelessHTMLDialog
+-
+-#Wine extension for Mozilla plugin support
+-@ stdcall NP_GetEntryPoints(ptr)
+diff --git a/dlls/mshtml/mshtml_private.h b/dlls/mshtml/mshtml_private.h
+--- a/dlls/mshtml/mshtml_private.h
++++ b/dlls/mshtml/mshtml_private.h
+@@ -1268,13 +1268,11 @@
+ 
+ HRESULT ProtocolFactory_Create(REFCLSID,REFIID,void**);
+ 
+-BOOL load_gecko(void);
++BOOL load_engine(void);
+ BOOL doc_scripts_disabled(HTMLDocumentObj*);
+-void close_gecko(void);
+-void register_nsservice(nsIComponentRegistrar*,nsIServiceManager*);
++void close_engine(void);
+ void init_nsio(nsIComponentManager*);
+ void release_nsio(void);
+-BOOL is_gecko_path(const char*);
+ void set_viewer_zoom(GeckoBrowser*,float);
+ float get_viewer_zoom(GeckoBrowser*);
+ 
+@@ -1318,7 +1316,6 @@
+ nsIWritableVariant *create_nsvariant(void);
+ nsIDOMParser *create_nsdomparser(nsIDOMWindow*);
+ nsIXMLHttpRequest *create_nsxhr(nsIDOMWindow *nswindow);
+-nsresult create_nsfile(const PRUnichar*,nsIFile**);
+ char *get_nscategory_entry(const char*,const char*);
+ 
+ HRESULT create_pending_window(HTMLOuterWindow*,nsChannelBSC*);
+diff --git a/dlls/mshtml/mutation.c b/dlls/mshtml/mutation.c
+--- a/dlls/mshtml/mutation.c
++++ b/dlls/mshtml/mutation.c
+@@ -495,7 +495,7 @@
+     doc->emulate_mode = emulate_mode;
+     if(lock)
+         lock_document_mode(doc);
+-    else if(doc->html_document && use_engine()) /* its parser wants to know early */
++    else if(doc->html_document) /* its parser wants to know early */
+         nsIDOMHTMLDocument_SetIECompatMode(doc->html_document, get_compat_mode_version(document_mode));
+ }
+ 
+diff --git a/dlls/mshtml/npplugin.c b/dlls/mshtml/npplugin.c
+deleted file mode 100644
+--- a/dlls/mshtml/npplugin.c
++++ /dev/null
+@@ -1,434 +0,0 @@
+-/*
+- * Copyright 2010 Jacek Caban for CodeWeavers
+- *
+- * This library is free software; you can redistribute it and/or
+- * modify it under the terms of the GNU Lesser General Public
+- * License as published by the Free Software Foundation; either
+- * version 2.1 of the License, or (at your option) any later version.
+- *
+- * This library is distributed in the hope that it will be useful,
+- * but WITHOUT ANY WARRANTY; without even the implied warranty of
+- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+- * Lesser General Public License for more details.
+- *
+- * You should have received a copy of the GNU Lesser General Public
+- * License along with this library; if not, write to the Free Software
+- * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+- */
+-
+-#include <stdarg.h>
+-
+-#define COBJMACROS
+-
+-#include "windef.h"
+-#include "winbase.h"
+-#include "winuser.h"
+-#include "ole2.h"
+-#include "shlobj.h"
+-
+-#include "mshtml_private.h"
+-#include "pluginhost.h"
+-
+-#include "wine/debug.h"
+-
+-WINE_DEFAULT_DEBUG_CHANNEL(mshtml);
+-
+-/* Parts of npapi.h */
+-
+-#define NP_VERSION_MAJOR 0
+-#define NP_VERSION_MINOR 25
+-
+-typedef unsigned char NPBool;
+-typedef INT16 NPError;
+-typedef INT16 NPReason;
+-typedef char *NPMIMEType;
+-
+-typedef struct _NPP {
+-    void *pdata;
+-    void *ndata;
+-} NPP_t, *NPP;
+-
+-typedef struct _NPStream {
+-    void *pdata;
+-    void *ndata;
+-    const char *url;
+-    UINT32 end;
+-    UINT32 lastmodified;
+-    void *notifyData;
+-    const char *headers;
+-} NPStream;
+-
+-typedef struct _NPSavedData {
+-    INT32 len;
+-    void *buf;
+-} NPSavedData;
+-
+-typedef struct _NPRect {
+-    UINT16 top;
+-    UINT16 left;
+-    UINT16 bottom;
+-    UINT16 right;
+-} NPRect;
+-
+-typedef enum {
+-    NPFocusNext = 0,
+-    NPFocusPrevious = 1
+-} NPFocusDirection;
+-
+-#define NP_ABI_MASK 0
+-
+-typedef enum {
+-    NPPVpluginNameString = 1,
+-    NPPVpluginDescriptionString,
+-    NPPVpluginWindowBool,
+-    NPPVpluginTransparentBool,
+-    NPPVjavaClass,
+-    NPPVpluginWindowSize,
+-    NPPVpluginTimerInterval,
+-    NPPVpluginScriptableInstance = (10 | NP_ABI_MASK),
+-    NPPVpluginScriptableIID = 11,
+-    NPPVjavascriptPushCallerBool = 12,
+-    NPPVpluginKeepLibraryInMemory = 13,
+-    NPPVpluginNeedsXEmbed = 14,
+-    NPPVpluginScriptableNPObject = 15,
+-    NPPVformValue = 16,
+-    NPPVpluginUrlRequestsDisplayedBool = 17,
+-    NPPVpluginWantsAllNetworkStreams = 18,
+-    NPPVpluginNativeAccessibleAtkPlugId = 19,
+-    NPPVpluginCancelSrcStream = 20,
+-    NPPVSupportsAdvancedKeyHandling = 21
+-} NPPVariable;
+-
+-typedef enum {
+-    NPNVxDisplay = 1,
+-    NPNVxtAppContext,
+-    NPNVnetscapeWindow,
+-    NPNVjavascriptEnabledBool,
+-    NPNVasdEnabledBool,
+-    NPNVisOfflineBool,
+-    NPNVserviceManager = (10 | NP_ABI_MASK),
+-    NPNVDOMElement     = (11 | NP_ABI_MASK),
+-    NPNVDOMWindow      = (12 | NP_ABI_MASK),
+-    NPNVToolkit        = (13 | NP_ABI_MASK),
+-    NPNVSupportsXEmbedBool = 14,
+-    NPNVWindowNPObject = 15,
+-    NPNVPluginElementNPObject = 16,
+-    NPNVSupportsWindowless = 17,
+-    NPNVprivateModeBool = 18,
+-    NPNVsupportsAdvancedKeyHandling = 21
+-} NPNVariable;
+-
+-typedef enum {
+-    NPWindowTypeWindow = 1,
+-    NPWindowTypeDrawable
+-} NPWindowType;
+-
+-typedef struct _NPWindow {
+-    void *window;
+-    INT32 x;
+-    INT32 y;
+-    UINT32 width;
+-    UINT32 height;
+-    NPRect clipRect;
+-    NPWindowType type;
+-} NPWindow;
+-
+-typedef struct _NPFullPrint {
+-    NPBool pluginPrinted;
+-    NPBool printOne;
+-    void *platformPrint;
+-} NPFullPrint;
+-
+-typedef struct _NPEmbedPrint {
+-    NPWindow window;
+-    void *platformPrint;
+-} NPEmbedPrint;
+-
+-typedef struct _NPPrint {
+-    UINT16 mode;
+-    union {
+-        NPFullPrint fullPrint;
+-        NPEmbedPrint embedPrint;
+-    } print;
+-} NPPrint;
+-
+-typedef HRGN NPRegion;
+-
+-#define NPERR_BASE                         0
+-#define NPERR_NO_ERROR                    (NPERR_BASE + 0)
+-#define NPERR_GENERIC_ERROR               (NPERR_BASE + 1)
+-#define NPERR_INVALID_INSTANCE_ERROR      (NPERR_BASE + 2)
+-#define NPERR_INVALID_FUNCTABLE_ERROR     (NPERR_BASE + 3)
+-#define NPERR_MODULE_LOAD_FAILED_ERROR    (NPERR_BASE + 4)
+-#define NPERR_OUT_OF_MEMORY_ERROR         (NPERR_BASE + 5)
+-#define NPERR_INVALID_PLUGIN_ERROR        (NPERR_BASE + 6)
+-#define NPERR_INVALID_PLUGIN_DIR_ERROR    (NPERR_BASE + 7)
+-#define NPERR_INCOMPATIBLE_VERSION_ERROR  (NPERR_BASE + 8)
+-#define NPERR_INVALID_PARAM               (NPERR_BASE + 9)
+-#define NPERR_INVALID_URL                 (NPERR_BASE + 10)
+-#define NPERR_FILE_NOT_FOUND              (NPERR_BASE + 11)
+-#define NPERR_NO_DATA                     (NPERR_BASE + 12)
+-#define NPERR_STREAM_NOT_SEEKABLE         (NPERR_BASE + 13)
+-
+-/* Parts of npfunctions.h */
+-
+-typedef NPError (CDECL *NPP_NewProcPtr)(NPMIMEType,NPP,UINT16,INT16,char**,char**,NPSavedData*);
+-typedef NPError (CDECL *NPP_DestroyProcPtr)(NPP,NPSavedData**);
+-typedef NPError (CDECL *NPP_SetWindowProcPtr)(NPP,NPWindow*);
+-typedef NPError (CDECL *NPP_NewStreamProcPtr)(NPP,NPMIMEType,NPStream*,NPBool,UINT16*);
+-typedef NPError (CDECL *NPP_DestroyStreamProcPtr)(NPP,NPStream*,NPReason);
+-typedef INT32 (CDECL *NPP_WriteReadyProcPtr)(NPP,NPStream*);
+-typedef INT32 (CDECL *NPP_WriteProcPtr)(NPP,NPStream*,INT32,INT32,void*);
+-typedef void (CDECL *NPP_StreamAsFileProcPtr)(NPP,NPStream*,const char*);
+-typedef void (CDECL *NPP_PrintProcPtr)(NPP,NPPrint*);
+-typedef INT16 (CDECL *NPP_HandleEventProcPtr)(NPP,void*);
+-typedef void (CDECL *NPP_URLNotifyProcPtr)(NPP,const char*,NPReason,void*);
+-typedef NPError (CDECL *NPP_GetValueProcPtr)(NPP,NPPVariable,void*);
+-typedef NPError (CDECL *NPP_SetValueProcPtr)(NPP,NPNVariable,void*);
+-typedef NPBool (CDECL *NPP_GotFocusPtr)(NPP,NPFocusDirection);
+-typedef void (CDECL *NPP_LostFocusPtr)(NPP);
+-
+-typedef struct _NPPluginFuncs {
+-    UINT16 size;
+-    UINT16 version;
+-    NPP_NewProcPtr newp;
+-    NPP_DestroyProcPtr destroy;
+-    NPP_SetWindowProcPtr setwindow;
+-    NPP_NewStreamProcPtr newstream;
+-    NPP_DestroyStreamProcPtr destroystream;
+-    NPP_StreamAsFileProcPtr asfile;
+-    NPP_WriteReadyProcPtr writeready;
+-    NPP_WriteProcPtr write;
+-    NPP_PrintProcPtr print;
+-    NPP_HandleEventProcPtr event;
+-    NPP_URLNotifyProcPtr urlnotify;
+-    void *javaClass;
+-    NPP_GetValueProcPtr getvalue;
+-    NPP_SetValueProcPtr setvalue;
+-    NPP_GotFocusPtr gotfocus;
+-    NPP_LostFocusPtr lostfocus;
+-} NPPluginFuncs;
+-
+-static nsIDOMElement *get_dom_element(NPP instance)
+-{
+-    nsISupports *instance_unk = (nsISupports*)instance->ndata;
+-    nsIPluginInstance *plugin_instance;
+-    nsIDOMElement *elem;
+-    nsresult nsres;
+-
+-    nsres = nsISupports_QueryInterface(instance_unk, &IID_nsIPluginInstance, (void**)&plugin_instance);
+-    if(NS_FAILED(nsres)) {
+-        ERR("Could not get nsIPluginInstance interface: %08lx\n", nsres);
+-        return NULL;
+-    }
+-
+-    nsres = nsIPluginInstance_GetDOMElement(plugin_instance, &elem);
+-    nsIPluginInstance_Release(plugin_instance);
+-    if(NS_FAILED(nsres)) {
+-        ERR("GetDOMElement failed: %08lx\n", nsres);
+-        return NULL;
+-    }
+-
+-    return elem;
+-}
+-
+-static HTMLInnerWindow *get_elem_window(nsIDOMElement *elem)
+-{
+-    mozIDOMWindowProxy *mozwindow;
+-    nsIDOMDocument *nsdoc;
+-    HTMLOuterWindow *window;
+-    nsresult nsres;
+-
+-    nsres = nsIDOMElement_GetOwnerDocument(elem, &nsdoc);
+-    if(NS_FAILED(nsres))
+-        return NULL;
+-
+-    nsres = nsIDOMDocument_GetDefaultView(nsdoc, &mozwindow);
+-    nsIDOMDocument_Release(nsdoc);
+-    if(NS_FAILED(nsres) || !mozwindow)
+-        return NULL;
+-
+-    window = mozwindow_to_window(mozwindow);
+-    mozIDOMWindowProxy_Release(mozwindow);
+-
+-    return window->base.inner_window;
+-}
+-
+-static NPError CDECL NPP_New(NPMIMEType pluginType, NPP instance, UINT16 mode, INT16 argc, char **argn,
+-        char **argv, NPSavedData *saved)
+-{
+-    HTMLPluginContainer *container;
+-    nsIDOMElement *nselem;
+-    HTMLInnerWindow *window;
+-    HTMLDOMNode *node;
+-    NPError err = NPERR_NO_ERROR;
+-    HRESULT hres;
+-
+-    TRACE("(%s %p %x %d %p %p %p)\n", debugstr_a(pluginType), instance, mode, argc, argn, argv, saved);
+-
+-    nselem = get_dom_element(instance);
+-    if(!nselem) {
+-        ERR("Could not get DOM element\n");
+-        return NPERR_GENERIC_ERROR;
+-    }
+-
+-    window = get_elem_window(nselem);
+-    if(!window) {
+-        ERR("Could not get element's window object\n");
+-        nsIDOMElement_Release(nselem);
+-        return NPERR_GENERIC_ERROR;
+-    }
+-
+-    hres = get_node((nsIDOMNode*)nselem, TRUE, &node);
+-    nsIDOMElement_Release(nselem);
+-    if(FAILED(hres))
+-        return NPERR_GENERIC_ERROR;
+-
+-    hres = IHTMLDOMNode_QueryInterface(&node->IHTMLDOMNode_iface, &IID_HTMLPluginContainer,
+-            (void**)&container);
+-    node_release(node);
+-    if(FAILED(hres)) {
+-        ERR("Not an object element\n");
+-        return NPERR_GENERIC_ERROR;
+-    }
+-
+-    if(!container->plugin_host) {
+-        hres = create_plugin_host(window->doc, container);
+-        if(FAILED(hres))
+-            err = NPERR_GENERIC_ERROR;
+-    }else {
+-        TRACE("plugin host already associated.\n");
+-    }
+-
+-    instance->pdata = container->plugin_host;
+-    if(container->plugin_host)
+-        IOleClientSite_AddRef(&container->plugin_host->IOleClientSite_iface);
+-
+-    node_release(&container->element.node);
+-    return err;
+-}
+-
+-static NPError CDECL NPP_Destroy(NPP instance, NPSavedData **save)
+-{
+-    PluginHost *host = instance->pdata;
+-
+-    TRACE("(%p %p)\n", instance, save);
+-
+-    if(!host)
+-        return NPERR_GENERIC_ERROR;
+-
+-    detach_plugin_host(host);
+-    IOleClientSite_Release(&host->IOleClientSite_iface);
+-    instance->pdata = NULL;
+-    return NPERR_NO_ERROR;
+-}
+-
+-static NPError CDECL NPP_SetWindow(NPP instance, NPWindow *window)
+-{
+-    PluginHost *host = instance->pdata;
+-    RECT pos_rect = {0, 0, window->width, window->height};
+-
+-    TRACE("(%p %p)\n", instance, window);
+-
+-    if(!host)
+-        return NPERR_GENERIC_ERROR;
+-
+-    update_plugin_window(host, window->window, &pos_rect);
+-    return NPERR_NO_ERROR;
+-}
+-
+-static NPError CDECL NPP_NewStream(NPP instance, NPMIMEType type, NPStream *stream, NPBool seekable, UINT16 *stype)
+-{
+-    TRACE("\n");
+-    return NPERR_GENERIC_ERROR;
+-}
+-
+-static NPError CDECL NPP_DestroyStream(NPP instance, NPStream *stream, NPReason reason)
+-{
+-    TRACE("\n");
+-    return NPERR_GENERIC_ERROR;
+-}
+-
+-static INT32 CDECL NPP_WriteReady(NPP instance, NPStream *stream)
+-{
+-    TRACE("\n");
+-    return NPERR_GENERIC_ERROR;
+-}
+-
+-static INT32 CDECL NPP_Write(NPP instance, NPStream *stream, INT32 offset, INT32 len, void *buffer)
+-{
+-    TRACE("\n");
+-    return NPERR_GENERIC_ERROR;
+-}
+-
+-static void CDECL NPP_StreamAsFile(NPP instance, NPStream *stream, const char *fname)
+-{
+-    TRACE("\n");
+-}
+-
+-static void CDECL NPP_Print(NPP instance, NPPrint *platformPrint)
+-{
+-    FIXME("\n");
+-}
+-
+-static INT16 CDECL NPP_HandleEvent(NPP instance, void *event)
+-{
+-    TRACE("\n");
+-    return NPERR_GENERIC_ERROR;
+-}
+-
+-static void CDECL NPP_URLNotify(NPP instance, const char *url, NPReason reason, void *notifyData)
+-{
+-    TRACE("\n");
+-}
+-
+-static NPError CDECL NPP_GetValue(NPP instance, NPPVariable variable, void *ret_value)
+-{
+-    TRACE("\n");
+-    return NPERR_GENERIC_ERROR;
+-}
+-
+-static NPError CDECL NPP_SetValue(NPP instance, NPNVariable variable, void *value)
+-{
+-    TRACE("\n");
+-    return NPERR_GENERIC_ERROR;
+-}
+-
+-static NPBool CDECL NPP_GotFocus(NPP instance, NPFocusDirection direction)
+-{
+-    FIXME("\n");
+-    return NPERR_GENERIC_ERROR;
+-}
+-
+-static void CDECL NPP_LostFocus(NPP instance)
+-{
+-    FIXME("\n");
+-}
+-
+-/***********************************************************************
+- *          NP_GetEntryPoints (mshtml.@)
+- */
+-NPError WINAPI NP_GetEntryPoints(NPPluginFuncs* funcs)
+-{
+-    TRACE("(%p)\n", funcs);
+-
+-    funcs->version = (NP_VERSION_MAJOR << 8) | NP_VERSION_MINOR;
+-    funcs->newp = NPP_New;
+-    funcs->destroy = NPP_Destroy;
+-    funcs->setwindow = NPP_SetWindow;
+-    funcs->newstream = NPP_NewStream;
+-    funcs->destroystream = NPP_DestroyStream;
+-    funcs->asfile = NPP_StreamAsFile;
+-    funcs->writeready = NPP_WriteReady;
+-    funcs->write = NPP_Write;
+-    funcs->print = NPP_Print;
+-    funcs->event = NPP_HandleEvent;
+-    funcs->urlnotify = NPP_URLNotify;
+-    funcs->javaClass = NULL;
+-    funcs->getvalue = NPP_GetValue;
+-    funcs->setvalue = NPP_SetValue;
+-    funcs->gotfocus = NPP_GotFocus;
+-    funcs->lostfocus = NPP_LostFocus;
+-
+-    return NPERR_NO_ERROR;
+-}
+diff --git a/dlls/mshtml/nsembed.c b/dlls/mshtml/nsembed.c
+--- a/dlls/mshtml/nsembed.c
++++ b/dlls/mshtml/nsembed.c
+@@ -37,15 +37,11 @@
+ #include "nsengine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(mshtml);
+-WINE_DECLARE_DEBUG_CHANNEL(gecko);
+ 
+-#define NS_APPSTARTUPNOTIFIER_CONTRACTID "@mozilla.org/embedcomp/appstartup-notifier;1"
+ #define NS_WEBBROWSER_CONTRACTID "@mozilla.org/embedding/browser/nsWebBrowser;1"
+ #define NS_COMMANDPARAMS_CONTRACTID "@mozilla.org/embedcomp/command-params;1"
+-#define NS_HTMLSERIALIZER_CONTRACTID "@mozilla.org/layout/contentserializer;1?mimetype=text/html"
+ #define NS_DOMPARSER_CONTRACTID "@mozilla.org/xmlextras/domparser;1"
+ #define NS_EDITORCONTROLLER_CONTRACTID "@mozilla.org/editor/editorcontroller;1"
+-#define NS_PREFERENCES_CONTRACTID "@mozilla.org/preferences;1"
+ #define NS_VARIANT_CONTRACTID "@mozilla.org/variant;1"
+ #define NS_CATEGORYMANAGER_CONTRACTID "@mozilla.org/categorymanager;1"
+ #define NS_XMLHTTPREQUEST_CONTRACTID "@mozilla.org/xmlextras/xmlhttprequest;1"
+@@ -55,302 +51,11 @@
+ #define NS_STRING_CONTAINER_INIT_DEPEND  0x0002
+ #define NS_CSTRING_CONTAINER_INIT_DEPEND 0x0002
+ 
+-#ifdef __i386__
+-#define GECKO_ARCH_STRING "x86"
+-#elif defined(__x86_64__)
+-#define GECKO_ARCH_STRING "x86_64"
+-#else
+-#define GECKO_ARCH_STRING ""
+-#endif
+-
+-#define GECKO_DIR_NAME "wine-gecko-" GECKO_VERSION "-" GECKO_ARCH_STRING
+-
+-typedef UINT32 PRUint32;
+-
+-static nsresult (CDECL *NS_InitXPCOM2)(nsIServiceManager**,void*,void*);
+-static nsresult (CDECL *NS_ShutdownXPCOM)(nsIServiceManager*);
+-static nsresult (CDECL *NS_GetComponentRegistrar)(nsIComponentRegistrar**);
+-static nsresult (CDECL *NS_StringContainerInit2)(nsStringContainer*,const PRUnichar*,PRUint32,PRUint32);
+-static nsresult (CDECL *NS_CStringContainerInit2)(nsCStringContainer*,const char*,PRUint32,PRUint32);
+-static nsresult (CDECL *NS_StringContainerFinish)(nsStringContainer*);
+-static nsresult (CDECL *NS_CStringContainerFinish)(nsCStringContainer*);
+-static nsresult (CDECL *NS_StringSetData)(nsAString*,const PRUnichar*,PRUint32);
+-static nsresult (CDECL *NS_CStringSetData)(nsACString*,const char*,PRUint32);
+-static nsresult (CDECL *NS_NewLocalFile)(const nsAString*,cpp_bool,nsIFile**);
+-static PRUint32 (CDECL *NS_StringGetData)(const nsAString*,const PRUnichar **,cpp_bool*);
+-static PRUint32 (CDECL *NS_CStringGetData)(const nsACString*,const char**,cpp_bool*);
+-static cpp_bool (CDECL *NS_StringGetIsVoid)(const nsAString*);
+-static void* (CDECL *NS_Alloc)(SIZE_T);
+-static void (CDECL *NS_Free)(void*);
+-
+-static HINSTANCE xul_handle = NULL;
+-
+ static nsIServiceManager *pServMgr = NULL;
+ static nsIComponentManager *pCompMgr = NULL;
+ static nsICategoryManager *cat_mgr;
+-static nsIFile *profile_directory, *plugin_directory;
+ 
+ static ATOM browser_class;
+-static WCHAR gecko_path[MAX_PATH];
+-static unsigned gecko_path_len;
+-
+-nsresult create_nsfile(const PRUnichar *path, nsIFile **ret)
+-{
+-    nsAString str;
+-    nsresult nsres;
+-
+-    nsAString_InitDepend(&str, path);
+-    nsres = NS_NewLocalFile(&str, FALSE, ret);
+-    nsAString_Finish(&str);
+-
+-    if(NS_FAILED(nsres))
+-        WARN("NS_NewLocalFile failed: %08lx\n", nsres);
+-    return nsres;
+-}
+-
+-typedef struct {
+-    nsISimpleEnumerator nsISimpleEnumerator_iface;
+-    LONG ref;
+-    nsISupports *value;
+-} nsSingletonEnumerator;
+-
+-static inline nsSingletonEnumerator *impl_from_nsISimpleEnumerator(nsISimpleEnumerator *iface)
+-{
+-    return CONTAINING_RECORD(iface, nsSingletonEnumerator, nsISimpleEnumerator_iface);
+-}
+-
+-static nsresult NSAPI nsSingletonEnumerator_QueryInterface(nsISimpleEnumerator *iface, nsIIDRef riid, void **ppv)
+-{
+-    nsSingletonEnumerator *This = impl_from_nsISimpleEnumerator(iface);
+-
+-    if(IsEqualGUID(&IID_nsISupports, riid)) {
+-        TRACE("(%p)->(IID_nsISupports %p)\n", This, ppv);
+-        *ppv = &This->nsISimpleEnumerator_iface;
+-    }else if(IsEqualGUID(&IID_nsISimpleEnumerator, riid)) {
+-        TRACE("(%p)->(IID_nsISimpleEnumerator %p)\n", This, ppv);
+-        *ppv = &This->nsISimpleEnumerator_iface;
+-    }else {
+-        TRACE("(%p)->(%s %p)\n", This, debugstr_guid(riid), ppv);
+-        *ppv = NULL;
+-        return NS_NOINTERFACE;
+-    }
+-
+-    nsISupports_AddRef((nsISupports*)*ppv);
+-    return NS_OK;
+-}
+-
+-static nsrefcnt NSAPI nsSingletonEnumerator_AddRef(nsISimpleEnumerator *iface)
+-{
+-    nsSingletonEnumerator *This = impl_from_nsISimpleEnumerator(iface);
+-    nsrefcnt ref = InterlockedIncrement(&This->ref);
+-
+-    TRACE("(%p) ref=%ld\n", This, ref);
+-
+-    return ref;
+-}
+-
+-static nsrefcnt NSAPI nsSingletonEnumerator_Release(nsISimpleEnumerator *iface)
+-{
+-    nsSingletonEnumerator *This = impl_from_nsISimpleEnumerator(iface);
+-    nsrefcnt ref = InterlockedDecrement(&This->ref);
+-
+-    TRACE("(%p) ref=%ld\n", This, ref);
+-
+-    if(!ref) {
+-        if(This->value)
+-            nsISupports_Release(This->value);
+-        free(This);
+-    }
+-
+-    return ref;
+-}
+-
+-static nsresult NSAPI nsSingletonEnumerator_HasMoreElements(nsISimpleEnumerator *iface, cpp_bool *_retval)
+-{
+-    nsSingletonEnumerator *This = impl_from_nsISimpleEnumerator(iface);
+-
+-    TRACE("(%p)->()\n", This);
+-
+-    *_retval = This->value != NULL;
+-    return NS_OK;
+-}
+-
+-static nsresult NSAPI nsSingletonEnumerator_GetNext(nsISimpleEnumerator *iface, nsISupports **_retval)
+-{
+-    nsSingletonEnumerator *This = impl_from_nsISimpleEnumerator(iface);
+-
+-    TRACE("(%p)->()\n", This);
+-
+-    if(!This->value)
+-        return NS_ERROR_UNEXPECTED;
+-
+-    *_retval = This->value;
+-    This->value = NULL;
+-    return NS_OK;
+-}
+-
+-static const nsISimpleEnumeratorVtbl nsSingletonEnumeratorVtbl = {
+-    nsSingletonEnumerator_QueryInterface,
+-    nsSingletonEnumerator_AddRef,
+-    nsSingletonEnumerator_Release,
+-    nsSingletonEnumerator_HasMoreElements,
+-    nsSingletonEnumerator_GetNext
+-};
+-
+-static nsISimpleEnumerator *create_singleton_enumerator(nsISupports *value)
+-{
+-    nsSingletonEnumerator *ret;
+-
+-    ret = malloc(sizeof(*ret));
+-    if(!ret)
+-        return NULL;
+-
+-    ret->nsISimpleEnumerator_iface.lpVtbl = &nsSingletonEnumeratorVtbl;
+-    ret->ref = 1;
+-
+-    if(value)
+-        nsISupports_AddRef(value);
+-    ret->value = value;
+-    return &ret->nsISimpleEnumerator_iface;
+-}
+-
+-static nsresult NSAPI nsDirectoryServiceProvider2_QueryInterface(nsIDirectoryServiceProvider2 *iface,
+-        nsIIDRef riid, void **result)
+-{
+-    if(IsEqualGUID(&IID_nsISupports, riid)) {
+-        TRACE("(IID_nsISupports %p)\n", result);
+-        *result = iface;
+-    }else if(IsEqualGUID(&IID_nsIDirectoryServiceProvider, riid)) {
+-        TRACE("(IID_nsIDirectoryServiceProvider %p)\n", result);
+-        *result = iface;
+-    }else if(IsEqualGUID(&IID_nsIDirectoryServiceProvider2, riid)) {
+-        TRACE("(IID_nsIDirectoryServiceProvider2 %p)\n", result);
+-        *result = iface;
+-    }else {
+-        WARN("(%s %p)\n", debugstr_guid(riid), result);
+-        *result = NULL;
+-        return NS_NOINTERFACE;
+-    }
+-
+-    nsISupports_AddRef((nsISupports*)*result);
+-    return NS_OK;
+-}
+-
+-static nsrefcnt NSAPI nsDirectoryServiceProvider2_AddRef(nsIDirectoryServiceProvider2 *iface)
+-{
+-    return 2;
+-}
+-
+-static nsrefcnt NSAPI nsDirectoryServiceProvider2_Release(nsIDirectoryServiceProvider2 *iface)
+-{
+-    return 1;
+-}
+-
+-static nsresult create_profile_directory(void)
+-{
+-    WCHAR path[MAX_PATH + ARRAY_SIZE(L"\\wine_gecko")];
+-    cpp_bool exists;
+-    nsresult nsres;
+-    HRESULT hres;
+-
+-    hres = SHGetFolderPathW(NULL, CSIDL_APPDATA, NULL, SHGFP_TYPE_CURRENT, path);
+-    if(FAILED(hres)) {
+-        ERR("SHGetFolderPath failed: %08lx\n", hres);
+-        return NS_ERROR_FAILURE;
+-    }
+-
+-    lstrcatW(path, L"\\wine_gecko");
+-    nsres = create_nsfile(path, &profile_directory);
+-    if(NS_FAILED(nsres))
+-        return nsres;
+-
+-    nsres = nsIFile_Exists(profile_directory, &exists);
+-    if(NS_FAILED(nsres)) {
+-        ERR("Exists failed: %08lx\n", nsres);
+-        return nsres;
+-    }
+-
+-    if(!exists) {
+-        nsres = nsIFile_Create(profile_directory, 1, 0700);
+-        if(NS_FAILED(nsres))
+-            ERR("Create failed: %08lx\n", nsres);
+-    }
+-
+-    return nsres;
+-}
+-
+-static nsresult NSAPI nsDirectoryServiceProvider2_GetFile(nsIDirectoryServiceProvider2 *iface,
+-        const char *prop, cpp_bool *persistent, nsIFile **_retval)
+-{
+-    TRACE("(%s %p %p)\n", debugstr_a(prop), persistent, _retval);
+-
+-    if(!strcmp(prop, "ProfD")) {
+-        if(!profile_directory) {
+-            nsresult nsres;
+-
+-            nsres = create_profile_directory();
+-            if(NS_FAILED(nsres))
+-                return nsres;
+-        }
+-
+-        assert(profile_directory != NULL);
+-        return nsIFile_Clone(profile_directory, _retval);
+-    }
+-
+-    *_retval = NULL;
+-    return NS_ERROR_FAILURE;
+-}
+-
+-static nsresult NSAPI nsDirectoryServiceProvider2_GetFiles(nsIDirectoryServiceProvider2 *iface,
+-        const char *prop, nsISimpleEnumerator **_retval)
+-{
+-    TRACE("(%s %p)\n", debugstr_a(prop), _retval);
+-
+-    if(!strcmp(prop, "APluginsDL")) {
+-        WCHAR plugin_path[MAX_PATH];
+-        nsIFile *file;
+-        int len;
+-        nsresult nsres;
+-
+-        if(!plugin_directory) {
+-            len = GetSystemDirectoryW(plugin_path, ARRAY_SIZE(plugin_path)-ARRAY_SIZE(L"\\gecko\\plugin")+1);
+-            if(!len)
+-                return NS_ERROR_UNEXPECTED;
+-
+-            lstrcpyW(plugin_path+len, L"\\gecko\\plugin");
+-            nsres = create_nsfile(plugin_path, &plugin_directory);
+-            if(NS_FAILED(nsres)) {
+-                *_retval = NULL;
+-                return nsres;
+-            }
+-        }
+-
+-        nsres = nsIFile_Clone(plugin_directory, &file);
+-        if(NS_FAILED(nsres))
+-            return nsres;
+-
+-        *_retval = create_singleton_enumerator((nsISupports*)file);
+-        nsIFile_Release(file);
+-        if(!*_retval)
+-            return NS_ERROR_OUT_OF_MEMORY;
+-
+-        return NS_OK;
+-    }
+-
+-    *_retval = NULL;
+-    return NS_ERROR_FAILURE;
+-}
+-
+-static const nsIDirectoryServiceProvider2Vtbl nsDirectoryServiceProvider2Vtbl = {
+-    nsDirectoryServiceProvider2_QueryInterface,
+-    nsDirectoryServiceProvider2_AddRef,
+-    nsDirectoryServiceProvider2_Release,
+-    nsDirectoryServiceProvider2_GetFile,
+-    nsDirectoryServiceProvider2_GetFiles
+-};
+-
+-static nsIDirectoryServiceProvider2 nsDirectoryServiceProvider2 =
+-    { &nsDirectoryServiceProvider2Vtbl };
+ 
+ static LRESULT WINAPI nsembed_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+ {
+@@ -402,495 +107,62 @@
+     browser_class = RegisterClassExW(&wndclass);
+ }
+ 
+-static BOOL install_wine_gecko(void)
+-{
+-    PROCESS_INFORMATION pi;
+-    STARTUPINFOW si;
+-    WCHAR app[MAX_PATH];
+-    WCHAR *args;
+-    LONG len;
+-    BOOL ret;
+-
+-    static const WCHAR controlW[] = L"\\control.exe";
+-    static const WCHAR argsW[] = L" appwiz.cpl install_gecko";
+-
+-    len = GetSystemDirectoryW(app, MAX_PATH-ARRAY_SIZE(controlW));
+-    memcpy(app+len, controlW, sizeof(controlW));
+-
+-    args = malloc(len * sizeof(WCHAR) + sizeof(controlW) + sizeof(argsW));
+-    if(!args)
+-        return FALSE;
+-
+-    memcpy(args, app, len*sizeof(WCHAR) + sizeof(controlW));
+-    memcpy(args + len + ARRAY_SIZE(controlW)-1, argsW, sizeof(argsW));
+-
+-    TRACE("starting %s\n", debugstr_w(args));
+-
+-    memset(&si, 0, sizeof(si));
+-    si.cb = sizeof(si);
+-    ret = CreateProcessW(app, args, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
+-    free(args);
+-    if (ret) {
+-        CloseHandle(pi.hThread);
+-        WaitForSingleObject(pi.hProcess, INFINITE);
+-        CloseHandle(pi.hProcess);
+-    }else {
+-        WARN("installation failed\n");
+-    }
+-
+-    return ret;
+-}
+-
+-static void set_environment(LPCWSTR gre_path)
+-{
+-    size_t len, gre_path_len;
+-    int debug_level = 0;
+-    WCHAR *path, buf[20];
+-    const WCHAR *ptr;
+-
+-    SetEnvironmentVariableW(L"XPCOM_DEBUG_BREAK", L"warn");
+-
+-    if(TRACE_ON(gecko))
+-        debug_level = 5;
+-    else if(WARN_ON(gecko))
+-        debug_level = 2;
+-    else if(ERR_ON(gecko))
+-        debug_level = 1;
+-
+-    swprintf(buf, ARRAY_SIZE(buf), L"all:%d", debug_level);
+-    SetEnvironmentVariableW(L"NSPR_LOG_MODULES", buf);
+-
+-    len = GetEnvironmentVariableW(L"PATH", NULL, 0);
+-    gre_path_len = lstrlenW(gre_path);
+-    path = malloc((len + gre_path_len + 1) * sizeof(WCHAR));
+-    if(!path)
+-        return;
+-    GetEnvironmentVariableW(L"PATH", path, len);
+-
+-    /* We have to modify PATH as xul.dll loads other DLLs from this directory. */
+-    if(!(ptr = wcsstr(path, gre_path))
+-       || (ptr > path && *(ptr-1) != ';')
+-       || (ptr[gre_path_len] && ptr[gre_path_len] != ';')) {
+-        if(len)
+-            path[len-1] = ';';
+-        lstrcpyW(path+len, gre_path);
+-        SetEnvironmentVariableW(L"PATH", path);
+-    }
+-    free(path);
+-}
+-
+-static void set_bool_pref(nsIPrefBranch *pref, const char *pref_name, BOOL val)
+-{
+-    nsresult nsres;
+-
+-    nsres = nsIPrefBranch_SetBoolPref(pref, pref_name, val);
+-    if(NS_FAILED(nsres))
+-        ERR("Could not set pref %s\n", debugstr_a(pref_name));
+-}
+-
+-static void set_int_pref(nsIPrefBranch *pref, const char *pref_name, int val)
+-{
+-    nsresult nsres;
+-
+-    nsres = nsIPrefBranch_SetIntPref(pref, pref_name, val);
+-    if(NS_FAILED(nsres))
+-        ERR("Could not set pref %s\n", debugstr_a(pref_name));
+-}
+-
+-static void set_string_pref(nsIPrefBranch *pref, const char *pref_name, const char *val)
+-{
+-    nsresult nsres;
+-
+-    nsres = nsIPrefBranch_SetCharPref(pref, pref_name, val);
+-    if(NS_FAILED(nsres))
+-        ERR("Could not set pref %s\n", debugstr_a(pref_name));
+-}
+-
+-static void set_lang(nsIPrefBranch *pref)
+-{
+-    char langs[100];
+-    DWORD res, size, type;
+-    HKEY hkey;
+-
+-    res = RegOpenKeyW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Internet Explorer\\International", &hkey);
+-    if(res != ERROR_SUCCESS)
+-        return;
+-
+-    size = sizeof(langs);
+-    res = RegQueryValueExA(hkey, "AcceptLanguage", 0, &type, (LPBYTE)langs, &size);
+-    RegCloseKey(hkey);
+-    if(res != ERROR_SUCCESS || type != REG_SZ)
+-        return;
+-
+-    TRACE("Setting lang %s\n", debugstr_a(langs));
+-
+-    set_string_pref(pref, "intl.accept_languages", langs);
+-}
+-
+-static void set_preferences(void)
+-{
+-    nsIPrefBranch *pref;
+-    nsresult nsres;
+-
+-    nsres = nsIServiceManager_GetServiceByContractID(pServMgr, NS_PREFERENCES_CONTRACTID,
+-            &IID_nsIPrefBranch, (void**)&pref);
+-    if(NS_FAILED(nsres)) {
+-        ERR("Could not get preference service: %08lx\n", nsres);
+-        return;
+-    }
+-
+-    set_lang(pref);
+-    set_bool_pref(pref, "security.warn_entering_secure", FALSE);
+-    set_bool_pref(pref, "security.warn_submit_insecure", FALSE);
+-    set_bool_pref(pref, "dom.ipc.plugins.enabled", FALSE);
+-    set_bool_pref(pref, "layout.css.grid.enabled", TRUE);
+-    set_int_pref(pref, "layout.spellcheckDefault", 0);
+-
+-    nsIPrefBranch_Release(pref);
+-}
+-
+-static BOOL init_xpcom(const PRUnichar *gre_path)
+-{
+-    nsIComponentRegistrar *registrar = NULL;
+-    nsIFile *gre_dir;
+-    WCHAR *ptr;
+-    nsresult nsres;
+-
+-    nsres = create_nsfile(gre_path, &gre_dir);
+-    if(NS_FAILED(nsres)) {
+-        FreeLibrary(xul_handle);
+-        return FALSE;
+-    }
+-
+-    nsres = NS_InitXPCOM2(&pServMgr, gre_dir, (nsIDirectoryServiceProvider*)&nsDirectoryServiceProvider2);
+-    nsIFile_Release(gre_dir);
+-    if(NS_FAILED(nsres)) {
+-        ERR("NS_InitXPCOM2 failed: %08lx\n", nsres);
+-        FreeLibrary(xul_handle);
+-        return FALSE;
+-    }
+-
+-    lstrcpyW(gecko_path, gre_path);
+-    for(ptr = gecko_path; *ptr; ptr++) {
+-        if(*ptr == '\\')
+-            *ptr = '/';
+-    }
+-    gecko_path_len = ptr-gecko_path;
+-
+-    nsres = nsIServiceManager_QueryInterface(pServMgr, &IID_nsIComponentManager, (void**)&pCompMgr);
+-    if(NS_FAILED(nsres))
+-        ERR("Could not get nsIComponentManager: %08lx\n", nsres);
+-
+-    init_nsio(pCompMgr);
+-    init_mutation(pCompMgr);
+-    set_preferences();
+-
+-    nsres = nsIServiceManager_GetServiceByContractID(pServMgr, NS_CATEGORYMANAGER_CONTRACTID,
+-            &IID_nsICategoryManager, (void**)&cat_mgr);
+-    if(NS_FAILED(nsres))
+-        ERR("Could not get category manager service: %08lx\n", nsres);
+-
+-    nsres = NS_GetComponentRegistrar(&registrar);
+-    if(NS_SUCCEEDED(nsres)) {
+-        register_nsservice(registrar, pServMgr);
+-        nsIComponentRegistrar_Release(registrar);
+-    }else {
+-        ERR("NS_GetComponentRegistrar failed: %08lx\n", nsres);
+-    }
+-
+-    init_dispex_cc();
+-    init_window_cc();
+-
+-    return TRUE;
+-}
+-
+-/* the page engine takes Gecko's place: what mshtml uses of xul.dll is in nsbridge.c and nsshell.c */
+-static BOOL load_engine(void)
+-{
+-    if(!ns_engine_start())
+-        return FALSE;
+-
+-    NS_StringContainerInit2 = engine_StringContainerInit2;
+-    NS_CStringContainerInit2 = engine_CStringContainerInit2;
+-    NS_StringContainerFinish = engine_StringContainerFinish;
+-    NS_CStringContainerFinish = engine_CStringContainerFinish;
+-    NS_StringSetData = engine_StringSetData;
+-    NS_CStringSetData = engine_CStringSetData;
+-    NS_NewLocalFile = engine_NewLocalFile;
+-    NS_StringGetData = engine_StringGetData;
+-    NS_CStringGetData = engine_CStringGetData;
+-    NS_StringGetIsVoid = engine_StringGetIsVoid;
+-    NS_Alloc = engine_Alloc;
+-    NS_Free = engine_Free;
+-
+-    ns_engine_services(&pServMgr, &pCompMgr);
+-    init_nsio(pCompMgr);
+-    init_mutation(pCompMgr);
+-    nsIServiceManager_GetServiceByContractID(pServMgr, NS_CATEGORYMANAGER_CONTRACTID,
+-            &IID_nsICategoryManager, (void**)&cat_mgr);
+-    init_dispex_cc();
+-    init_window_cc();
+-    return TRUE;
+-}
+-
+-/* Wine Gecko shows pages only when it's asked for */
+-BOOL use_engine(void)
+-{
+-    static int engine = -1;
+-
+-    if(engine == -1) {
+-        WCHAR buf[8];
+-        DWORD len = GetEnvironmentVariableW(L"WINE_UWP_WEB_ENGINE", buf, ARRAY_SIZE(buf));
+-        engine = !(len && len < ARRAY_SIZE(buf) && !wcsicmp(buf, L"gecko"));
+-    }
+-    return engine;
+-}
+-
+-static BOOL load_xul(WCHAR *gecko_path)
+-{
+-    size_t len;
+-
+-    set_environment(gecko_path);
+-
+-    TRACE("(%s)\n", debugstr_w(gecko_path));
+-
+-    len = wcslen(gecko_path);
+-    wcscpy(gecko_path + len, L"\\xul.dll");
+-    xul_handle = LoadLibraryExW(gecko_path, 0, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+-    gecko_path[len] = 0;
+-    if(!xul_handle) {
+-        WARN("Could not load XUL: %ld\n", GetLastError());
+-        return FALSE;
+-    }
+-
+-#define NS_DLSYM(func) \
+-    func = (void *)GetProcAddress(xul_handle, #func); \
+-    if(!func) \
+-        ERR("Could not GetProcAddress(" #func ") failed\n")
+-
+-    NS_DLSYM(NS_InitXPCOM2);
+-    NS_DLSYM(NS_ShutdownXPCOM);
+-    NS_DLSYM(NS_GetComponentRegistrar);
+-    NS_DLSYM(NS_StringContainerInit2);
+-    NS_DLSYM(NS_CStringContainerInit2);
+-    NS_DLSYM(NS_StringContainerFinish);
+-    NS_DLSYM(NS_CStringContainerFinish);
+-    NS_DLSYM(NS_StringSetData);
+-    NS_DLSYM(NS_CStringSetData);
+-    NS_DLSYM(NS_NewLocalFile);
+-    NS_DLSYM(NS_StringGetData);
+-    NS_DLSYM(NS_CStringGetData);
+-    NS_DLSYM(NS_StringGetIsVoid);
+-    NS_DLSYM(NS_Alloc);
+-    NS_DLSYM(NS_Free);
+-    NS_DLSYM(ccref_incr);
+-    NS_DLSYM(ccref_decr);
+-    NS_DLSYM(ccref_init);
+-    NS_DLSYM(ccp_init);
+-    NS_DLSYM(describe_cc_node);
+-    NS_DLSYM(note_cc_edge);
+-
+-#undef NS_DLSYM
+-
+-    return init_xpcom(gecko_path);
+-}
+-
+-static WCHAR *check_version(const WCHAR *path)
+-{
+-    WCHAR *file_name;
+-    char version[128];
+-    DWORD read=0;
+-    size_t len;
+-    HANDLE hfile;
+-
+-    if(!wcsncmp(path, L"\\??\\", 4))
+-        path += 4;
+-    if(path[1] != ':') {
+-        TRACE("Skipping %s\n", debugstr_w(path));
+-        return FALSE; /* Gecko needs to be accessible via dos path */
+-    }
+-
+-    len = wcslen(path);
+-    file_name = malloc((len + 12) * sizeof(WCHAR));
+-    if(!file_name)
+-        return NULL;
+-
+-    PathCanonicalizeW(file_name, path);
+-    len = lstrlenW(file_name);
+-    wcscpy(file_name + len, L"\\VERSION");
+-
+-    hfile = CreateFileW(file_name, GENERIC_READ, FILE_SHARE_READ, NULL,
+-                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+-    file_name[len] = 0;
+-    if(hfile == INVALID_HANDLE_VALUE) {
+-        TRACE("%s not found\n", debugstr_w(file_name));
+-        free(file_name);
+-        return NULL;
+-    }
+-
+-    ReadFile(hfile, version, sizeof(version), &read, NULL);
+-    version[read] = 0;
+-    CloseHandle(hfile);
+-
+-    TRACE("%s: %s\n", debugstr_w(file_name), debugstr_a(version));
+-
+-    if(strcmp(version, GECKO_VERSION_STRING)) {
+-        ERR("Unexpected version %s, expected \"%s\"\n", debugstr_a(version),
+-            GECKO_VERSION_STRING);
+-        free(file_name);
+-        return NULL;
+-    }
+-
+-    return file_name;
+-}
+-
+-static WCHAR *find_wine_gecko_reg(void)
+-{
+-    WCHAR buffer[MAX_PATH];
+-    DWORD res, type, size;
+-    HKEY hkey;
+-
+-    /* @@ Wine registry key: HKLM\Software\Wine\MSHTML\<version> */
+-    res = RegOpenKeyW(HKEY_LOCAL_MACHINE, L"Software\\Wine\\MSHTML\\" GECKO_VERSION, &hkey);
+-    if(res != ERROR_SUCCESS)
+-        return NULL;
+-
+-    size = sizeof(buffer);
+-    res = RegQueryValueExW(hkey, L"GeckoPath", NULL, &type, (LPBYTE)buffer, &size);
+-    RegCloseKey(hkey);
+-    if(res != ERROR_SUCCESS || type != REG_SZ)
+-        return FALSE;
+-
+-    return check_version(buffer);
+-}
+-
+-static WCHAR *strdupWW(const WCHAR *str1, const WCHAR *str2)
+-{
+-    size_t len1 = lstrlenW(str1);
+-    size_t len2 = lstrlenW(str2);
+-    WCHAR *ret = malloc((len1 + len2 + 1) * sizeof(WCHAR));
+-    if(!ret) return NULL;
+-    memcpy(ret, str1, len1 * sizeof(WCHAR));
+-    memcpy(ret + len1, str2, len2 * sizeof(WCHAR));
+-    ret[len1 + len2] = 0;
+-    return ret;
+-}
+-
+-static WCHAR *find_wine_gecko_datadir(void)
+-{
+-    const WCHAR *data_dir;
+-    WCHAR *path = NULL, *ret;
+-
+-    if((data_dir = _wgetenv(L"WINEDATADIR")))
+-        path = strdupWW(data_dir, L"\\gecko\\" GECKO_DIR_NAME);
+-    else if((data_dir = _wgetenv(L"WINEBUILDDIR")))
+-        path = strdupWW(data_dir, L"\\..\\gecko\\" GECKO_DIR_NAME);
+-    if(!path)
+-        return NULL;
+-
+-    ret = check_version(path);
+-    free(path);
+-    return ret;
+-}
+-
+-static WCHAR *find_wine_gecko_unix(const WCHAR *dir)
++static CRITICAL_SECTION cs_load_engine;
++static CRITICAL_SECTION_DEBUG cs_load_engine_dbg =
+ {
+-    HANDLE handle;
+-    WCHAR *path, *ret = NULL;
+-    DWORD len, size = wcslen( dir ) + 1;
+-
+-    /* get a DOS path for that directory */
+-
+-    handle = CreateFileW( dir, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+-                          NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0 );
+-    if (handle == INVALID_HANDLE_VALUE) return NULL;
+-    if ((path = malloc( size * sizeof(WCHAR) )))
+-    {
+-        len = GetFinalPathNameByHandleW( handle, path, size, VOLUME_NAME_DOS );
+-        if (len > 6 && len <= size && path[5] == ':') ret = check_version(path + 4);
+-        free( path );
+-    }
+-    CloseHandle( handle );
+-    return ret;
+-}
+-
+-static CRITICAL_SECTION cs_load_gecko;
+-static CRITICAL_SECTION_DEBUG cs_load_gecko_dbg =
+-{
+-    0, 0, &cs_load_gecko,
+-    { &cs_load_gecko_dbg.ProcessLocksList, &cs_load_gecko_dbg.ProcessLocksList },
+-      0, 0, { (DWORD_PTR)(__FILE__ ": load_gecko") }
++    0, 0, &cs_load_engine,
++    { &cs_load_engine_dbg.ProcessLocksList, &cs_load_engine_dbg.ProcessLocksList },
++      0, 0, { (DWORD_PTR)(__FILE__ ": load_engine") }
+ };
+-static CRITICAL_SECTION cs_load_gecko = { &cs_load_gecko_dbg, -1, 0, 0, 0, 0 };
++static CRITICAL_SECTION cs_load_engine = { &cs_load_engine_dbg, -1, 0, 0, 0, 0 };
+ 
+-BOOL load_gecko(void)
++/* what mshtml used Wine Gecko for is in nsbridge.c, nsview.c and nsshell.c */
++BOOL load_engine(void)
+ {
+-    BOOL ret = FALSE;
+-
+     static DWORD loading_thread;
++    BOOL ret = FALSE;
+ 
+     TRACE("()\n");
+ 
+-    if(!GECKO_ARCH_STRING[0]) {
+-        FIXME("Wine Gecko is not supported on this architecture.\n");
+-        return FALSE;
+-    }
+-
+-    /* load_gecko may be called recursively */
++    /* may be called recursively */
+     if(loading_thread == GetCurrentThreadId())
+         return pCompMgr != NULL;
+ 
+-    EnterCriticalSection(&cs_load_gecko);
+-
+-    if(!loading_thread) {
+-        WCHAR *gecko_path;
++    EnterCriticalSection(&cs_load_engine);
+ 
++    if(loading_thread) {
++        FIXME("The page engine can only be used from one thread.\n");
++    }else {
+         loading_thread = GetCurrentThreadId();
+ 
+-        if(use_engine()) {
+-            ret = load_engine();
+-            LeaveCriticalSection(&cs_load_gecko);
+-            return ret;
+-        }
+-
+-        if(!(gecko_path = find_wine_gecko_reg())
+-           && !(gecko_path = find_wine_gecko_datadir())
+-           && !(gecko_path = find_wine_gecko_unix(L"\\\\?\\unix" INSTALL_DATADIR "/wine/gecko/" GECKO_DIR_NAME))
+-           && (!strcmp(INSTALL_DATADIR, "/usr/share") ||
+-               !(gecko_path = find_wine_gecko_unix(L"\\\\?\\unix/usr/share/wine/gecko/" GECKO_DIR_NAME)))
+-           && !(gecko_path = find_wine_gecko_unix(L"\\\\?\\unix/opt/wine/gecko/" GECKO_DIR_NAME))
+-           && install_wine_gecko())
+-            gecko_path = find_wine_gecko_reg();
+-
+-        if(gecko_path) {
+-            ret = load_xul(gecko_path);
+-            free(gecko_path);
+-        }else {
+-           MESSAGE("Could not find Wine Gecko. HTML rendering will be disabled.\n");
++        if((ret = ns_engine_start())) {
++            ns_engine_services(&pServMgr, &pCompMgr);
++            init_nsio(pCompMgr);
++            init_mutation(pCompMgr);
++            nsIServiceManager_GetServiceByContractID(pServMgr, NS_CATEGORYMANAGER_CONTRACTID,
++                    &IID_nsICategoryManager, (void**)&cat_mgr);
++            init_dispex_cc();
++            init_window_cc();
+         }
+-    }else {
+-        FIXME("Gecko can only be used from one thread.\n");
+-        ret = FALSE;
+     }
+ 
+-    LeaveCriticalSection(&cs_load_gecko);
+-
++    LeaveCriticalSection(&cs_load_engine);
+     return ret;
+ }
+ 
+ void *nsalloc(size_t size)
+ {
+-    return NS_Alloc(size);
++    return engine_Alloc(size);
+ }
+ 
+ void nsfree(void *mem)
+ {
+-    NS_Free(mem);
++    engine_Free(mem);
+ }
+ 
+ BOOL nsACString_Init(nsACString *str, const char *data)
+ {
+-    return NS_SUCCEEDED(NS_CStringContainerInit2(str, data, PR_UINT32_MAX, 0));
++    return NS_SUCCEEDED(engine_CStringContainerInit2(str, data, PR_UINT32_MAX, 0));
+ }
+ 
+ /*
+@@ -899,27 +171,27 @@
+  */
+ void nsACString_InitDepend(nsACString *str, const char *data)
+ {
+-    NS_CStringContainerInit2(str, data, PR_UINT32_MAX, NS_CSTRING_CONTAINER_INIT_DEPEND);
++    engine_CStringContainerInit2(str, data, PR_UINT32_MAX, NS_CSTRING_CONTAINER_INIT_DEPEND);
+ }
+ 
+ void nsACString_SetData(nsACString *str, const char *data)
+ {
+-    NS_CStringSetData(str, data, PR_UINT32_MAX);
++    engine_CStringSetData(str, data, PR_UINT32_MAX);
+ }
+ 
+ UINT32 nsACString_GetData(const nsACString *str, const char **data)
+ {
+-    return NS_CStringGetData(str, data, NULL);
++    return engine_CStringGetData(str, data, NULL);
+ }
+ 
+ void nsACString_Finish(nsACString *str)
+ {
+-    NS_CStringContainerFinish(str);
++    engine_CStringContainerFinish(str);
+ }
+ 
+ BOOL nsAString_Init(nsAString *str, const PRUnichar *data)
+ {
+-    return NS_SUCCEEDED(NS_StringContainerInit2(str, data, PR_UINT32_MAX, 0));
++    return NS_SUCCEEDED(engine_StringContainerInit2(str, data, PR_UINT32_MAX, 0));
+ }
+ 
+ /*
+@@ -928,22 +200,22 @@
+  */
+ void nsAString_InitDepend(nsAString *str, const PRUnichar *data)
+ {
+-    NS_StringContainerInit2(str, data, PR_UINT32_MAX, NS_STRING_CONTAINER_INIT_DEPEND);
++    engine_StringContainerInit2(str, data, PR_UINT32_MAX, NS_STRING_CONTAINER_INIT_DEPEND);
+ }
+ 
+ UINT32 nsAString_GetData(const nsAString *str, const PRUnichar **data)
+ {
+-    return NS_StringGetData(str, data, NULL);
++    return engine_StringGetData(str, data, NULL);
+ }
+ 
+ void nsAString_SetData(nsAString *str, const PRUnichar *data)
+ {
+-    NS_StringSetData(str, data, PR_UINT32_MAX);
++    engine_StringSetData(str, data, PR_UINT32_MAX);
+ }
+ 
+ void nsAString_Finish(nsAString *str)
+ {
+-    NS_StringContainerFinish(str);
++    engine_StringContainerFinish(str);
+ }
+ 
+ HRESULT map_nsresult(nsresult nsres)
+@@ -1008,7 +280,7 @@
+         return map_nsresult(nsres);
+     }
+ 
+-    if(NS_StringGetIsVoid(nsstr)) {
++    if(engine_StringGetIsVoid(nsstr)) {
+         V_VT(p) = VT_NULL;
+     }else {
+         const WCHAR *str;
+@@ -1155,114 +427,9 @@
+     return nsres;
+ }
+ 
+-static HRESULT nsnode_to_nsstring_rec(nsIContentSerializer *serializer, nsIDOMNode *nsnode, nsAString *str)
+-{
+-    nsIDOMNodeList *node_list = NULL;
+-    cpp_bool has_children = FALSE;
+-    nsIContent *nscontent;
+-    UINT16 type;
+-    nsresult nsres;
+-
+-    nsIDOMNode_HasChildNodes(nsnode, &has_children);
+-
+-    nsres = nsIDOMNode_GetNodeType(nsnode, &type);
+-    if(NS_FAILED(nsres)) {
+-        ERR("GetType failed: %08lx\n", nsres);
+-        return E_FAIL;
+-    }
+-
+-    if(type != DOCUMENT_NODE) {
+-        nsres = nsIDOMNode_QueryInterface(nsnode, &IID_nsIContent, (void**)&nscontent);
+-        if(NS_FAILED(nsres)) {
+-            ERR("Could not get nsIContent interface: %08lx\n", nsres);
+-            return E_FAIL;
+-        }
+-    }
+-
+-    switch(type) {
+-    case ELEMENT_NODE:
+-        nsIContentSerializer_AppendElementStart(serializer, nscontent, nscontent, str);
+-        break;
+-    case TEXT_NODE:
+-        nsIContentSerializer_AppendText(serializer, nscontent, 0, -1, str);
+-        break;
+-    case COMMENT_NODE:
+-        nsIContentSerializer_AppendComment(serializer, nscontent, 0, -1, str);
+-        break;
+-    case DOCUMENT_NODE: {
+-        nsIDocument *nsdoc;
+-        nsIDOMNode_QueryInterface(nsnode, &IID_nsIDocument, (void**)&nsdoc);
+-        nsIContentSerializer_AppendDocumentStart(serializer, nsdoc, str);
+-        nsIDocument_Release(nsdoc);
+-        break;
+-    }
+-    case DOCUMENT_TYPE_NODE:
+-        nsIContentSerializer_AppendDoctype(serializer, nscontent, str);
+-        break;
+-    case DOCUMENT_FRAGMENT_NODE:
+-        break;
+-    default:
+-        FIXME("Unhandled type %u\n", type);
+-    }
+-
+-    if(has_children) {
+-        UINT32 child_cnt, i;
+-        nsIDOMNode *child_node;
+-
+-        nsIDOMNode_GetChildNodes(nsnode, &node_list);
+-        nsIDOMNodeList_GetLength(node_list, &child_cnt);
+-
+-        for(i=0; i<child_cnt; i++) {
+-            nsres = nsIDOMNodeList_Item(node_list, i, &child_node);
+-            if(NS_SUCCEEDED(nsres)) {
+-                nsnode_to_nsstring_rec(serializer, child_node, str);
+-                nsIDOMNode_Release(child_node);
+-            }else {
+-                ERR("Item failed: %08lx\n", nsres);
+-            }
+-        }
+-
+-        nsIDOMNodeList_Release(node_list);
+-    }
+-
+-    if(type == ELEMENT_NODE)
+-        nsIContentSerializer_AppendElementEnd(serializer, nscontent, str);
+-
+-    if(type != DOCUMENT_NODE)
+-        nsIContent_Release(nscontent);
+-    return S_OK;
+-}
+-
+ HRESULT nsnode_to_nsstring(nsIDOMNode *nsnode, nsAString *str)
+ {
+-    nsIContentSerializer *serializer;
+-    nsresult nsres;
+-    HRESULT hres;
+-
+-    if(use_engine())
+-        return map_nsresult(ns_send(obj_from_iface(nsnode), "serialize", "s", str));
+-
+-    nsres = nsIComponentManager_CreateInstanceByContractID(pCompMgr,
+-            NS_HTMLSERIALIZER_CONTRACTID, NULL, &IID_nsIContentSerializer,
+-            (void**)&serializer);
+-    if(NS_FAILED(nsres)) {
+-        ERR("Could not get nsIContentSerializer: %08lx\n", nsres);
+-        return E_FAIL;
+-    }
+-
+-    nsres = nsIContentSerializer_Init(serializer, 0, 100, NULL, FALSE, FALSE /* FIXME */);
+-    if(NS_FAILED(nsres))
+-        ERR("Init failed: %08lx\n", nsres);
+-
+-    hres = nsnode_to_nsstring_rec(serializer, nsnode, str);
+-    if(SUCCEEDED(hres)) {
+-        nsres = nsIContentSerializer_Flush(serializer, str);
+-        if(NS_FAILED(nsres))
+-            ERR("Flush failed: %08lx\n", nsres);
+-    }
+-
+-    nsIContentSerializer_Release(serializer);
+-    return hres;
++    return map_nsresult(ns_send(obj_from_iface(nsnode), "serialize", "s", str));
+ }
+ 
+ void setup_editor_controller(GeckoBrowser *This)
+@@ -1305,23 +472,13 @@
+     }
+ }
+ 
+-void close_gecko(void)
++void close_engine(void)
+ {
+     TRACE("()\n");
+ 
+     release_nsio();
+     init_mutation(NULL);
+ 
+-    if(profile_directory) {
+-        nsIFile_Release(profile_directory);
+-        profile_directory = NULL;
+-    }
+-
+-    if(plugin_directory) {
+-        nsIFile_Release(plugin_directory);
+-        plugin_directory = NULL;
+-    }
+-
+     if(pCompMgr)
+         nsIComponentManager_Release(pCompMgr);
+ 
+@@ -1331,35 +488,7 @@
+     if(cat_mgr)
+         nsICategoryManager_Release(cat_mgr);
+ 
+-    /* Gecko doesn't really support being unloaded */
+-    /* if (hXPCOM) FreeLibrary(hXPCOM); */
+-
+-    DeleteCriticalSection(&cs_load_gecko);
+-}
+-
+-BOOL is_gecko_path(const char *path)
+-{
+-    WCHAR *buf, *ptr;
+-    BOOL ret;
+-
+-    if(!gecko_path_len)
+-        return FALSE;
+-
+-    buf = strdupUtoW(path);
+-    if(!buf || lstrlenW(buf) < gecko_path_len)
+-        return FALSE;
+-
+-    for(ptr = buf; *ptr; ptr++) {
+-        if(*ptr == '\\')
+-            *ptr = '/';
+-    }
+-
+-    UrlUnescapeW(buf, NULL, NULL, URL_UNESCAPE_INPLACE | URL_UNESCAPE_AS_UTF8);
+-    buf[gecko_path_len] = 0;
+-
+-    ret = !wcsicmp(buf, gecko_path);
+-    free(buf);
+-    return ret;
++    DeleteCriticalSection(&cs_load_engine);
+ }
+ 
+ void set_viewer_zoom(GeckoBrowser *browser, float factor)
+@@ -2358,7 +1487,7 @@
+     GeckoBrowser *ret;
+     HRESULT hres;
+ 
+-    if(!load_gecko())
++    if(!load_engine())
+         return CLASS_E_CLASSNOTAVAILABLE;
+ 
+     ret = calloc(1, sizeof(GeckoBrowser));
+diff --git a/dlls/mshtml/nsengine.h b/dlls/mshtml/nsengine.h
+--- a/dlls/mshtml/nsengine.h
++++ b/dlls/mshtml/nsengine.h
+@@ -133,9 +133,7 @@
+ void engine_StringSetIsVoid(nsAString*);
+ void * CDECL engine_Alloc(SIZE_T);
+ void CDECL engine_Free(void*);
+-nsresult CDECL engine_NewLocalFile(const nsAString*,cpp_bool,nsIFile**);
+ void ns_engine_cc_init(void);
+-BOOL use_engine(void);
+ void ns_collect_cycles(void);
+ void ns_collect_later(void);
+ 
+diff --git a/dlls/mshtml/nsiface.idl b/dlls/mshtml/nsiface.idl
+--- a/dlls/mshtml/nsiface.idl
++++ b/dlls/mshtml/nsiface.idl
+@@ -25,8 +25,6 @@
+ 
+ #pragma makedep header
+ 
+-cpp_quote("#define GECKO_VERSION \"2.47.4\"")
+-cpp_quote("#define GECKO_VERSION_STRING \"Wine Gecko \" GECKO_VERSION")
+ 
+ import "wtypes.idl";
+ 
+diff --git a/dlls/mshtml/nsio.c b/dlls/mshtml/nsio.c
+--- a/dlls/mshtml/nsio.c
++++ b/dlls/mshtml/nsio.c
+@@ -3357,7 +3357,8 @@
+         return NS_ERROR_FAILURE;
+     }
+ 
+-    return create_nsfile(path, aFile);
++    FIXME("no file for %s\n", debugstr_w(path));
++    return NS_ERROR_NOT_IMPLEMENTED;
+ }
+ 
+ static nsresult NSAPI nsFileURL_SetFile(nsIFileURL *iface, nsIFile *aFile)
+@@ -3867,13 +3868,6 @@
+             return TRUE;
+     }
+ 
+-    if(!_strnicmp(spec, "file:", 5)) {
+-        const char *ptr = spec+5;
+-        while(*ptr == '/')
+-            ptr++;
+-        return is_gecko_path(ptr);
+-    }
+-
+     return FALSE;
+ }
+ 
+diff --git a/dlls/mshtml/nsservice.c b/dlls/mshtml/nsservice.c
+deleted file mode 100644
+--- a/dlls/mshtml/nsservice.c
++++ /dev/null
+@@ -1,398 +0,0 @@
+-/*
+- * Copyright 2005 Jacek Caban
+- *
+- * This library is free software; you can redistribute it and/or
+- * modify it under the terms of the GNU Lesser General Public
+- * License as published by the Free Software Foundation; either
+- * version 2.1 of the License, or (at your option) any later version.
+- *
+- * This library is distributed in the hope that it will be useful,
+- * but WITHOUT ANY WARRANTY; without even the implied warranty of
+- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+- * Lesser General Public License for more details.
+- *
+- * You should have received a copy of the GNU Lesser General Public
+- * License along with this library; if not, write to the Free Software
+- * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+- */
+-
+-#include <stdarg.h>
+-
+-#define COBJMACROS
+-
+-#include "windef.h"
+-#include "winbase.h"
+-#include "winuser.h"
+-#include "winreg.h"
+-#include "ole2.h"
+-
+-#include "wine/debug.h"
+-
+-#include "mshtml_private.h"
+-
+-WINE_DEFAULT_DEBUG_CHANNEL(mshtml);
+-
+-#define NS_PROMPTSERVICE_CONTRACTID "@mozilla.org/embedcomp/prompt-service;1"
+-#define NS_TOOLTIPTEXTPROVIDER_CONTRACTID "@mozilla.org/embedcomp/tooltiptextprovider;1"
+-
+-#define NS_TOOLTIPTEXTPROVIDER_CLASSNAME "nsTooltipTextProvider"
+-
+-static const nsIID NS_PROMPTSERVICE_CID =
+-    {0xa2112d6a,0x0e28,0x421f,{0xb4,0x6a,0x25,0xc0,0xb3,0x8,0xcb,0xd0}};
+-static const nsIID NS_TOOLTIPTEXTPROVIDER_CID =
+-    {0x0b666e3e,0x569a,0x462c,{0xa7,0xf0,0xb1,0x6b,0xb1,0x5d,0x42,0xff}};
+-
+-static nsresult NSAPI nsPromptService_QueryInterface(nsIPromptService *iface,
+-        nsIIDRef riid, void **result)
+-{
+-    *result = NULL;
+-
+-    if(IsEqualGUID(&IID_nsISupports, riid)) {
+-        TRACE("(IID_nsISupports %p)\n", result);
+-        *result = iface;
+-    }else if(IsEqualGUID(&IID_nsIPromptService, riid)) {
+-        TRACE("(IID_nsIPromptService %p)\n", result);
+-        *result = iface;
+-    }
+-
+-    if(*result)
+-        return NS_OK;
+-
+-    TRACE("(%s %p)\n", debugstr_guid(riid), result);
+-    return NS_NOINTERFACE;
+-}
+-
+-static nsrefcnt NSAPI nsPromptService_AddRef(nsIPromptService *iface)
+-{
+-    return 2;
+-}
+-
+-static nsrefcnt NSAPI nsPromptService_Release(nsIPromptService *iface)
+-{
+-    return 1;
+-}
+-
+-static nsresult NSAPI nsPromptService_Alert(nsIPromptService *iface, mozIDOMWindowProxy *aParent,
+-        const PRUnichar *aDialogTitle, const PRUnichar *aText)
+-{
+-    HTMLOuterWindow *window;
+-    BSTR text;
+-
+-    TRACE("(%p %s %s)\n", aParent, debugstr_w(aDialogTitle), debugstr_w(aText));
+-
+-    window = mozwindow_to_window(aParent);
+-    if(!window) {
+-        WARN("Could not find HTMLWindow for mozIDOMWindowProxy %p\n", aParent);
+-        return NS_ERROR_UNEXPECTED;
+-    }
+-
+-    text = SysAllocString(aText);
+-    IHTMLWindow2_alert(&window->base.IHTMLWindow2_iface, text);
+-    SysFreeString(text);
+-
+-    return NS_OK;
+-}
+-
+-static nsresult NSAPI nsPromptService_AlertCheck(nsIPromptService *iface,
+-        mozIDOMWindowProxy *aParent, const PRUnichar *aDialogTitle,
+-        const PRUnichar *aText, const PRUnichar *aCheckMsg, cpp_bool *aCheckState)
+-{
+-    FIXME("(%p %s %s %s %p)\n", aParent, debugstr_w(aDialogTitle), debugstr_w(aText),
+-          debugstr_w(aCheckMsg), aCheckState);
+-    return NS_ERROR_NOT_IMPLEMENTED;
+-}
+-
+-static nsresult NSAPI nsPromptService_Confirm(nsIPromptService *iface,
+-        mozIDOMWindowProxy *aParent, const PRUnichar *aDialogTitle, const PRUnichar *aText,
+-        cpp_bool *_retval)
+-{
+-    FIXME("(%p %s %s %p)\n", aParent, debugstr_w(aDialogTitle), debugstr_w(aText), _retval);
+-    return NS_ERROR_NOT_IMPLEMENTED;
+-}
+-
+-static nsresult NSAPI nsPromptService_ConfirmCheck(nsIPromptService *iface,
+-        mozIDOMWindowProxy *aParent, const PRUnichar *aDialogTitle,
+-        const PRUnichar *aText, const PRUnichar *aCheckMsg, cpp_bool *aCheckState,
+-        cpp_bool *_retval)
+-{
+-    FIXME("(%p %s %s %s %p %p)\n", aParent, debugstr_w(aDialogTitle), debugstr_w(aText),
+-        debugstr_w(aCheckMsg), aCheckState, _retval);
+-    return NS_ERROR_NOT_IMPLEMENTED;
+-}
+-
+-static nsresult NSAPI nsPromptService_ConfirmEx(nsIPromptService *iface,
+-        mozIDOMWindowProxy *aParent, const PRUnichar *aDialogTitle,
+-        const PRUnichar *aText, UINT32 aButtonFlags, const PRUnichar *aButton0Title,
+-        const PRUnichar *aButton1Title, const PRUnichar *aButton2Title,
+-        const PRUnichar *aCheckMsg, cpp_bool *aCheckState, LONG *_retval)
+-{
+-    FIXME("(%p %s %s %08x %s %s %s %s %p %p) hack!\n", aParent, debugstr_w(aDialogTitle),
+-          debugstr_w(aText), aButtonFlags, debugstr_w(aButton0Title),
+-          debugstr_w(aButton1Title), debugstr_w(aButton2Title), debugstr_w(aCheckMsg),
+-          aCheckState, _retval);
+-
+-    /*
+-     * FIXME:
+-     * This is really very very ugly hack!!!
+-     */
+-
+-    if(aButton0Title && !memcmp(aButton0Title, L"Continue", sizeof(L"Continue")))
+-        *_retval = 0;
+-    else if(aButton1Title && !memcmp(aButton1Title, L"Continue", sizeof(L"Continue")))
+-        *_retval = 1;
+-    else if(aButton2Title && !memcmp(aButton2Title, L"Continue", sizeof(L"Continue")))
+-        *_retval = 2;
+-    /* else
+-     *     let's hope that _retval is set to the default value */
+-
+-    return NS_OK;
+-}
+-
+-static nsresult NSAPI nsPromptService_Prompt(nsIPromptService *iface,
+-        mozIDOMWindowProxy *aParent, const PRUnichar *aDialogTitle,
+-        const PRUnichar *aText, PRUnichar **aValue, const PRUnichar *aCheckMsg,
+-        cpp_bool *aCheckState, cpp_bool *_retval)
+-{
+-    FIXME("(%p %s %s %p %s %p %p)\n", aParent, debugstr_w(aDialogTitle), debugstr_w(aText),
+-          aValue, debugstr_w(aCheckMsg), aCheckState, _retval);
+-    return NS_ERROR_NOT_IMPLEMENTED;
+-}
+-
+-static nsresult NSAPI nsPromptService_PromptUsernameAndPassword(nsIPromptService *iface,
+-        mozIDOMWindowProxy *aParent, const PRUnichar *aDialogTitle,
+-        const PRUnichar *aText, PRUnichar **aUsername, PRUnichar **aPassword,
+-        const PRUnichar *aCheckMsg, cpp_bool *aCheckState, cpp_bool *_retval)
+-{
+-    FIXME("(%p %s %s %p %p %s %p %p)\n", aParent, debugstr_w(aDialogTitle),
+-        debugstr_w(aText), aUsername, aPassword, debugstr_w(aCheckMsg), aCheckState,
+-        _retval);
+-    return NS_ERROR_NOT_IMPLEMENTED;
+-}
+-
+-static nsresult NSAPI nsPromptService_PromptPassword(nsIPromptService *iface,
+-        mozIDOMWindowProxy *aParent, const PRUnichar *aDialogTitle,
+-        const PRUnichar *aText, PRUnichar **aPassword, const PRUnichar *aCheckMsg,
+-        cpp_bool *aCheckState, cpp_bool *_retval)
+-{
+-    FIXME("(%p %s %s %p %s %p %p)\n", aParent, debugstr_w(aDialogTitle),
+-          debugstr_w(aText), aPassword, debugstr_w(aCheckMsg), aCheckState, _retval);
+-    return NS_ERROR_NOT_IMPLEMENTED;
+-}
+-
+-static nsresult NSAPI nsPromptService_Select(nsIPromptService *iface,
+-        mozIDOMWindowProxy *aParent, const PRUnichar *aDialogTitle,
+-        const PRUnichar *aText, UINT32 aCount, const PRUnichar **aSelectList,
+-        LONG *aOutSelection, cpp_bool *_retval)
+-{
+-    FIXME("(%p %s %s %d %p %p %p)\n", aParent, debugstr_w(aDialogTitle),
+-        debugstr_w(aText), aCount, aSelectList, aOutSelection, _retval);
+-    return NS_ERROR_NOT_IMPLEMENTED;
+-}
+-
+-static const nsIPromptServiceVtbl PromptServiceVtbl = {
+-    nsPromptService_QueryInterface,
+-    nsPromptService_AddRef,
+-    nsPromptService_Release,
+-    nsPromptService_Alert,
+-    nsPromptService_AlertCheck,
+-    nsPromptService_Confirm,
+-    nsPromptService_ConfirmCheck,
+-    nsPromptService_ConfirmEx,
+-    nsPromptService_Prompt,
+-    nsPromptService_PromptUsernameAndPassword,
+-    nsPromptService_PromptPassword,
+-    nsPromptService_Select
+-};
+-
+-static nsIPromptService nsPromptService = { &PromptServiceVtbl };
+-
+-static nsresult NSAPI nsTooltipTextProvider_QueryInterface(nsITooltipTextProvider *iface,
+-        nsIIDRef riid, void **result)
+-{
+-    *result = NULL;
+-
+-    if(IsEqualGUID(&IID_nsISupports, riid)) {
+-        TRACE("(IID_nsISupports %p)\n", result);
+-        *result = iface;
+-    }else if(IsEqualGUID(&IID_nsITooltipTextProvider, riid)) {
+-        TRACE("(IID_nsITooltipTextProvider %p)\n", result);
+-        *result = iface;
+-    }
+-
+-    if(*result) {
+-        nsITooltipTextProvider_AddRef(iface);
+-        return NS_OK;
+-    }
+-
+-    WARN("(%s %p)\n", debugstr_guid(riid), result);
+-    return NS_NOINTERFACE;
+-}
+-
+-static nsrefcnt NSAPI nsTooltipTextProvider_AddRef(nsITooltipTextProvider *iface)
+-{
+-    return 2;
+-}
+-
+-static nsrefcnt NSAPI nsTooltipTextProvider_Release(nsITooltipTextProvider *iface)
+-{
+-    return 1;
+-}
+-
+-static nsresult NSAPI nsTooltipTextProvider_GetNodeText(nsITooltipTextProvider *iface,
+-        nsIDOMNode *aNode, PRUnichar **aText, cpp_bool *_retval)
+-{
+-    nsIDOMHTMLElement *nselem;
+-    nsIDOMNode *node = aNode, *parent;
+-    nsAString title_str;
+-    const PRUnichar *title = NULL;
+-    nsresult nsres;
+-
+-    TRACE("(%p %p %p)\n", aNode, aText, _retval);
+-
+-    *aText = NULL;
+-
+-    nsAString_Init(&title_str, NULL);
+-
+-    do {
+-        nsres = nsIDOMNode_QueryInterface(node, &IID_nsIDOMHTMLElement, (void**)&nselem);
+-        if(NS_SUCCEEDED(nsres)) {
+-            title = NULL;
+-
+-            nsIDOMHTMLElement_GetTitle(nselem, &title_str);
+-            nsIDOMHTMLElement_Release(nselem);
+-
+-            nsAString_GetData(&title_str, &title);
+-            if(title && *title) {
+-                if(node != aNode)
+-                    nsIDOMNode_Release(node);
+-                break;
+-            }
+-        }
+-
+-        nsres = nsIDOMNode_GetParentNode(node, &parent);
+-        if(NS_FAILED(nsres))
+-            parent = NULL;
+-
+-        if(node != aNode)
+-            nsIDOMNode_Release(node);
+-        node = parent;
+-    } while(node);
+-
+-    if(title && *title) {
+-        int size = (lstrlenW(title)+1)*sizeof(PRUnichar);
+-
+-        *aText = nsalloc(size);
+-        memcpy(*aText, title, size);
+-        TRACE("aText = %s\n", debugstr_w(*aText));
+-
+-        *_retval = TRUE;
+-    }else {
+-        *_retval = FALSE;
+-    }
+-
+-    nsAString_Finish(&title_str);
+-
+-    return NS_OK;
+-}
+-
+-static const nsITooltipTextProviderVtbl nsTooltipTextProviderVtbl = {
+-    nsTooltipTextProvider_QueryInterface,
+-    nsTooltipTextProvider_AddRef,
+-    nsTooltipTextProvider_Release,
+-    nsTooltipTextProvider_GetNodeText
+-};
+-
+-static nsITooltipTextProvider nsTooltipTextProvider = { &nsTooltipTextProviderVtbl };
+-
+-typedef struct {
+-    nsIFactory nsIFactory_iface;
+-    nsISupports *service;
+-} nsServiceFactory;
+-
+-static inline nsServiceFactory *impl_from_nsIFactory(nsIFactory *iface)
+-{
+-    return CONTAINING_RECORD(iface, nsServiceFactory, nsIFactory_iface);
+-}
+-
+-static nsresult NSAPI nsServiceFactory_QueryInterface(nsIFactory *iface, nsIIDRef riid,
+-        void **result)
+-{
+-    nsServiceFactory *This = impl_from_nsIFactory(iface);
+-
+-    *result = NULL;
+-
+-    if(IsEqualGUID(&IID_nsISupports, riid)) {
+-        TRACE("(%p)->(IID_nsISupports %p)\n", This, result);
+-        *result = &This->nsIFactory_iface;
+-    }else if(IsEqualGUID(&IID_nsIFactory, riid)) {
+-        TRACE("(%p)->(IID_nsIFactory %p)\n", This, result);
+-        *result = &This->nsIFactory_iface;
+-    }
+-
+-    if(*result)
+-        return NS_OK;
+-
+-    WARN("(%p)->(%s %p)\n", This, debugstr_guid(riid), result);
+-    return NS_NOINTERFACE;
+-}
+-
+-static nsrefcnt NSAPI nsServiceFactory_AddRef(nsIFactory *iface)
+-{
+-    return 2;
+-}
+-
+-static nsrefcnt NSAPI nsServiceFactory_Release(nsIFactory *iface)
+-{
+-    return 1;
+-}
+-
+-static nsresult NSAPI nsServiceFactory_CreateInstance(nsIFactory *iface,
+-        nsISupports *aOuter, const nsIID *iid, void **result)
+-{
+-    nsServiceFactory *This = impl_from_nsIFactory(iface);
+-
+-    TRACE("(%p)->(%p %s %p)\n", This, aOuter, debugstr_guid(iid), result);
+-
+-    return nsISupports_QueryInterface(This->service, iid, result);
+-}
+-
+-static nsresult NSAPI nsServiceFactory_LockFactory(nsIFactory *iface, cpp_bool lock)
+-{
+-    nsServiceFactory *This = impl_from_nsIFactory(iface);
+-    WARN("(%p)->(%x)\n", This, lock);
+-    return NS_OK;
+-}
+-
+-static const nsIFactoryVtbl nsServiceFactoryVtbl = {
+-    nsServiceFactory_QueryInterface,
+-    nsServiceFactory_AddRef,
+-    nsServiceFactory_Release,
+-    nsServiceFactory_CreateInstance,
+-    nsServiceFactory_LockFactory
+-};
+-
+-static nsServiceFactory nsPromptServiceFactory = {
+-    { &nsServiceFactoryVtbl },
+-    (nsISupports*)&nsPromptService
+-};
+-
+-static nsServiceFactory nsTooltipTextFactory = {
+-    { &nsServiceFactoryVtbl },
+-    (nsISupports*)&nsTooltipTextProvider
+-};
+-
+-void register_nsservice(nsIComponentRegistrar *registrar, nsIServiceManager *service_manager)
+-{
+-    nsresult nsres;
+-
+-    nsres = nsIComponentRegistrar_RegisterFactory(registrar, &NS_PROMPTSERVICE_CID,
+-            "Prompt Service", NS_PROMPTSERVICE_CONTRACTID, &nsPromptServiceFactory.nsIFactory_iface);
+-    if(NS_FAILED(nsres))
+-        ERR("RegisterFactory failed: %08lx\n", nsres);
+-
+-    nsres = nsIComponentRegistrar_RegisterFactory(registrar, &NS_TOOLTIPTEXTPROVIDER_CID,
+-            NS_TOOLTIPTEXTPROVIDER_CLASSNAME, NS_TOOLTIPTEXTPROVIDER_CONTRACTID,
+-            &nsTooltipTextFactory.nsIFactory_iface);
+-    if(NS_FAILED(nsres))
+-        ERR("RegisterFactory failed: %08lx\n", nsres);
+-}
+diff --git a/dlls/mshtml/nsshell.c b/dlls/mshtml/nsshell.c
+--- a/dlls/mshtml/nsshell.c
++++ b/dlls/mshtml/nsshell.c
+@@ -1515,12 +1515,6 @@
+     return nsres;
+ }
+ 
+-nsresult CDECL engine_NewLocalFile(const nsAString *path, cpp_bool follow, nsIFile **ret)
+-{
+-    *ret = NULL;
+-    return NS_ERROR_NOT_IMPLEMENTED;
+-}
+-
+ void ns_engine_services(nsIServiceManager **manager, nsIComponentManager **components)
+ {
+     nsobj *services = ns_create("Services", NULL, NULL);
+diff --git a/dlls/mshtml/oleobj.c b/dlls/mshtml/oleobj.c
+--- a/dlls/mshtml/oleobj.c
++++ b/dlls/mshtml/oleobj.c
+@@ -3808,7 +3808,7 @@
+ 
+     hres = create_gecko_browser(doc, &doc->nscontainer);
+     if(FAILED(hres)) {
+-        ERR("Failed to init Gecko, returning CLASS_E_CLASSNOTAVAILABLE\n");
++        ERR("No page engine, returning CLASS_E_CLASSNOTAVAILABLE\n");
+         IUnknown_Release(&doc->IUnknown_inner);
+         return hres;
+     }
+diff --git a/dlls/mshtml/view.c b/dlls/mshtml/view.c
+--- a/dlls/mshtml/view.c
++++ b/dlls/mshtml/view.c
+@@ -833,7 +833,7 @@
+     }
+     if(!lprcBounds)
+         return E_INVALIDARG;
+-    if(!This->nscontainer || !use_engine())
++    if(!This->nscontainer)
+         return E_NOTIMPL;
+ 
+     SetRect(&rect, lprcBounds->left, lprcBounds->top, lprcBounds->right, lprcBounds->bottom);
