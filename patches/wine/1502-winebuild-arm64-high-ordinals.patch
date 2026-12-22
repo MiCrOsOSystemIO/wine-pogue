@@ -1,0 +1,17 @@
+Subject: winebuild: ARM64 relay stubs for ordinals above 4095.
+
+The ordinal was added with an immediate of 12 bits, which the assembler refuses for xlive.dll's (up to 5371). The low
+half of the register is clear at that point, so movk sets it to any 16-bit value.
+
+diff --git a/tools/winebuild/spec32.c b/tools/winebuild/spec32.c
+--- a/tools/winebuild/spec32.c
++++ b/tools/winebuild/spec32.c
+@@ -363,7 +363,7 @@
+             output( "\tadd x2, sp, #16\n");
+             output( "\tstp x8, x9, [SP,#-16]!\n" );
+             output( "\tmov w1, #%u\n", odp->u.func.args_str_offset << 16 );
+-            if (i - exports->base) output( "\tadd w1, w1, #%u\n", i - exports->base );
++            if (i - exports->base) output( "\tmovk w1, #%u\n", i - exports->base );
+             output( "\tadrp x0, .L__wine_spec_relay_descr\n" );
+             output( "\tadd x0, x0, #:lo12:.L__wine_spec_relay_descr\n" );
+             output( "\tldr x3, [x0, #8]\n");
