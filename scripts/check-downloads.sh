@@ -124,25 +124,45 @@ for name in uwptool.CODEC_DOWNLOADS:
 sys.exit(bad)
 EOF
 
-# uwptool.py's Visual C++ redistributables (VCREDIST_DOWNLOADS), downloaded and checked by uwptool itself, then the MFC
-# DLLs unpacked from each
-python3 -I - "$REPO/scripts" "$TMP/vcredist" <<'EOF' || fail=1
-import os, shutil, sys
+# uwptool.py's runtimes (Visual C++ 2005-2022, Visual Basic, PhysX, Wine Mono, DirectX June 2010), downloaded and
+# checked by uwptool itself, then what is unpacked from each tried (the MFC DLLs, the VB runtime and controls, PhysX's
+# files, a DirectX DLL)
+python3 -I - "$REPO/scripts" "$TMP/runtimes" <<'EOF' || fail=1
+import os, shutil, sys, tempfile
 sys.path.insert(0, sys.argv[1])
 import uwptool
 uwptool.load_downloads = lambda: []   # the built-in entries only: downloads.txt's were checked above
 bad = 0
-for key in uwptool.VCREDIST_DOWNLOADS:
+for name in sorted(uwptool.runtime_table()):
     try:
-        version, path, _ = uwptool.fetch_vcredist(key, sys.argv[2])
-        files = uwptool.vcredist_dlls(path)
-        arch = key.split("/")[1]
-        for name, inner in uwptool.VCREDIST_MFC.items():
-            if (inner % arch) not in files:
-                raise OSError("%s is not in the redistributable" % name)
-        print("ok    vcredist/%s %s" % (key, version))
+        version, path, _ = uwptool.fetch_runtime(name, sys.argv[2])
+        with tempfile.TemporaryDirectory() as tmp:
+            drive_c = os.path.join(tmp, "drive_c")
+            os.makedirs(os.path.join(drive_c, "windows", "system32"))
+            os.makedirs(os.path.join(drive_c, "windows", "syswow64"))
+            kind = name.split("/")[0]
+            if kind == "vcredist":
+                year, arch = name.split("/")[1:]
+                mfc = [n for n, y in uwptool.VCREDIST_MFC.items() if y == year and not n.startswith("mfcm")][:2]
+                got = uwptool.vcredist_extract(path, year, arch, mfc)
+                if sorted(d for d in got if not d.endswith(".manifest")) != sorted(mfc):
+                    raise OSError("the MFC DLLs are not in the redistributable")
+            elif name == "vb/controls6":
+                if not uwptool.install_vb(drive_c, sys.argv[2], ["mscomctl.ocx"]):
+                    raise OSError("mscomctl.ocx is not in the download")
+            elif name in ("vb/vbrun60", "vb/msvbvm50"):
+                dll = [d for d, e in uwptool.VB_RUNTIMES.items() if e == name][0]
+                if not uwptool.install_vb(drive_c, sys.argv[2], [dll]):
+                    raise OSError("%s is not in the download" % dll)
+            elif kind == "physx":
+                if not uwptool.install_physx(drive_c, sys.argv[2]):
+                    raise OSError("PhysX cannot be unpacked")
+            elif kind == "directx":
+                if not uwptool.install_directx(drive_c, sys.argv[2], "x86", ["d3dx9_43.dll"]):
+                    raise OSError("d3dx9_43.dll is not in the redistributable")
+        print("ok    %s %s" % (name, version))
     except Exception as e:
-        print("FAIL  vcredist/%s: %s" % (key, e))
+        print("FAIL  %s: %s" % (name, e))
         bad = 1
     shutil.rmtree(sys.argv[2], ignore_errors=True)
 sys.exit(bad)

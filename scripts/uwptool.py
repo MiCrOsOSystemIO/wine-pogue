@@ -32,8 +32,16 @@
                                            STORE has no copy of at that version or newer (a new installation's first
                                            setup); print DOWNLOADED/HAVE/FAILED<TAB>name<TAB>arch<TAB>version or error
   uwptool.py install-vcredist DRIVE_C STORE x64|x86 DLL...
-                                           unpack the MFC DLLs named (mfc110u.dll ...) from Microsoft's Visual C++ 2012
-                                           redistributable (downloaded into STORE when it isn't there) into the prefix
+                                           unpack the MFC DLLs named (mfc80u.dll ... mfc140.dll) from Microsoft's Visual C++
+                                           redistributable of their release (downloaded into STORE when it isn't there)
+                                           into the prefix (2005 and 2008 into winsxs too)
+  uwptool.py install-vb DRIVE_C STORE NAME...
+                                           put msvbvm60.dll / msvbvm50.dll and the Visual Basic 6 SP6 controls (controls,
+                                           or mscomctl.ocx ...) into the prefix; prints REGISTER<TAB>path for each to regsvr32
+  uwptool.py install-physx DRIVE_C STORE   unpack NVIDIA's PhysX legacy system software into the prefix; prints REGEDIT<TAB>file
+  uwptool.py install-mono STORE            copy Wine Mono's installer into Wine's download cache (installed offline)
+  uwptool.py install-directx DRIVE_C STORE x64|x86 DLL...
+                                           unpack the DirectX June 2010 DLLs named into the prefix, native first; prints REGEDIT<TAB>file
   uwptool.py arch PACKAGE_DIR              print x86 for a 32-bit app (a .NET one preferring 32-bit too), otherwise x64
   uwptool.py components PACKAGE_DIR        describe the package's managed WinRT components (CLRHost.dll classes) for wpnapps.dll
   uwptool.py runner-prepare PACKAGE_DIR STORE DRIVE_C
@@ -848,38 +856,106 @@ def fetch_clr(key, store):
     raise OSError("; ".join(errors) or "no download of %s" % key)
 
 
-# Microsoft's Visual C++ 2012 runtime (the redistributable's MFC part): games built with it (Worms W.M.D.) import
-# mfc110u.dll, which Wine doesn't have (it has msvcr110 and msvcp110). The redistributable is downloaded whole, from
-# Microsoft's own address, and the MFC DLLs are unpacked from it when a game needs them (install_vcredist). Kept in the
-# store's vcredist folder. downloads.txt's "vcredist/<year>/<x64|x86>" entries come first.
+# Runtimes that games need and Wine lacks, downloaded from their makers' own addresses in Pogue's first setup (no game
+# waits for a download) and installed into a game's prefix only when that game needs them (Pogue reads its imports):
+#   - Microsoft's Visual C++ redistributables 2005 to 2022 (x86, x64): the MFC DLLs (mfc80 ... mfc140) are unpacked from
+#     them, the C and C++ runtimes are Wine's own;
+#   - Visual Basic 5 and 6: the runtime msvbvm50/msvbvm60.dll and the SP6 common controls (mscomctl.ocx ...);
+#   - NVIDIA's PhysX legacy system software (PhysXCore.dll ... of every 2.x engine), unpacked from its installer;
+#   - Wine Mono, copied into Wine's download cache so Wine installs it without going online;
+#   - Microsoft's DirectX June 2010 redistributable, only for the DLLs a game's knownapps entry names.
+# Every download is checked against its SHA-256, listed in downloads.txt too ("vcredist/<year>/<arch>", "vb/...",
+# "physx/legacy", "mono/x86", "directx/jun2010") and kept whole in the store's folder of its first name part; nothing
+# downloaded is ever run: the files are unpacked here (cabinets, MSI tables) and copied into the prefix.
 VCREDIST_DOWNLOADS = {
+    "2005/x64": ("8.0.50727.6195", "https://download.microsoft.com/download/8/B/4/8B42259F-5D70-43F4-AC2E-4B208FD8D66A/"
+                 "vcredist_x64.EXE", "4487570bd86e2e1aac29db2a1d0a91eb63361fcaac570808eb327cd4e0e2240d"),
+    "2005/x86": ("8.0.50727.6195", "https://download.microsoft.com/download/8/B/4/8B42259F-5D70-43F4-AC2E-4B208FD8D66A/"
+                 "vcredist_x86.EXE", "8648c5fc29c44b9112fe52f9a33f80e7fc42d10f3b5b42b2121542a13e44adfd"),
+    "2008/x64": ("9.0.30729.6161", "https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/"
+                 "vcredist_x64.exe", "c5e273a4a16ab4d5471e91c7477719a2f45ddadb76c7f98a38fa5074a6838654"),
+    "2008/x86": ("9.0.30729.6161", "https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/"
+                 "vcredist_x86.exe", "8742bcbf24ef328a72d2a27b693cc7071e38d3bb4b9b44dec42aa3d2c8d61d92"),
+    "2010/x64": ("10.0.40219.325", "https://download.microsoft.com/download/1/6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/"
+                 "vcredist_x64.exe", "f3b7a76d84d23f91957aa18456a14b4e90609e4ce8194c5653384ed38dada6f3"),
+    "2010/x86": ("10.0.40219.325", "https://download.microsoft.com/download/1/6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/"
+                 "vcredist_x86.exe", "99dce3c841cc6028560830f7866c9ce2928c98cf3256892ef8e6cf755147b0d8"),
     "2012/x64": ("11.0.61030", "https://download.microsoft.com/download/1/6/B/16B06F60-3B20-4FF2-B699-5E9B7962F9AE/VSU_4/"
                  "vcredist_x64.exe", "681be3e5ba9fd3da02c09d7e565adfa078640ed66a0d58583efad2c1e3cc4064"),
     "2012/x86": ("11.0.61030", "https://download.microsoft.com/download/1/6/B/16B06F60-3B20-4FF2-B699-5E9B7962F9AE/VSU_4/"
                  "vcredist_x86.exe", "b924ad8062eaf4e70437c8be50fa612162795ff0839479546ce907ffa8d6e386"),
+    "2013/x64": ("12.0.40664.0", "https://download.visualstudio.microsoft.com/download/pr/10912041/"
+                 "cee5d6bca2ddbcd039da727bf4acb48a/vcredist_x64.exe",
+                 "a4bba7701e355ae29c403431f871a537897c363e215cafe706615e270984f17c"),
+    "2013/x86": ("12.0.40664.0", "https://download.visualstudio.microsoft.com/download/pr/10912113/"
+                 "5da66ddebb0ad32ebd4b922fd82e8e25/vcredist_x86.exe",
+                 "53b605d1100ab0a88b867447bbf9274b5938125024ba01f5105a9e178a3dcdbd"),
+    # 2015, 2017, 2019 and 2022 are one runtime (14.x): the newest, at its own versioned address
+    "2022/x64": ("14.44.35211.0", "https://download.visualstudio.microsoft.com/download/pr/ced55bd0-7b56-4221-832d-ba87f2f40e8c/"
+                 "CC0FF0EB1DC3F5188AE6300FAEF32BF5BEEBA4BDD6E8E445A9184072096B713B/VC_redist.x64.exe",
+                 "cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b"),
+    "2022/x86": ("14.44.35211.0", "https://download.visualstudio.microsoft.com/download/pr/ced55bd0-7b56-4221-832d-ba87f2f40e8c/"
+                 "0C09F2611660441084CE0DF425C51C11E147E6447963C3690F97E0B25C55ED64/VC_redist.x86.exe",
+                 "0c09f2611660441084ce0df425c51c11e147e6447963c3690f97e0b25c55ed64"),
 }
-# the DLLs a game's import of one of these names needs: file name -> the name of its file inside the redistributable
-VCREDIST_MFC = {name: "F_CENTRAL_%s_%%s" % name.split(".")[0] for name in
-                ("mfc110.dll", "mfc110u.dll", "mfcm110.dll", "mfcm110u.dll")}
+RUNTIME_DOWNLOADS = {
+    "vb/vbrun60": ("6.0.81.69", "https://download.microsoft.com/download/vb60pro/install/6/win98me/en-us/vbrun60.exe",
+                   "ab0220420f5af23898b6a29861d0c4e0702990d6048ea9b40dc7935c7d6228db"),
+    "vb/msvbvm50": ("5.0.82.44", "https://download.microsoft.com/download/vb50pro/utility/1/win98/EN-US/Msvbvm50.exe",
+                    "b5f8ea5b9d8b30822a2be2cdcb89cda99ec0149832659ad81f45360daa6e6965"),
+    "vb/controls6": ("6.0.98.40", "https://download.microsoft.com/download/5/6/3/5635d6a9-885e-4c80-a2e7-8a7f4488fbf1/"
+                     "VB60SP6-KB2708437-x86-ENU.msi", "350602b2e084b39c97d1394c8594b18e41ef622315d4a9635c5e8ea6aa977b5e"),
+    "physx/legacy": ("9.13.0604", "https://us.download.nvidia.com/Windows/9.13.0604/PhysX-9.13.0604-SystemSoftware-Legacy.msi",
+                     "2b78df4a9004f5c4220d62c363709e5ac5e2e58df9f2284df0254cbfa4970d91"),
+    "mono/x86": ("11.3.0", "https://dl.winehq.org/wine/wine-mono/11.3.0/wine-mono-11.3.0-x86.msi",
+                 "df2dfc1665c2511882e7cabd56eafd0c0a3d94e5a7e86f969277f6c189d418d3"),
+    "directx/jun2010": ("9.29.1974", "https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/"
+                        "directx_Jun2010_redist.exe", "053f76dcbb28802e23341b6a787e3b0791c0fa5c8d4d011b1044172dbf89c73b"),
+}
 
 
-def vcredist_offers(key):
-    """(version, sha256, sources) to try for one of VCREDIST_DOWNLOADS: downloads.txt's first, then the built-in one"""
-    offers = [(e["version"], e["sha256"], e["sources"]) for e in load_downloads() if e["name"] == "vcredist/" + key][-1:]
-    if key in VCREDIST_DOWNLOADS:
-        version, url, sha256 = VCREDIST_DOWNLOADS[key]
+def runtime_table():
+    """every pinned runtime download of this file: name -> (version, url, sha256)"""
+    table = {"vcredist/" + key: v for key, v in VCREDIST_DOWNLOADS.items()}
+    table.update(RUNTIME_DOWNLOADS)
+    return table
+
+
+def runtime_offers(name):
+    """(version, sha256, sources) to try for one of runtime_table(): downloads.txt's first, then the built-in one"""
+    offers = [(e["version"], e["sha256"], e["sources"]) for e in load_downloads() if e["name"] == name][-1:]
+    if name in runtime_table():
+        version, url, sha256 = runtime_table()[name]
         offers.append((version, sha256, [(url, None)]))
     return offers
 
 
-def fetch_vcredist(key, store):
-    """the checked redistributable of one of VCREDIST_DOWNLOADS in the store's vcredist folder, downloaded when it isn't
-    there: (version, path, downloaded); raises when no source gives it"""
-    folder = os.path.join(store, "vcredist")
-    os.makedirs(folder, exist_ok=True)
+def vcredist_offers(key):
+    return runtime_offers("vcredist/" + key)
+
+
+def runtime_path(name, version, store, url=""):
+    ext = os.path.splitext(urllib.parse.urlparse(url).path)[1].lower() if url else ""
+    if not ext:
+        ext = {"vcredist": ".exe", "vb": ".exe", "physx": ".msi", "mono": ".msi", "directx": ".exe"}.get(name.split("/")[0], "")
+        if name == "vb/controls6":
+            ext = ".msi"
+    return os.path.join(store, name.split("/")[0], "%s-%s%s" % (name.replace("/", "-"), version, ext))
+
+
+def runtime_cached(name, store):
+    """the versions of this runtime already in the store (not checked again: only fetch_runtime does that)"""
+    return [v for v, sha, srcs in runtime_offers(name)
+            if os.path.exists(runtime_path(name, v, store, srcs[0][0]))]
+
+
+def fetch_runtime(name, store):
+    """the checked file of one of runtime_table() in the store, downloaded when it isn't there: (version, path,
+    downloaded); raises when no source gives it"""
     errors = []
-    for version, sha256, sources in vcredist_offers(key):
-        path = os.path.join(folder, "vcredist-%s-%s.exe" % (key.replace("/", "-"), version))
+    for version, sha256, sources in runtime_offers(name):
+        path = runtime_path(name, version, store, sources[0][0])
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         if os.path.exists(path):
             with open(path, "rb") as f:
                 if hashlib.sha256(f.read()).hexdigest() == sha256:
@@ -899,100 +975,814 @@ def fetch_vcredist(key, store):
             finally:
                 if os.path.exists(path + ".part"):
                     os.remove(path + ".part")
-    raise OSError("; ".join(errors) or "no download of vcredist/%s" % key)
+    raise OSError("; ".join(errors) or "no download of %s" % name)
 
 
-def cab_files(data):
-    """the files of every Microsoft cabinet found in data (the redistributable is an executable with cabinets appended,
-    and cabinets inside those), MSZIP-compressed or stored: {name: bytes}"""
-    import struct
+def fetch_vcredist(key, store):
+    return fetch_runtime("vcredist/" + key, store)
+
+
+# ---- unpacking: cabinets (MSZIP, LZX, stored) and Windows Installer tables, without running anything ----
+
+LZX_SLOTS = {15: 30, 16: 32, 17: 34, 18: 36, 19: 38, 20: 42, 21: 50}
+
+
+def lzx_decode(blocks, window_bits, total, stop=None):
+    """the LZX data of a cabinet folder (CFDATA blocks: (compressed bytes, uncompressed size)) decoded, with the
+    translation of x86 call addresses undone; stops after the frame that reaches stop bytes"""
+    slots = LZX_SLOTS[window_bits]
+    extra = [0 if i < 4 else min(17, (i - 2) // 2) for i in range(slots)]
+    base = [0] * slots
+    for i in range(1, slots):
+        base[i] = base[i - 1] + (1 << extra[i - 1])
+    out = bytearray()
+    res = bytearray()
+    R0 = R1 = R2 = 1
+    main_lens = [0] * (256 + 8 * slots)
+    len_lens = [0] * 249
+    btype = 0
+    remaining = 0
+    intel_size = 0
+    intel_started = False
+    intel_pos = 0
+    header_read = False
+    raw_odd = False
+    main_table = len_table = al_table = None
+
+    def build(lens):
+        mx = max(lens) if lens else 0
+        if mx == 0:
+            return (0, [0])
+        table = [0] * (1 << mx)
+        code = 0
+        for ln in range(1, mx + 1):
+            for sym, l in enumerate(lens):
+                if l == ln:
+                    n = 1 << (mx - ln)
+                    start = code << (mx - ln)
+                    if start + n > len(table):
+                        raise ValueError("bad huffman tree")
+                    table[start:start + n] = [(sym << 5) | ln] * n
+                    code += 1
+            code <<= 1
+        return (mx, table)
+
+    for fi, (data, usize) in enumerate(blocks):
+        data = bytes(data) + b"\0\0\0\0"
+        pos = 0
+        bitbuf = 0
+        bits = 0
+        frame_end = min((fi + 1) * 32768, total)
+
+        def need(n):
+            nonlocal bitbuf, bits, pos
+            while bits < n:
+                bitbuf = (bitbuf << 16) | data[pos] | (data[pos + 1] << 8)
+                pos += 2
+                bits += 16
+
+        def getbits(n):
+            nonlocal bitbuf, bits
+            if n == 0:
+                return 0
+            need(n)
+            bits -= n
+            v = (bitbuf >> bits) & ((1 << n) - 1)
+            bitbuf &= (1 << bits) - 1
+            return v
+
+        def decode(tab):
+            nonlocal bitbuf, bits
+            mx, t = tab
+            if mx == 0:
+                return t[0] >> 5
+            need(mx)
+            e = t[(bitbuf >> (bits - mx)) & ((1 << mx) - 1)]
+            ln = e & 31
+            if ln == 0:
+                raise ValueError("bad code")
+            bits -= ln
+            bitbuf &= (1 << bits) - 1
+            return e >> 5
+
+        def read_lens(lens, first, last):
+            pt = build([getbits(4) for _ in range(20)])
+            x = first
+            while x < last:
+                z = decode(pt)
+                if z == 17:
+                    n = getbits(4) + 4
+                    lens[x:x + n] = [0] * n
+                    x += n
+                elif z == 18:
+                    n = getbits(5) + 20
+                    lens[x:x + n] = [0] * n
+                    x += n
+                elif z == 19:
+                    n = getbits(1) + 4
+                    v = (lens[x] - decode(pt)) % 17
+                    lens[x:x + n] = [v] * n
+                    x += n
+                else:
+                    lens[x] = (lens[x] - z) % 17
+                    x += 1
+
+        while len(out) < frame_end:
+            if remaining == 0:
+                if not header_read:
+                    header_read = True
+                    if getbits(1):
+                        intel_size = (getbits(16) << 16) | getbits(16)
+                btype = getbits(3)
+                remaining = (getbits(8) << 16) | getbits(16)
+                if btype == 3:
+                    raw_odd = remaining % 2 == 1
+                    if bits == 0:   # already aligned: a whole padding word
+                        pos += 2
+                    pos -= (bits // 16) * 2   # whole words unread in the bit buffer go back, the partial one is dropped
+                    bits = 0
+                    bitbuf = 0
+                    R0 = int.from_bytes(data[pos:pos + 4], "little")
+                    R1 = int.from_bytes(data[pos + 4:pos + 8], "little")
+                    R2 = int.from_bytes(data[pos + 8:pos + 12], "little")
+                    pos += 12
+                elif btype in (1, 2):
+                    if btype == 2:
+                        al_table = build([getbits(3) for _ in range(8)])
+                    read_lens(main_lens, 0, 256)
+                    read_lens(main_lens, 256, 256 + 8 * slots)
+                    if main_lens[0xE8]:
+                        intel_started = True
+                    read_lens(len_lens, 0, 249)
+                    main_table = build(main_lens)
+                    len_table = build(len_lens)
+                else:
+                    raise ValueError("bad block type %d" % btype)
+            if btype == 3:
+                n = min(remaining, frame_end - len(out))
+                out += data[pos:pos + n]
+                pos += n
+                remaining -= n
+                if remaining == 0 and raw_odd:   # a block of odd size is padded to a whole 16-bit word
+                    pos += 1
+                continue
+            while len(out) < frame_end and remaining > 0:
+                m = decode(main_table)
+                if m < 256:
+                    out.append(m)
+                    remaining -= 1
+                    continue
+                m -= 256
+                mlen = m & 7
+                slot = m >> 3
+                if mlen == 7:
+                    mlen += decode(len_table)
+                mlen += 2
+                if slot == 0:
+                    off = R0
+                elif slot == 1:
+                    off = R1
+                    R1 = R0
+                    R0 = off
+                elif slot == 2:
+                    off = R2
+                    R2 = R0
+                    R0 = off
+                else:
+                    e = extra[slot] if slot < slots else 17
+                    if slot == 3:
+                        off = 1
+                    elif btype == 2 and e >= 3:
+                        v = (getbits(e - 3) << 3) if e > 3 else 0
+                        off = base[slot] - 2 + v + decode(al_table)
+                    else:
+                        off = base[slot] - 2 + getbits(e)
+                    R2 = R1
+                    R1 = R0
+                    R0 = off
+                remaining -= mlen
+                if off > len(out):
+                    raise ValueError("bad offset")
+                s = len(out) - off
+                if off >= mlen:
+                    out += out[s:s + mlen]
+                else:
+                    for i in range(mlen):
+                        out.append(out[s + i])
+            if remaining < 0:
+                raise ValueError("block overrun")
+        start = fi * 32768
+        frame = bytearray(out[start:frame_end])
+        if intel_started and intel_size and len(frame) > 10:
+            i = 0
+            limit = len(frame) - 10
+            cur = intel_pos
+            while i < limit:
+                j = frame.find(b"\xe8", i, limit)
+                if j < 0:
+                    break
+                cur_j = cur + (j - i)
+                a = int.from_bytes(frame[j + 1:j + 5], "little", signed=True)
+                if -cur_j <= a < intel_size:
+                    rel = a - cur_j if a >= 0 else a + intel_size
+                    frame[j + 1:j + 5] = rel.to_bytes(4, "little", signed=True)
+                i = j + 5
+                cur = cur_j + 5
+        intel_pos += len(frame)
+        res += frame
+        if stop is not None and len(res) >= stop:
+            break
+    return bytes(res)
+
+
+def cab_members(cab, select):
+    """the members of the Microsoft cabinet at the start of cab that select(name) wants: {name: bytes}, decoded as far
+    as they need; a cabinet with an unknown compression gives nothing for its members; None if it isn't a cabinet"""
     import zlib
+    try:
+        if cab[:4] != b"MSCF":
+            return None
+        size, files_at = struct.unpack("<II", cab[8:12] + cab[16:20])
+        folders, files, flags = struct.unpack("<HHH", cab[26:32])
+        if size > len(cab) or size < 36 or not folders or not files:
+            return None
+        if flags & 3:   # a cabinet in a set: names of the neighbours follow
+            return {}
+        at, rd, fres = 36, 0, 0
+        if flags & 4:
+            rh, fres, rd = struct.unpack("<HBB", cab[36:40])
+            at = 40 + rh
+        folder_info = []
+        for _ in range(folders):
+            folder_info.append(struct.unpack("<IHH", cab[at:at + 8]))
+            at += 8 + fres
+        wanted = {}   # folder -> [(name, offset, length)]
+        at = files_at
+        for _ in range(files):
+            length, offset, folder = struct.unpack("<IIH", cab[at:at + 10])
+            end = cab.index(b"\0", at + 16)
+            name = cab[at + 16:end].decode("latin-1")
+            at = end + 1
+            if folder < folders and select(name):
+                wanted.setdefault(folder, []).append((name, offset, length))
+        out = {}
+        for folder, members in wanted.items():
+            first, nblocks, kind = folder_info[folder]
+            need = max(o + l for _, o, l in members)
+            blocks = []
+            at = first
+            for _ in range(nblocks):
+                packed, plain = struct.unpack("<HH", cab[at + 4:at + 8])
+                blocks.append((cab[at + 8 + rd:at + 8 + rd + packed], plain))
+                at += 8 + rd + packed
+            method = kind & 15
+            total = sum(p for _, p in blocks)
+            if method == 0:
+                whole = b"".join(b for b, _ in blocks)
+            elif method == 1:
+                parts, last, have = [], b"", 0
+                for chunk, plain in blocks:
+                    if chunk[:2] != b"CK":
+                        raise ValueError("not MSZIP")
+                    d = zlib.decompressobj(-15, zdict=last) if last else zlib.decompressobj(-15)
+                    piece = d.decompress(chunk[2:]) + d.flush()
+                    last = (last + piece)[-32768:]   # the next block may reach back over several short ones
+                    parts.append(piece)
+                    have += len(piece)
+                    if have >= need:
+                        break
+                whole = b"".join(parts)
+            elif method == 3:
+                whole = lzx_decode(blocks, (kind >> 8) & 31, total, need)
+            else:
+                continue
+            for n, o, l in members:
+                if o + l <= len(whole):
+                    out[n] = whole[o:o + l]
+        return out
+    except (ValueError, struct.error, zlib.error, IndexError, KeyError):
+        return {}
+
+
+def unpack_cabs(data, select, depth=0, descend=None):
+    """the files select(name) wants out of every cabinet found in data (an installer executable, an .msi with cabinets
+    in it, a cabinet inside a cabinet, up to three deep: the members descend(name) says to look into, by default
+    all of them): {name: bytes}"""
+    if descend is None:
+        descend = lambda n: True
     found = {}
+    if data[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":   # an .msi: its cabinets are streams, perhaps in pieces
+        try:
+            for stream in cfb_streams(data).values():
+                if stream[:4] == b"MSCF":
+                    found.update(unpack_cabs(stream, select, depth, descend))
+            return found
+        except (struct.error, IndexError, ValueError):
+            pass
     pos = 0
     while True:
         pos = data.find(b"MSCF", pos)
         if pos < 0:
             break
         cab = data[pos:]
-        pos += 4
-        try:
-            size, files_at = struct.unpack("<II", cab[8:12] + cab[16:20])
-            folders, files, flags = struct.unpack("<HHH", cab[26:32])
-            if size > len(cab) or size < 36 or folders != 1:
-                continue
-            at, rf, rd = 36, 0, 0
-            if flags & 4:
-                rh, rf, rd = struct.unpack("<HBB", cab[36:40])
-                at = 40 + rh
-            first, blocks, kind = struct.unpack("<IHH", cab[at:at + 8])
-            if kind not in (0, 1):
-                continue
-            at = first
-            decoded, last = [], b""
-            for _ in range(blocks):
-                packed, plain = struct.unpack("<HH", cab[at + 4:at + 8])
-                chunk = cab[at + 8 + rd:at + 8 + rd + packed]
-                at += 8 + rd + packed
-                if kind == 1:
-                    if chunk[:2] != b"CK":
-                        raise ValueError("not MSZIP")
-                    d = zlib.decompressobj(-15, zdict=last) if last else zlib.decompressobj(-15)
-                    chunk = d.decompress(chunk[2:]) + d.flush()
-                decoded.append(chunk)
-                last = chunk
-            whole = b"".join(decoded)
-            at = files_at
-            for _ in range(files):
-                length, offset = struct.unpack("<II", cab[at:at + 8])
-                end = cab.index(b"\0", at + 16)
-                found[cab[at + 16:end].decode("latin-1")] = whole[offset:offset + length]
-                at = end + 1
-        except (ValueError, struct.error, zlib.error, IndexError):
+        members = cab_members(cab, lambda n: select(n) or (depth < 2 and descend(n)))
+        if members is None:
+            pos += 4
             continue
+        pos += struct.unpack("<I", cab[8:12])[0]
+        for name, body in members.items():
+            if select(name):
+                found[name] = body
+            elif depth < 2:
+                found.update(unpack_cabs(body, select, depth + 1, descend))
     return found
 
 
-def vcredist_dlls(path):
-    """the files inside a redistributable, {name: bytes}, looking into the cabinets inside its cabinets too"""
+def cfb_streams(data):
+    """{name: bytes} of the streams of an OLE compound file (an .msi is one)"""
+    sh = 1 << struct.unpack_from("<H", data, 30)[0]
+    msh = 1 << struct.unpack_from("<H", data, 32)[0]
+    dirstart, = struct.unpack_from("<I", data, 48)
+    cutoff, minifat_start, nminifat, difat_start, ndifat = struct.unpack_from("<IIIII", data, 56)
+
+    def sector(n):
+        return data[(n + 1) * sh:(n + 2) * sh]
+
+    difat = list(struct.unpack_from("<109I", data, 76))
+    s = difat_start
+    for _ in range(ndifat):
+        vals = struct.unpack("<%dI" % (sh // 4), sector(s))
+        difat += vals[:-1]
+        s = vals[-1]
+    fat = []
+    for f in difat:
+        if f < 0xFFFFFFFA:
+            fat += struct.unpack("<%dI" % (sh // 4), sector(f))
+
+    def read(start):
+        out, n = [], 0
+        while start < 0xFFFFFFFA and n <= len(fat):
+            out.append(sector(start))
+            start = fat[start]
+            n += 1
+        return b"".join(out)
+
+    dirs = read(dirstart)
+    entries = []
+    for i in range(len(dirs) // 128):
+        e = dirs[i * 128:(i + 1) * 128]
+        nlen, typ = struct.unpack_from("<HB", e, 64)
+        start, size = struct.unpack_from("<IQ", e, 116)
+        entries.append((e[:max(nlen - 2, 0)].decode("utf-16le", "replace"), typ, start, size & 0xffffffff))
+    ministream = read(entries[0][2])
+    minifat = []
+    if nminifat:
+        mf = read(minifat_start)
+        minifat = struct.unpack("<%dI" % (len(mf) // 4), mf)
+    out = {}
+    for name, typ, start, size in entries:
+        if typ != 2:
+            continue
+        if size < cutoff:
+            buf, c = [], start
+            while c < 0xFFFFFFFA and len(buf) < 100000:
+                buf.append(ministream[c * msh:(c + 1) * msh])
+                c = minifat[c]
+            out[name] = b"".join(buf)[:size]
+        else:
+            out[name] = read(start)[:size]
+    return out
+
+
+def msi_tables(data):
+    """the tables of an .msi: {table name: [row dicts]}"""
+    alpha = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._"
+    names = {}
+    for key, value in cfb_streams(data).items():
+        text = key[1:] if key and ord(key[0]) == 0x4840 else key
+        s = ""
+        for ch in text:
+            c = ord(ch)
+            if 0x3800 <= c < 0x4800:
+                c -= 0x3800
+                s += alpha[c & 0x3f] + alpha[(c >> 6) & 0x3f]
+            elif 0x4800 <= c < 0x4840:
+                s += alpha[c - 0x4800]
+            else:
+                s += ch
+        names[s] = value
+    pool, pdata = names["_StringPool"], names["_StringData"]
+    wide = 3 if struct.unpack_from("<I", pool, 0)[0] & 0x80000000 else 2
+    strings, at = [""], 0
+    for p in range(4, len(pool), 4):
+        ln, _ = struct.unpack_from("<HH", pool, p)
+        strings.append(pdata[at:at + ln].decode("utf-8", "replace"))
+        at += ln
+
+    def sidx(buf, p):
+        if wide == 3:
+            return buf[p] | (buf[p + 1] << 8) | (buf[p + 2] << 16), p + 3
+        return buf[p] | (buf[p + 1] << 8), p + 2
+
+    def sget(i):
+        return strings[i] if 0 <= i < len(strings) else ""
+
+    cols = names["_Columns"]
+    n = len(cols) // (2 * wide + 4)
+    p = 0
+    tabs, nums, nms, typs = [], [], [], []
+    for _ in range(n):
+        v, p = sidx(cols, p)
+        tabs.append(sget(v))
+    for _ in range(n):
+        nums.append(struct.unpack_from("<H", cols, p)[0] ^ 0x8000)
+        p += 2
+    for _ in range(n):
+        v, p = sidx(cols, p)
+        nms.append(sget(v))
+    for _ in range(n):
+        typs.append(struct.unpack_from("<H", cols, p)[0] ^ 0x8000)
+        p += 2
+    defs = {}
+    for i in range(n):
+        defs.setdefault(tabs[i], []).append((nums[i], nms[i], typs[i]))
+    tables = {}
+    for table, cd in defs.items():
+        if table not in names:
+            continue
+        cd.sort()
+        buf = names[table]
+        widths = [wide if ty & 0x0800 else (4 if (ty & 0xff) == 4 else 2) for _, _, ty in cd]
+        rows = len(buf) // sum(widths)
+        columns, p = [], 0
+        for (_, _, ty), w in zip(cd, widths):
+            vals = []
+            for _ in range(rows):
+                if ty & 0x0800:
+                    v, p = sidx(buf, p)
+                    vals.append(sget(v))
+                elif w == 4:
+                    v, = struct.unpack_from("<I", buf, p)
+                    p += 4
+                    vals.append(((v ^ 0x80000000) - 0x80000000) if v else None)
+                else:
+                    v, = struct.unpack_from("<H", buf, p)
+                    p += 2
+                    vals.append((v ^ 0x8000) if v else None)
+            columns.append(vals)
+        tables[table] = [dict(zip([c[1] for c in cd], r)) for r in zip(*columns)]
+    return tables
+
+
+def msi_file_paths(tables, folders):
+    """{File key: (folder path, file name)} of an .msi's File table; folders maps a standard folder property
+    (ProgramFilesFolder ...) to a path, the others are resolved through the Directory table"""
+    directory = {r["Directory"]: r for r in tables.get("Directory", [])}
+
+    def resolve(key, depth=0):
+        if key in folders:
+            return folders[key]
+        row = directory.get(key)
+        if row is None or depth > 20:
+            return ""
+        parent = "" if row["Directory_Parent"] in (None, "", key) else resolve(row["Directory_Parent"], depth + 1)
+        name = (row["DefaultDir"] or "").split(":")[0].split("|")[-1]   # "target:source", "short|long"
+        if name == ".":
+            name = ""
+        return parent + ("\\" + name if parent and name else name)
+
+    component = {r["Component"]: r for r in tables.get("Component", [])}
+    out = {}
+    for r in tables.get("File", []):
+        c = component.get(r["Component_"])
+        if c is None:
+            continue
+        out[r["File"]] = (resolve(c["Directory_"]), r["FileName"].split("|")[-1])
+    return out
+
+
+RUNTIME_LABELS = {
+    "vcredist": "Visual C++ %s runtime (%s)",
+    "vb/vbrun60": "Visual Basic 6 runtime", "vb/msvbvm50": "Visual Basic 5 runtime",
+    "vb/controls6": "Visual Basic 6 common controls", "physx/legacy": "NVIDIA PhysX legacy software",
+    "mono/x86": "Wine Mono (.NET)", "directx/jun2010": "DirectX June 2010 runtime",
+}
+
+# the MFC DLLs of each Visual C++ release: file name -> release (the redistributable's year)
+MFC_YEARS = {"80": "2005", "90": "2008", "100": "2010", "110": "2012", "120": "2013", "140": "2022"}
+VCREDIST_MFC = {"mfc%s%s%s.dll" % (m, v, u): year for v, year in MFC_YEARS.items() for m in ("", "m") for u in ("", "u")}
+# 2005 and 2008 are side-by-side assemblies: a game's manifest asks for Microsoft.VC80.MFC / Microsoft.VC90.MFC
+VCREDIST_SXS = ("2005", "2008")
+
+
+def vcredist_select(year, arch, dlls):
+    """the test a cabinet member's name must pass to be one of dlls (or, for 2005 and 2008, their manifest)"""
+    dlls = [d.lower() for d in dlls]
+    if year in VCREDIST_SXS:
+        return lambda n: (n.lower().startswith("manifest.") or
+                          any(n.lower().startswith(d + ".") for d in dlls))
+    if year == "2022":
+        suffix = {"x64": "amd64", "x86": "x86"}[arch]
+        return lambda n: n.lower() in {"%s_%s" % (d, suffix) for d in dlls}
+    return lambda n: n.lower() in {"f_central_%s_%s" % (d[:-4], arch) for d in dlls}
+
+
+def vcredist_extract(path, year, arch, dlls):
+    """{dll: bytes} of the MFC DLLs named, unpacked from a redistributable file; for 2005 and 2008 also {"<dll>.manifest":
+    bytes} of the assembly each belongs to"""
     with open(path, "rb") as f:
-        found = cab_files(f.read())
-    for name, data in list(found.items()):
-        if data[:4] == b"MSCF":
-            found.update(cab_files(data))
-    return found
+        found = unpack_cabs(f.read(), vcredist_select(year, arch, dlls))
+    out = {}
+    for d in (x.lower() for x in dlls):
+        if year in VCREDIST_SXS:
+            for name, body in found.items():
+                low = name.lower()
+                if low.startswith(d + "."):
+                    out[d] = body
+                    for mname, mbody in found.items():
+                        if mname.lower() == "manifest." + low[len(d) + 1:]:
+                            out[d + ".manifest"] = mbody
+        else:
+            member = vcredist_select(year, arch, [d])
+            for name, body in found.items():
+                if member(name):
+                    out[d] = body
+    return out
+
+
+def prefix_folder(drive_c, arch):
+    """System32 for 64-bit DLLs; SysWOW64 for 32-bit ones of a 64-bit prefix (System32 in a 32-bit prefix)"""
+    win = os.path.join(drive_c, "windows")
+    if arch == "x64" or not os.path.isdir(os.path.join(win, "syswow64")):
+        return os.path.join(win, "system32")
+    return os.path.join(win, "syswow64")
+
+
+def write_file(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".part", "wb") as out:
+        out.write(data)
+    os.replace(path + ".part", path)
+
+
+def install_sxs(drive_c, dll, data, manifest):
+    """put a side-by-side MFC assembly where Wine's loader looks (windows/winsxs): its manifest in winsxs/manifests and
+    the DLL in a folder named like it; returns the assembly's name"""
+    m = re.search(rb'<assemblyIdentity[^>]*\bname="([^"]+)"[^>]*', manifest)
+    ident = m.group(0).decode("latin-1") if m else ""
+
+    def attr(n):
+        a = re.search(r'\b%s="([^"]*)"' % n, ident)
+        return a.group(1) if a else ""
+    name, version, arch, token = attr("name"), attr("version"), attr("processorArchitecture"), attr("publicKeyToken")
+    if not (name and version and arch and token):
+        return None
+    folder = "%s_%s_%s_%s_none_%s" % (arch.lower(), name.lower(), token.lower(), version,
+                                      hashlib.sha256((name + version + arch).encode()).hexdigest()[:16])
+    sxs = os.path.join(drive_c, "windows", "winsxs")
+    write_file(os.path.join(sxs, "manifests", folder + ".manifest"), manifest)
+    write_file(os.path.join(sxs, folder, dll), data)
+    return name
 
 
 def install_vcredist(drive_c, store, arch, names):
-    """put the MFC DLLs named (VCREDIST_MFC: mfc110u.dll ...) of the 2012 redistributable for this architecture into the
-    prefix (System32 for x64, SysWOW64 for x86), unless they are there. Prints INSTALLED/HAVE/FAILED<TAB>name<TAB>version
-    or error; returns False when something failed"""
+    """put the MFC DLLs named (mfc110u.dll ... mfc140.dll) of the matching Visual C++ redistributable for this
+    architecture into the prefix (System32 for x64, SysWOW64 for x86), unless they are there; the 2005 and 2008 ones
+    into winsxs too. Prints INSTALLED/HAVE/FAILED<TAB>name<TAB>version or error; returns False when something failed"""
     ok = True
-    folder = os.path.join(drive_c, "windows", "system32" if arch == "x64" else "syswow64")
-    wanted = [n.lower() for n in names if n.lower() in VCREDIST_MFC]
+    folder = prefix_folder(drive_c, arch)
+    years = {}
+    for n in names:
+        year = VCREDIST_MFC.get(n.lower())
+        if year:
+            years.setdefault(year, set()).add(n.lower())
+    for year, wanted in sorted(years.items()):
+        if year in VCREDIST_SXS:   # the four DLLs are one assembly
+            wanted = {n for n, y in VCREDIST_MFC.items() if y == year}
+        missing = sorted(n for n in wanted if not os.path.exists(os.path.join(folder, n)))
+        for n in sorted(wanted - set(missing)):
+            print("HAVE\t%s\t%s" % (n, arch), flush=True)
+        if not missing:
+            continue
+        try:
+            version, path, _ = fetch_vcredist("%s/%s" % (year, arch), store)
+            files = vcredist_extract(path, year, arch, missing)
+            for n in missing:
+                if n not in files:
+                    print("FAILED\t%s\tnot in the redistributable" % n, flush=True)
+                    ok = False
+                    continue
+                write_file(os.path.join(folder, n), files[n])
+                if year in VCREDIST_SXS and n + ".manifest" in files:
+                    install_sxs(drive_c, n, files[n], files[n + ".manifest"])
+                print("INSTALLED\t%s\t%s" % (n, version), flush=True)
+        except Exception as e:
+            print("FAILED\t%s\t%s" % (",".join(missing), e), flush=True)
+            ok = False
+    return ok
+
+
+# ---- Visual Basic 5 and 6 ----
+
+VB_RUNTIMES = {"msvbvm60.dll": "vb/vbrun60", "msvbvm50.dll": "vb/msvbvm50"}
+
+
+def install_vb(drive_c, store, names):
+    """put the Visual Basic runtime (msvbvm60.dll, msvbvm50.dll) and the SP6 controls (mscomctl.ocx ...: every one when
+    "controls" is named) into SysWOW64 (VB programs are 32-bit). Prints INSTALLED/HAVE/FAILED<TAB>name<TAB>version or
+    error, and REGISTER<TAB><Windows path> for each control to register (the caller runs regsvr32)"""
+    ok = True
+    folder = prefix_folder(drive_c, "x86")
+    win = "C:\\windows\\" + ("syswow64" if folder.endswith("syswow64") else "system32")
+    wanted = [n.lower() for n in names]
+    for dll, entry in VB_RUNTIMES.items():
+        if dll not in wanted:
+            continue
+        if os.path.exists(os.path.join(folder, dll)):
+            print("HAVE\t%s\tx86" % dll, flush=True)
+            continue
+        try:
+            version, path, _ = fetch_runtime(entry, store)
+            with open(path, "rb") as f:
+                found = unpack_cabs(f.read(), lambda n, d=dll: n.lower() == d, 0, lambda n: False)
+            body = next((b for n, b in found.items() if n.lower() == dll), None)
+            if not body:
+                raise OSError("not in the download")
+            write_file(os.path.join(folder, dll), body)
+            print("INSTALLED\t%s\t%s" % (dll, version), flush=True)
+        except Exception as e:
+            print("FAILED\t%s\t%s" % (dll, e), flush=True)
+            ok = False
+    controls = [n for n in wanted if n.endswith((".ocx", ".dll")) and n not in VB_RUNTIMES]
+    if "controls" in wanted or controls:
+        try:
+            version, path, _ = fetch_runtime("vb/controls6", store)
+            with open(path, "rb") as f:
+                data = f.read()
+            tables = msi_tables(data)
+            register = [r["File_"].lower() for r in tables.get("SelfReg", [])]
+            have = {n.lower() for n in os.listdir(folder)} if os.path.isdir(folder) else set()
+            files = unpack_cabs(data, lambda n: n.lower().endswith((".ocx", ".dll")), 0, lambda n: False)
+            for name, body in sorted(files.items()):
+                low = name.lower()
+                if "controls" not in wanted and low not in controls:
+                    continue
+                if low in have:
+                    print("HAVE\t%s\tx86" % low, flush=True)
+                else:
+                    write_file(os.path.join(folder, name), body)
+                    print("INSTALLED\t%s\t%s" % (low, version), flush=True)
+                if low in register and low not in have:
+                    print("REGISTER\t%s\\%s" % (win, name), flush=True)
+        except Exception as e:
+            print("FAILED\tcontrols\t%s" % e, flush=True)
+            ok = False
+    return ok
+
+
+# ---- NVIDIA PhysX legacy system software ----
+
+def reg_string(s):
+    return '"%s"' % s.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def install_physx(drive_c, store):
+    """unpack the PhysX legacy system software (the .msi, not run) into the prefix the way it installs: the loader and
+    device DLLs in Program Files\\NVIDIA Corporation\\PhysX\\Common (and the 32-bit ones in Program Files (x86)), every
+    2.x engine's PhysXCore.dll and cooking DLL in Engine\\v2.x.y, and the registry entries the loader reads (written as
+    a .reg file for the caller to import). Prints INSTALLED/HAVE/FAILED and REGEDIT<TAB><.reg path>"""
+    try:
+        version, path, _ = fetch_runtime("physx/legacy", store)
+        with open(path, "rb") as f:
+            data = f.read()
+        tables = msi_tables(data)
+        wow = os.path.isdir(os.path.join(drive_c, "windows", "syswow64"))
+        folders = {"TARGETDIR": "", "ProgramFiles64Folder": "Program Files" if wow else "Program Files",
+                   "ProgramFilesFolder": "Program Files (x86)" if wow else "Program Files",
+                   "SystemFolder": "windows\\system32", "WindowsFolder": "windows"}
+        paths = msi_file_paths(tables, folders)
+        marker = os.path.join(drive_c, folders["ProgramFilesFolder"], "NVIDIA Corporation", "PhysX", "Engine", "v2.7.2",
+                              "PhysXCore.dll")
+        if os.path.exists(marker):
+            print("HAVE\tphysx\t%s" % version, flush=True)
+            return True
+        files = unpack_cabs(data, lambda n: n in paths, 0, lambda n: False)
+        count = 0
+        for key, (folder, name) in paths.items():
+            if key not in files or name.lower().endswith(".ico"):
+                continue
+            write_file(os.path.join(drive_c, folder.replace("\\", os.sep), name), files[key])
+            count += 1
+        engines = "C:\\" + folders["ProgramFilesFolder"] + "\\NVIDIA Corporation\\PhysX\\Engine"
+        lines = ["Windows Registry Editor Version 5.00", ""]
+        for root in ("SOFTWARE\\AGEIA Technologies", "SOFTWARE\\Wow6432Node\\AGEIA Technologies"):
+            lines += ["[HKEY_LOCAL_MACHINE\\%s]" % root, '"HwSelection"="GPU"', '"PhysXCore Path"=' + reg_string(engines),
+                      '"PhysX (Legacy) Version"=dword:008b4fac', ""]
+        for row in tables.get("Registry", []):
+            if row["Key"].lower() == "software\\ageia technologies\\physx_a32_engines":
+                val = re.search(r"P_PHYSX_\d+_VERSION", row["Value"] or "")
+                prop = next((p["Value"] for p in tables.get("Property", []) if val and p["Property"] == val.group(0)), "0")
+                for root in ("SOFTWARE\\AGEIA Technologies", "SOFTWARE\\Wow6432Node\\AGEIA Technologies"):
+                    lines += ["[HKEY_LOCAL_MACHINE\\%s\\PhysX_A32_Engines]" % root, '"%s"=dword:%08x' % (row["Name"], int(prop)), ""]
+        lines += ["[HKEY_LOCAL_MACHINE\\SOFTWARE\\NVIDIA Corporation\\PhysX_SystemSoftware]",
+                  '"PhysXCore Path"=' + reg_string(engines), '"PhysX (Legacy) Version"="%s"' % version, ""]
+        reg = os.path.join(store, "physx", "physx-legacy.reg")
+        write_file(reg, "\r\n".join(lines).encode("utf-8"))
+        print("INSTALLED\tphysx\t%s\t%d files" % (version, count), flush=True)
+        print("REGEDIT\t" + reg, flush=True)
+        return True
+    except Exception as e:
+        print("FAILED\tphysx\t%s" % e, flush=True)
+        return False
+
+
+# ---- Wine Mono ----
+
+def wine_cache_dir():
+    return os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "wine")
+
+
+def install_mono(store):
+    """put Wine Mono's installer where Wine's own add-on installer looks before it would go online
+    ($XDG_CACHE_HOME/wine/wine-mono-<version>-x86.msi), so a prefix that needs .NET installs it from this copy. Prints
+    INSTALLED/HAVE/FAILED<TAB>wine-mono<TAB>version<TAB>msi path"""
+    try:
+        version, path, _ = fetch_runtime("mono/x86", store)
+        target = os.path.join(wine_cache_dir(), "wine-mono-%s-x86.msi" % version)
+        if os.path.exists(target) and os.path.getsize(target) == os.path.getsize(path):
+            print("HAVE\twine-mono\t%s\t%s" % (version, target), flush=True)
+            return True
+        os.makedirs(wine_cache_dir(), exist_ok=True)
+        shutil.copyfile(path, target + ".part")
+        os.replace(target + ".part", target)
+        print("INSTALLED\twine-mono\t%s\t%s" % (version, target), flush=True)
+        return True
+    except Exception as e:
+        print("FAILED\twine-mono\t%s" % e, flush=True)
+        return False
+
+
+# ---- DirectX June 2010 (only the DLLs a game's knownapps entry names) ----
+
+def directx_hints(dll):
+    """words the inner cabinet (Jun2010_<word>_x86.cab) of a DirectX DLL is likely to have in its name"""
+    base = dll.lower()[:-4] if dll.lower().endswith(".dll") else dll.lower()
+    hints = {base, re.sub(r"\d+(_\d+)?$", "", base).rstrip("_")}
+    for prefix, word in (("xactengine", "xact"), ("xapofx", "xaudio"), ("x3daudio", "xaudio"), ("xaudio", "xaudio")):
+        if base.startswith(prefix):
+            hints.add(word)
+    return {h for h in hints if h}
+
+
+def install_directx(drive_c, store, arch, names):
+    """put the DirectX June 2010 DLLs named (d3dx9_43.dll, xactengine3_7.dll, d3dcompiler_43.dll ...) of this
+    architecture into the prefix, and say native first for them (a .reg file for the caller to import). Prints
+    INSTALLED/HAVE/FAILED<TAB>name<TAB>version or error, then REGEDIT<TAB><.reg path>"""
+    folder = prefix_folder(drive_c, arch)
+    wanted = sorted({n.lower() if n.lower().endswith(".dll") else n.lower() + ".dll" for n in names})
     missing = [n for n in wanted if not os.path.exists(os.path.join(folder, n))]
     for n in wanted:
         if n not in missing:
             print("HAVE\t%s\t%s" % (n, arch), flush=True)
     if not missing:
-        return ok
+        return True
     try:
-        version, path, _ = fetch_vcredist("2012/" + arch, store)
-        files = vcredist_dlls(path)
-        os.makedirs(folder, exist_ok=True)
+        version, path, _ = fetch_runtime("directx/jun2010", store)
+        with open(path, "rb") as f:
+            data = f.read()
+        suffix = "_%s.cab" % arch
+        found = {}
+        for narrow in (True, False):   # the cabinets named like the DLLs first, then every one of this architecture
+            todo = [n for n in missing if not any(name.lower() == n for name in found)]
+            if not todo:
+                break
+            hints = set()
+            for n in todo:
+                hints |= directx_hints(n)
+            found.update(unpack_cabs(
+                data, lambda name, t=todo: name.lower() in t, 0,
+                lambda name, h=hints, nr=narrow: name.lower().endswith(suffix) and (not nr or any(x in name.lower() for x in h))))
+        ok = True
+        done = []
         for n in missing:
-            data = files.get(VCREDIST_MFC[n] % arch)
-            if not data:
-                print("FAILED\t%s\t%s" % (n, "not in the redistributable"), flush=True)
+            body = next((b for name, b in found.items() if name.lower() == n), None)
+            if not body:
+                print("FAILED\t%s\tnot in the DirectX redistributable" % n, flush=True)
                 ok = False
                 continue
-            with open(os.path.join(folder, n) + ".part", "wb") as out:
-                out.write(data)
-            os.replace(os.path.join(folder, n) + ".part", os.path.join(folder, n))
+            write_file(os.path.join(folder, n), body)
+            done.append(n[:-4])
             print("INSTALLED\t%s\t%s" % (n, version), flush=True)
+        if done:
+            lines = ["Windows Registry Editor Version 5.00", "", "[HKEY_CURRENT_USER\\Software\\Wine\\DllOverrides]"]
+            lines += ['"%s"="native,builtin"' % d for d in done]
+            reg = os.path.join(store, "directx", "overrides-%s.reg" % arch)
+            write_file(reg, "\r\n".join(lines + [""]).encode("utf-8"))
+            print("REGEDIT\t" + reg, flush=True)
+        return ok
     except Exception as e:
         print("FAILED\t%s\t%s" % (",".join(missing), e), flush=True)
-        ok = False
-    return ok
+        return False
 
 
 # Libraries winedmo loads when an app records video and the computer has no H.264 encoder of its own (no NVIDIA or
@@ -1315,9 +2105,10 @@ def fetch_frameworks(store):
                      "clr", key, arch, None))
     for name in sorted(CODEC_DOWNLOADS):
         work.append(("OpenH264 (%s)" % name, "codec", name, "x64", None))
-    for key in sorted(VCREDIST_DOWNLOADS):
-        year, arch = key.split("/")
-        work.append(("Visual C++ %s runtime (%s)" % (year, arch), "vcredist", key, arch, None))
+    for name in sorted(runtime_table()):
+        parts = name.split("/")
+        work.append((RUNTIME_LABELS.get(parts[0], "%s") % tuple(parts[1:]) if parts[0] == "vcredist" else RUNTIME_LABELS[name],
+                     "runtime", name, parts[-1] if parts[0] == "vcredist" else "x86", None))
     ok = True
     total = len(work)
     shown = [-1]
@@ -1339,9 +2130,8 @@ def fetch_frameworks(store):
         if kind == "clr":
             cached = [v for v, sha, _ in clr_offers(name)
                       if os.path.exists(os.path.join(store, "clr", "%s-%s.nupkg" % (name.replace("/", "-"), v)))]
-        elif kind == "vcredist":
-            cached = [v for v, sha, _ in vcredist_offers(name)
-                      if os.path.exists(os.path.join(store, "vcredist", "vcredist-%s-%s.exe" % (name.replace("/", "-"), v)))]
+        elif kind == "runtime":
+            cached = runtime_cached(name, store)
         elif kind == "codec":
             try:
                 with open(os.path.join(store, "codecs", name + ".sha256")) as f:
@@ -1359,15 +2149,16 @@ def fetch_frameworks(store):
                 version, _ = fetch_clr(name, store)
                 print("%s\tclr/%s\t%s\t%s" % ("HAVE" if version in cached else "DOWNLOADED", name.split("/")[0], arch,
                                                version), flush=True)
-            elif kind == "vcredist":
-                version, _, downloaded = fetch_vcredist(name, store)
-                print("%s\tvcredist/%s\t%s\t%s" % ("DOWNLOADED" if downloaded else "HAVE", name.split("/")[0], arch, version),
-                      flush=True)
+            elif kind == "runtime":
+                version, _, downloaded = fetch_runtime(name, store)
+                parts = name.split("/")   # "vcredist/2012/x64" -> vcredist/2012, x64; "vb/vbrun60" -> vb, vbrun60
+                print("%s\t%s\t%s\t%s" % ("DOWNLOADED" if downloaded else "HAVE", "/".join(parts[:-1]) if len(parts) > 2 else parts[0],
+                                           parts[-1], version), flush=True)
             else:
                 version, _, downloaded = fetch_codec(name, store)
                 print("%s\tcodec/%s\tx64\t%s" % ("DOWNLOADED" if downloaded else "HAVE", name, version), flush=True)
         except Exception as e:
-            print("FAILED\t%s\t%s\t%s" % (name if kind == "framework" else "%s/%s" % (kind, name.split("/")[0]), arch, e),
+            print("FAILED\t%s\t%s\t%s" % (name if kind == "framework" else (name if kind == "runtime" else "%s/%s" % (kind, name.split("/")[0])), arch, e),
                   flush=True)
             ok = False
         finally:
@@ -3690,6 +4481,14 @@ if __name__ == "__main__":
         arch = clr_app_arch(sys.argv[2])
         if arch:
             print(arch)
+    elif len(sys.argv) >= 4 and sys.argv[1] == "install-vb":
+        sys.exit(0 if install_vb(sys.argv[2], sys.argv[3], sys.argv[4:]) else 1)
+    elif len(sys.argv) == 4 and sys.argv[1] == "install-physx":
+        sys.exit(0 if install_physx(sys.argv[2], sys.argv[3]) else 1)
+    elif len(sys.argv) == 3 and sys.argv[1] == "install-mono":
+        sys.exit(0 if install_mono(sys.argv[2]) else 1)
+    elif len(sys.argv) >= 6 and sys.argv[1] == "install-directx":
+        sys.exit(0 if install_directx(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:]) else 1)
     elif len(sys.argv) >= 6 and sys.argv[1] == "install-vcredist":
         sys.exit(0 if install_vcredist(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:]) else 1)
     elif len(sys.argv) >= 5 and sys.argv[1] == "install-clr":
