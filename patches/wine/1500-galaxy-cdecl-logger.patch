@@ -1,0 +1,18 @@
+Subject: galaxy: The logger's methods are cdecl.
+
+Methods with variable arguments are cdecl in 32-bit code, never thiscall. GCC takes them as that whatever is asked for;
+clang, which builds the aarch64 runner's DLLs, refuses a variadic thiscall function.
+
+diff --git a/dlls/galaxy/galaxy.c b/dlls/galaxy/galaxy.c
+--- a/dlls/galaxy/galaxy.c
++++ b/dlls/galaxy/galaxy.c
+@@ -682,7 +682,8 @@
+ /* ---- ILogger ---- */
+ 
+ INTERFACE(logger);
+-static void GCALL logger_Log(void *self, const char *fmt, ...) { TRACE("%s\n", debugstr_a(fmt)); }
++/* a method with variable arguments is cdecl on every processor */
++static void WINAPIV logger_Log(void *self, const char *fmt, ...) { TRACE("%s\n", debugstr_a(fmt)); }
+ static const struct row logger_rows[] = {
+     SAME("Trace", logger_Log, 1), SAME("Debug", logger_Log, 2), SAME("Info", logger_Log, 3),
+     SAME("Warning", logger_Log, 4), SAME("Error", logger_Log, 5), SAME("Fatal", logger_Log, 6) };
