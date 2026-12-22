@@ -36,12 +36,12 @@ done
 
 # (a build made before it was part of the build, or before the pin was raised)
 if [ "$HOST" = aarch64 ]; then install_electron arm64 "$WINE_ROOT/share/wine/electron"; else install_electron x64 "$WINE_ROOT/share/wine/electron"; fi
-install_webengine "$WINE_ROOT/share/wine"
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
 info "Staging the runner in $OUT"
 cp -a --reflink=auto "$WINE_ROOT/bin" "$WINE_ROOT/lib" "$WINE_ROOT/share" "$OUT/"
+install_webengine "$OUT/share/wine"   # the checkout's, which may be newer than the build
 # what only building programs needs
 rm -rf "$OUT/share/man" "$OUT/share/applications"
 rm -f "$OUT"/lib/*.a "$OUT"/lib/wine/*/*.a
@@ -81,6 +81,8 @@ if [ "$HOST" = aarch64 ]; then
     # FEX: x64 code through ARM64EC, 32-bit x86 code through WoW64 (patch 0972 names them in wine.inf)
     place "$WINEDLL_DIR/libarm64ecfex.dll" "$W64" libarm64ecfex.dll
     place "$WINEDLL_DIR/libwow64fex.dll" "$W64" libwow64fex.dll
+    # their Linux halves: the kernel's and processor's x86 memory ordering and unaligned atomics, where there are any (faster)
+    for so in libarm64ecfex.so libwow64fex.so; do place "$GE_ARM64/files/lib/wine/aarch64-unix/$so" "$OUT/lib/wine/aarch64-unix" "$so"; done
 fi
 # DLLs without Wine's builtin marker (DXVK, vkd3d-proton) are loaded from Wine's folder only with it: add it, as
 # winebuild does, in the DOS stub (64 bytes in, which nothing reads)

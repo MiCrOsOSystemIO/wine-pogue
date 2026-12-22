@@ -74,7 +74,7 @@ release's "Source code" archive). The source for each part:
 * The aarch64 runner: the same Wine source, built with llvm-mingw by scripts/build-wine-arm64.sh and docker/Dockerfile.wine-arm64; its
   DXVK, OpenAL Soft (with patches/openal/), FFmpeg and dav1d from the sources above (--arm64 of their build scripts). Its
   d3d12.dll, d3d12core.dll, windows.storage.dll, uwp-wintypes.dll, libarm64ecfex.dll and libwow64fex.dll (FEX, MIT:
-  https://github.com/FEX-Emu/FEX) in lib/wine/aarch64-windows are unmodified copies from $GE_ARM64_VERSION's aarch64 build.
+  https://github.com/FEX-Emu/FEX) in lib/wine/aarch64-windows (FEX's .so files in aarch64-unix) are unmodified copies from $GE_ARM64_VERSION's aarch64 build.
 * share/wine/gecko/: Wine Gecko $GECKO_VERSION for 64-bit and 32-bit apps (Mozilla Public License 2.0),
   the unmodified builds from $GECKO_URL; its source is wine-gecko-$GECKO_VERSION-src.tar.xz there.
 * lib/wine/x86_64-unix/uwpweb.so contains QuickJS-ng $QUICKJS_VERSION (MIT, $QUICKJS_URL).
