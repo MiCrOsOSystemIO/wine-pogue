@@ -84,6 +84,12 @@ int main(int argc, char **argv)
     /* dragging with the mouse */
     ev(L"log.length=0"); mouse(60, 100, MOUSEEVENTF_LEFTDOWN, 0); for (i = 1; i <= 20; i++) mouse(60 + i * 16, 100 + i, 0, 0); pump(200); mouse(381, 121, MOUSEEVENTF_LEFTUP, 0); waitjs(L"log.includes('end')", 3000);
     ok(!wcscmp(ev(L"log.includes('over')&&log.includes('drop:cargo')&&log.includes('end')"), L"true"), "dragged: %ls", ev(L"[...new Set(log)].join()"));
+    /* a controller: the d-pad and the left stick move, A clicks, the right stick scrolls */
+    { BOOL (WINAPI *pad)(struct uwpweb *, WORD, short, short, short, short) = (void *)GetProcAddress(m, "uwpweb_gamepad"); BOOL used;
+      ev(L"log.length=0;i.focus();0"); for (i = 0; i < 6 && wcscmp(ev(L"document.activeElement.id"), L"b"); i++) { if (i & 1) pad(web, 0, 0, -30000, 0, 0); else pad(web, 2, 0, 0, 0, 0); pad(web, 0, 0, 0, 0, 0); pump(50); }
+      ok(!wcscmp(ev(L"document.activeElement.id"), L"b"), "down moves to the button: %ls", ev(L"document.activeElement.id")); used = pad(web, 0x1000, 0, 0, 0, 0); pad(web, 0, 0, 0, 0, 0); waitjs(L"log.includes('click')", 5000); ok(used && !wcscmp(ev(L"log.includes('click')"), L"true"), "A clicks it: %ls", ev(L"log.join()"));
+      for (i = 0; i < 10; i++) { pad(web, 0, 0, 0, 0, -30000); pump(20); } pad(web, 0, 0, 0, 0, 0); waitjs(L"scrollY>50", 5000); ok(_wtoi(ev(L"Math.round(scrollY)")) > 50, "the right stick scrolls to %ls", ev(L"scrollY")); pump(300); ev(L"scrollTo(0,0)"); waitjs(L"scrollY===0", 3000);
+    }
     /* the file window */
     GetTempPathW(MAX_PATH, pick); lstrcatW(pick, L"wc-pick.txt"); write_file(pick, "contents"); ev(L"log.length=0"); CreateThread(NULL, 0, chooser, NULL, 0, NULL); click(60, 215); waitjs(L"log.length>0", 12000); ok(!wcscmp(ev(L"log.join()"), L"file:wc-pick.txt:contents"), "file window %d: %ls", picked, ev(L"log.join()"));
     /* Ctrl and the wheel */
@@ -92,6 +98,10 @@ int main(int argc, char **argv)
     swprintf(u, 200, L"http://127.0.0.1:%u/secret", ntohs(a.sin_port)); i = go(u); ok(i && auths == 2 && !wcscmp(realm, L"Vault"), "sign-in asked %d times (%ls), status %d", auths, realm, last_status); ok(!wcscmp(ev(L"document.title"), L"in"), "and let in");
     ev(L"Notification.requestPermission().then(x=>{window.n=x});navigator.geolocation.getCurrentPosition(()=>{window.g='yes'},e=>{window.g='no'+e.code})"); waitjs(L"!!window.n&&!!window.g", 4000); ok(!wcscmp(ev(L"n+g"), L"grantedno1"), "permissions asked %d: %ls", perms, ev(L"n+g"));
     ok(strstr(lastreq, "Windows NT 10.0") && !strstr(lastreq, "Electron") && !strstr(lastreq, "Linux"), "user agent: %.200s", strstr(lastreq, "User-Agent"));
+    /* a controller's B goes back; a page that reads controllers itself has them to itself */
+    { BOOL (WINAPI *pad)(struct uwpweb *, WORD, short, short, short, short) = (void *)GetProcAddress(m, "uwpweb_gamepad");
+      swprintf(u, 200, L"http://127.0.0.1:%u/other", ntohs(a.sin_port)); go(u); pad(web, 0x2000, 0, 0, 0, 0); pad(web, 0, 0, 0, 0, 0); waitjs(L"location.pathname==='/secret'", 8000); ok(!wcscmp(ev(L"location.pathname"), L"/secret"), "B goes back: %ls", ev(L"location.pathname"));
+      ev(L"navigator.getGamepads();window.onkeydown=()=>{window.moved=1};0"); pump(500); ok(pad(web, 2, 0, 0, 0, 0) && !pad(web, 0, 0, 0, 0, 0), "the page's own controllers"); }
     /* the network */
     ev(L"fetch('https://example.com/',{mode:'no-cors'}).then(()=>{window.e='reached'}).catch(()=>{window.e='refused'})"); waitjs(L"!!window.e", 20000); ok(!wcscmp(ev(L"e"), GetEnvironmentVariableA("WANT_NET", net, 8) ? L"reached" : L"refused"), "internet %ls", ev(L"e"));
     ev(L"fetch('https://vortex.data.microsoft.com/collect',{mode:'no-cors'}).then(()=>{window.v='reached'}).catch(()=>{window.v='refused'})"); waitjs(L"!!window.v", 9000); ok(!wcscmp(ev(L"v"), L"refused"), "telemetry %ls", ev(L"v"));

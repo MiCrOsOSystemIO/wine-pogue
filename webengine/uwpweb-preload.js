@@ -361,7 +361,7 @@ function steer(action) {
   if (!from || from.b < 0 || from.t > innerHeight) from = { l: 0, r: innerWidth, t: 0, b: 0, x: innerWidth / 2, y: 0 };
   let best = null, least = Infinity;
   for (const [e, b] of seen) {
-    if (e === active) continue;
+    if (e === active || e === document.body || active && e.contains(active)) continue;     // not what is around it
     const along = { up: from.t - b.b, down: b.t - from.b, left: from.l - b.r, right: b.l - from.r }[action];
     const ahead = { up: b.y < from.y, down: b.y > from.y, left: b.x < from.x, right: b.x > from.x }[action];
     if (!ahead || along < -Math.min(b.w, b.h) / 2) continue;
