@@ -591,17 +591,23 @@ class Page {
     /* where to is known only when the app has said so: it is written to a temporary place meanwhile */
     const temp = path.join(require('electron').app.getPath('temp'), `pogueweb-${process.pid}-${id}`);
     item.setSavePath(temp);
-    this.channel.call(E.DOWNLOAD, w => w.u32(id).str(item.getURL()).str(item.getFilename()).str(item.getMimeType()).f64(item.getTotalBytes()).str(item.getContentDisposition())).then(({ status, r }) => {
-      if (status !== S_OK) { item.cancel(); return; }
+    /* a small one may be here before the app has answered */
+    const ended = new Promise(done => item.once('done', (e, how) => done(how)));
+    this.channel.call(E.DOWNLOAD, w => w.u32(id).str(item.getURL()).str(item.getFilename()).str(item.getMimeType()).f64(item.getTotalBytes()).str(item.getContentDisposition())).then(async ({ status, r }) => {
+      if (status !== S_OK) {
+        item.cancel();
+        await ended;
+        fs.rmSync(temp, { force: true });
+        return;
+      }
       const target = r.str();
       const state = (done, name) => this.channel.post(E.DOWNLOAD_STATE, w => w.u32(id).f64(item.getReceivedBytes()).f64(item.getTotalBytes()).u32(done).str(name));
       item.on('updated', () => state(0, target));
-      item.on('done', (e, how) => {
-        if (how === 'completed') { try { fs.copyFileSync(temp, target); } catch (err) { this.channel.log(2, err.message); how = 'interrupted'; } }
-        fs.rmSync(temp, { force: true });
-        state(how === 'completed' ? 1 : 2, target);
-      });
-      item.resume();
+      if (item.getState() === 'progressing') item.resume();
+      let how = await ended;
+      if (how === 'completed') { try { fs.copyFileSync(temp, target); } catch (err) { this.channel.log(2, err.message); how = 'interrupted'; } }
+      fs.rmSync(temp, { force: true });
+      state(how === 'completed' ? 1 : 2, target);
     });
   }
 

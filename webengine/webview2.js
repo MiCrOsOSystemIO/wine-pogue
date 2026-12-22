@@ -391,18 +391,23 @@ class Page extends uwpweb.Page {
     };
     /* 0 in progress, 1 interrupted, 2 done; reasons 26 the user cancelled, 28 paused, 12 the network, 1 the file */
     item.on('updated', (e, how) => { if (d.target) state(how === 'interrupted' ? 1 : item.isPaused() ? 1 : 0, how === 'interrupted' ? 12 : item.isPaused() ? 28 : 0); });
-    item.on('done', (e, how) => {
+    /* a small one may be here before the app has said where to */
+    let answered;
+    const answer = new Promise(done => { answered = done; });
+    item.on('done', async (e, how) => {
+      await answer;
       let reason = how === 'cancelled' ? 26 : how === 'completed' ? 0 : 12;
-      if (how === 'completed') { try { fs.copyFileSync(temp, d.target); } catch (err) { this.channel.log(2, err.message); reason = 1; } }
+      if (how === 'completed' && d.target) { try { fs.copyFileSync(temp, d.target); } catch (err) { this.channel.log(2, err.message); reason = 1; } }
       fs.rmSync(temp, { force: true });
       if (d.target) state(reason ? 1 : 2, reason);
       this.downloads.delete(id);
     });
     this.channel.call(Y.DOWNLOAD, w => w.u32(id).str(item.getURL()).str(item.getFilename()).str(item.getMimeType()).f64(item.getTotalBytes()).str(item.getContentDisposition())).then(({ status, r }) => {
-      if (status !== S_OK) { item.cancel(); return; }
-      d.target = r.str();
+      if (status === S_OK) d.target = r.str();
       d.began = Date.now();
-      item.resume();
+      answered();
+      if (status !== S_OK) item.cancel();
+      else if (item.getState() === 'progressing') item.resume();
     });
   }
 
