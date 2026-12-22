@@ -159,6 +159,8 @@ namespace System.Windows
         static IEnumerable<UIElement> Reverse(IEnumerable<UIElement> list) { var l = new List<UIElement>(list); l.Reverse(); return l; }
         /* whether it can be hit where it has no hit child: where it draws something (a background, text, a picture) */
         internal virtual bool HitsSelf() => false;
+        /* whether touches on it are its alone, not the native content's under the page too */
+        internal virtual bool TakesPointers => false;
 
         public bool CaptureMouse() { PointerInput.Captured = this; return true; }
         public void ReleaseMouseCapture() { if (PointerInput.Captured == this) PointerInput.Captured = null; }

@@ -165,10 +165,14 @@ namespace Microsoft.Xna.Framework
             return new SW.Point(p.X * Layout.Screen.Width / Math.Max(1, pp.BackBufferWidth), p.Y * Layout.Screen.Height / Math.Max(1, pp.BackBufferHeight));
         }
 
+        readonly HashSet<int> pageOnly = new HashSet<int>();   // touches that began on a web page
         public void Pointer(int id, TouchLocationState state, Vector2 pos, bool contact)
         {
             var p = ToScreen(pos);
-            if (NativeBackground.Active && contact)
+            if (contact && state == TouchLocationState.Pressed && WinePogue.Phone.Input.HitTest(p)?.TakesPointers == true) pageOnly.Add(id);
+            bool native = !pageOnly.Contains(id);
+            if (state == TouchLocationState.Released) pageOnly.Remove(id);
+            if (NativeBackground.Active && contact && native)
             {
                 uint pid = (uint)id;
                 if (state == TouchLocationState.Pressed && down.Count == 0) PointerArgs.Primary = pid;

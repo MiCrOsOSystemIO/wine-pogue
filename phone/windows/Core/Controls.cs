@@ -308,6 +308,7 @@ namespace System.Windows.Controls
                 case "MouseLeftButtonDown": OnMouseLeftButtonDown((Input.MouseButtonEventArgs)e); break;
                 case "MouseLeftButtonUp": OnMouseLeftButtonUp((Input.MouseButtonEventArgs)e); break;
                 case "MouseMove": OnMouseMove((Input.MouseEventArgs)e); break;
+                case "MouseWheel": OnMouseWheel((Input.MouseWheelEventArgs)e); break;
                 case "MouseEnter": OnMouseEnter((Input.MouseEventArgs)e); break;
                 case "MouseLeave": OnMouseLeave((Input.MouseEventArgs)e); break;
                 case "LostMouseCapture": OnLostMouseCapture((Input.MouseEventArgs)e); break;

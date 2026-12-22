@@ -1,0 +1,237 @@
+Subject: mshtml, ieframe, uwpweb: Turn scripts off, and tell a frame's navigation from the page's.
+
+Hosts can turn a page's scripts off with DLCTL_NO_SCRIPTS (DISPID_AMBIENT_DLCONTROL), which mshtml ignored; uwpweb passes
+it on for apps that ask for it (the phone's WebBrowser.IsScriptEnabled). BeforeNavigate2 came with the browser as pDisp for
+frames too, so uwpweb reported an iframe's navigation as the page's: mshtml now gives the frame's window, and ieframe
+marks the event's Flags with 0x40 (it was always 0), pDisp stays the browser.
+
+diff --git a/dlls/ieframe/shellbrowser.c b/dlls/ieframe/shellbrowser.c
+--- a/dlls/ieframe/shellbrowser.c
++++ b/dlls/ieframe/shellbrowser.c
+@@ -719,7 +719,7 @@
+     V_VT(params+4) = (VT_BYREF|VT_VARIANT);
+     V_VARIANTREF(params+4) = &var_flags;
+     V_VT(&var_flags) = VT_I4;
+-    V_I4(&var_flags) = 0;
++    V_I4(&var_flags) = pDispatch ? 0x40 : 0; /* a frame of the page */
+ 
+     V_VT(params+5) = (VT_BYREF|VT_VARIANT);
+     V_VARIANTREF(params+5) = &var_url;
+diff --git a/dlls/mshtml/mshtml_private.h b/dlls/mshtml/mshtml_private.h
+--- a/dlls/mshtml/mshtml_private.h
++++ b/dlls/mshtml/mshtml_private.h
+@@ -1267,6 +1267,7 @@
+ HRESULT ProtocolFactory_Create(REFCLSID,REFIID,void**);
+ 
+ BOOL load_gecko(void);
++BOOL doc_scripts_disabled(HTMLDocumentObj*);
+ void close_gecko(void);
+ void register_nsservice(nsIComponentRegistrar*,nsIServiceManager*);
+ void init_nsio(nsIComponentManager*);
+diff --git a/dlls/mshtml/navigate.c b/dlls/mshtml/navigate.c
+--- a/dlls/mshtml/navigate.c
++++ b/dlls/mshtml/navigate.c
+@@ -586,7 +586,8 @@
+                 return hres;
+         }
+ 
+-        hres = IDocObjectService_FireBeforeNavigate2(browser->doc->doc_object_service, NULL, url, 0x40,
++        hres = IDocObjectService_FireBeforeNavigate2(browser->doc->doc_object_service, is_main_content_window(This->window->base.outer_window) ?
++                                                     NULL : (IDispatch*)&This->window->base.outer_window->base.IHTMLWindow2_iface, url, 0x40,
+                                                      frame_name, NULL, 0, NULL, TRUE, &cancel);
+         SysFreeString(frame_name);
+     }
+@@ -2552,7 +2553,8 @@
+                     return hres;
+             }
+ 
+-            hres = IDocObjectService_FireBeforeNavigate2(window->browser->doc->doc_object_service, NULL, display_uri, 0x40,
++            hres = IDocObjectService_FireBeforeNavigate2(window->browser->doc->doc_object_service,
++                    is_main_content_window(window) ? NULL : (IDispatch*)&window->base.IHTMLWindow2_iface, display_uri, 0x40,
+                     frame_name, post_data, post_data_len ? post_data_len+1 : 0, headers, TRUE, &cancel);
+             SysFreeString(frame_name);
+             if(SUCCEEDED(hres) && cancel) {
+diff --git a/dlls/mshtml/nsio.c b/dlls/mshtml/nsio.c
+--- a/dlls/mshtml/nsio.c
++++ b/dlls/mshtml/nsio.c
+@@ -1009,7 +1009,8 @@
+     if (FAILED(hres))
+         return NS_ERROR_UNEXPECTED;
+ 
+-    hres = IDocObjectService_FireBeforeNavigate2(window->browser->doc->doc_object_service, NULL, url, 0, frame_name, NULL, 0, NULL, FALSE, cancel);
++    hres = IDocObjectService_FireBeforeNavigate2(window->browser->doc->doc_object_service,
++            is_main_content_window(window) ? NULL : (IDispatch*)&window->base.IHTMLWindow2_iface, url, 0, frame_name, NULL, 0, NULL, FALSE, cancel);
+     SysFreeString(frame_name);
+     if (*cancel)
+         return NS_BINDING_ABORTED;
+diff --git a/dlls/mshtml/oleobj.c b/dlls/mshtml/oleobj.c
+--- a/dlls/mshtml/oleobj.c
++++ b/dlls/mshtml/oleobj.c
+@@ -1136,13 +1136,22 @@
+     return hres;
+ }
+ 
++/* whether the application wants pages without their scripts (what it runs itself, execScript, still works) */
++BOOL doc_scripts_disabled(HTMLDocumentObj *doc)
++{
++    VARIANT res;
++
++    return doc && doc->client && SUCCEEDED(get_client_disp_property(doc->client, DISPID_AMBIENT_DLCONTROL, &res))
++        && V_VT(&res) == VT_I4 && (V_I4(&res) & DLCTL_NO_SCRIPTS);
++}
++
+ static HRESULT on_change_dlcontrol(HTMLDocumentObj *This)
+ {
+     VARIANT res;
+     HRESULT hres;
+ 
+     hres = get_client_disp_property(This->client, DISPID_AMBIENT_DLCONTROL, &res);
+-    if(SUCCEEDED(hres))
++    if(SUCCEEDED(hres) && (V_I4(&res) & ~DLCTL_NO_SCRIPTS))
+         FIXME("unsupported dlcontrol %08lx\n", V_I4(&res));
+ 
+     return S_OK;
+diff --git a/dlls/mshtml/script.c b/dlls/mshtml/script.c
+--- a/dlls/mshtml/script.c
++++ b/dlls/mshtml/script.c
+@@ -1551,11 +1551,20 @@
+     return get_script_host(window, &guid);
+ }
+ 
++static BOOL scripts_disabled(HTMLInnerWindow *window)
++{
++    HTMLOuterWindow *outer = window ? window->base.outer_window : NULL;
++    return outer && outer->browser && doc_scripts_disabled(outer->browser->doc);
++}
++
+ void doc_insert_script(HTMLInnerWindow *window, HTMLScriptElement *script_elem, BOOL from_parser)
+ {
+     ScriptHost *script_host;
+     BOOL is_complete = FALSE;
+ 
++    if(scripts_disabled(window))
++        return;
++
+     script_host = get_elem_script_host(window, script_elem);
+     if(!script_host)
+         return;
+@@ -1586,6 +1595,9 @@
+ 
+     TRACE("%s\n", debugstr_w(text));
+ 
++    if(scripts_disabled(window))
++        return NULL;
++
+     for(ptr = text; iswalnum(*ptr); ptr++);
+     if(*ptr == ':') {
+         LPWSTR language;
+diff --git a/dlls/uwpweb/host.c b/dlls/uwpweb/host.c
+--- a/dlls/uwpweb/host.c
++++ b/dlls/uwpweb/host.c
+@@ -65,6 +65,7 @@
+     IDocHostUIHandler IDocHostUIHandler_iface;
+     IDispatch events_iface;     /* DWebBrowserEvents2 */
+     IDispatch external_iface;   /* window.external */
++    IDispatch ambient_iface;    /* the ambient properties, asked for by the control and its pages */
+     LONG ref;
+     HWND hwnd, parent;
+     RECT rect;
+@@ -1122,6 +1123,12 @@
+     return frame;
+ }
+ 
++static LONG event_flags( DISPPARAMS *params, UINT index )
++{
++    VARIANT *v = event_arg( params, index );
++    return v && V_VT(v) == VT_I4 ? V_I4(v) : 0;
++}
++
+ static void set_cancel( DISPPARAMS *params, UINT index, BOOL cancel )
+ {
+     VARIANT *v;
+@@ -1189,7 +1196,7 @@
+     {
+     case DISPID_BEFORENAVIGATE2:   /* pDisp, URL, Flags, TargetFrameName, PostData, Headers, Cancel */
+         args.url = protocol_web_url( event_url( params, 1 ) );
+-        args.is_frame = event_is_frame( web, params );
++        args.is_frame = event_is_frame( web, params ) || event_flags( params, 2 ) & 0x40;   /* (from our ieframe) */
+         TRACE( "BeforeNavigate2 %s%s.\n", debugstr_w(args.url), args.is_frame ? " (frame)" : "" );
+         if (!scheme_supported( args.url ))
+         {
+@@ -1311,6 +1318,60 @@
+     events_GetIDsOfNames, events_Invoke,
+ };
+ 
++/* ---- ambient properties ---- */
++
++static inline struct uwpweb *impl_from_ambient( IDispatch *iface )
++{
++    return CONTAINING_RECORD( iface, struct uwpweb, ambient_iface );
++}
++
++static HRESULT WINAPI ambient_QueryInterface( IDispatch *iface, REFIID iid, void **out )
++{
++    return IOleClientSite_QueryInterface( &impl_from_ambient( iface )->IOleClientSite_iface, iid, out );
++}
++
++static ULONG WINAPI ambient_AddRef( IDispatch *iface )
++{
++    return IOleClientSite_AddRef( &impl_from_ambient( iface )->IOleClientSite_iface );
++}
++
++static ULONG WINAPI ambient_Release( IDispatch *iface )
++{
++    return IOleClientSite_Release( &impl_from_ambient( iface )->IOleClientSite_iface );
++}
++
++static HRESULT WINAPI ambient_GetTypeInfoCount( IDispatch *iface, UINT *count )
++{
++    *count = 0;
++    return S_OK;
++}
++
++static HRESULT WINAPI ambient_GetTypeInfo( IDispatch *iface, UINT index, LCID lcid, ITypeInfo **info )
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI ambient_GetIDsOfNames( IDispatch *iface, REFIID iid, LPOLESTR *names, UINT count, LCID lcid, DISPID *ids )
++{
++    return DISP_E_UNKNOWNNAME;
++}
++
++static HRESULT WINAPI ambient_Invoke( IDispatch *iface, DISPID id, REFIID iid, LCID lcid, WORD flags,
++                                      DISPPARAMS *params, VARIANT *result, EXCEPINFO *excep, UINT *arg_err )
++{
++    /* only when it says something: everything else is as without ambient properties */
++    if (id != DISPID_AMBIENT_DLCONTROL || !result || impl_from_ambient( iface )->script_enabled) return DISP_E_MEMBERNOTFOUND;
++    V_VT(result) = VT_I4;
++    V_I4(result) = DLCTL_NO_SCRIPTS;
++    return S_OK;
++}
++
++static const IDispatchVtbl ambient_vtbl =
++{
++    ambient_QueryInterface, ambient_AddRef, ambient_Release, ambient_GetTypeInfoCount, ambient_GetTypeInfo,
++    ambient_GetIDsOfNames, ambient_Invoke,
++};
++
+ /* ---- IOleClientSite ---- */
+ 
+ static inline struct uwpweb *impl_from_IOleClientSite( IOleClientSite *iface )
+@@ -1327,6 +1388,7 @@
+         *out = &web->IOleInPlaceSite_iface;
+     else if (IsEqualGUID( iid, &IID_IOleInPlaceFrame ) || IsEqualGUID( iid, &IID_IOleInPlaceUIWindow ))
+         *out = &web->IOleInPlaceFrame_iface;
++    else if (IsEqualGUID( iid, &IID_IDispatch )) *out = &web->ambient_iface;
+     else if (IsEqualGUID( iid, &IID_IDocHostUIHandler )) *out = &web->IDocHostUIHandler_iface;
+     else
+     {
+@@ -1674,6 +1736,7 @@
+     web->IDocHostUIHandler_iface.lpVtbl = &ui_vtbl;
+     web->events_iface.lpVtbl = &events_vtbl;
+     web->external_iface.lpVtbl = &external_vtbl;
++    web->ambient_iface.lpVtbl = &ambient_vtbl;
+     web->ref = 1;
+     web->callback = callback;
+     web->context = context;

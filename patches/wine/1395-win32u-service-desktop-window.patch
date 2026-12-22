@@ -1,0 +1,22 @@
+Subject: win32u: Recognise the desktop window in the service process that created it.
+
+A service has no explorer: it creates its desktop's window itself, and the server's entry for that window keeps the
+process's id. get_win_ptr() then found no WND for it and failed, so GetAncestor(GA_ROOT) returned NULL for every window
+of the process. Gecko takes that as a disabled window and drops clicks.
+
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -620,9 +620,10 @@
+  */
+ WND *get_win_ptr( HWND hwnd )
+ {
+-    WND *win;
++    WND *win = get_user_handle_ptr( hwnd, NTUSER_OBJ_WINDOW );
+ 
+-    if ((win = get_user_handle_ptr( hwnd, NTUSER_OBJ_WINDOW )) == WND_OTHER_PROCESS)
++    /* a service's desktop window was created by the process itself, which has no WND for it */
++    if (!win || win == WND_OTHER_PROCESS)
+     {
+         if (is_desktop_window( hwnd )) win = WND_DESKTOP;
+     }

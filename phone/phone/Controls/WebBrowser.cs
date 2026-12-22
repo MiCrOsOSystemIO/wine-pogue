@@ -1,7 +1,7 @@
-// The phone's WebBrowser control. There is no web engine behind it yet: a page loads (Navigating, Navigated,
-// LoadCompleted, in that order, as on the phone) and shows nothing; scripts return nothing. A web address is really
-// fetched, and one that can't be had, or a file the app doesn't have, raises NavigationFailed. A page that only its own
-// scripts close stays until the app is closed (FIFA 14's Origin sign-in, a black screen).
+// The phone's WebBrowser control. With Wine Gecko its pages are real ones: loaded, drawn and run by the web engine
+// (WebEngine.cs), a picture in the control's place. Without it (most runners leave it out) a page loads (Navigating,
+// Navigated, LoadCompleted, in that order, as on the phone) and shows nothing, and scripts return nothing; a web address
+// is really fetched, and one that can't be had, or a file the app doesn't have, raises NavigationFailed.
 using System;
 using System.IO;
 using System.Net;
@@ -41,29 +41,39 @@ namespace Microsoft.Phone.Controls
         readonly System.Collections.Generic.List<Uri> history = new System.Collections.Generic.List<Uri>();
         int at = -1, latest;
         bool quiet;   // Source is being set by a navigation, not by the app
+        uint view;    // the engine's web view; 0 without one, or before the first page
         static readonly CookieContainer cookies = new CookieContainer();
 
         public WebBrowser() { }
         public override void OnApplyTemplate() { }
         void System.ComponentModel.ISupportInitialize.BeginInit() { }
         void System.ComponentModel.ISupportInitialize.EndInit() { if (Source != null) Navigate(Source); }
-        protected override void OnGotFocus(RoutedEventArgs e) { }
+        protected override void OnGotFocus(RoutedEventArgs e) { if (view != 0) WebEngine.Focus(view); }
         protected override void OnLostFocus(RoutedEventArgs e) { }
 
         internal override void OnPropertyChanged(DependencyProperty dp, object old, object now)
         {
             base.OnPropertyChanged(dp, old, now);
             if (dp == SourceProperty && !quiet && now is Uri u) Go(u, null, true);
+            if (dp == IsScriptEnabledProperty && view != 0) WebEngine.Script(view, (bool)now);
         }
 
         public void Navigate(Uri uri) => Go(uri, null, true);
         public void Navigate(Uri uri, byte[] postData, string additionalHeaders) => Go(uri, null, true, postData, additionalHeaders);
         public void NavigateToString(string html) => Go(null, html ?? "", true);
-        public void GoBack() { if (at > 0) Go(history[--at], null, false); }
-        public void GoForward() { if (at + 1 < history.Count) Go(history[++at], null, false); }
-        public object InvokeScript(string scriptName, params string[] args) => "";
-        public object InvokeScript(string scriptName) => "";
-        public string SaveToString() => page;
+        public void GoBack() { if (view != 0) WebEngine.Back(view); else if (at > 0) Go(history[--at], null, false); }
+        public void GoForward() { if (view != 0) WebEngine.Forward(view); else if (at + 1 < history.Count) Go(history[++at], null, false); }
+        public object InvokeScript(string scriptName, params string[] args)
+        {
+            if (scriptName == null) throw new ArgumentNullException(nameof(scriptName));
+            if (view == 0) return "";
+            var (hr, text) = WebEngine.Invoke(view, scriptName, args ?? Array.Empty<string>());
+            // no such function, or it threw
+            if (hr < 0) throw new SystemException("An unknown error has occurred. Error: 80020006.");
+            return text;
+        }
+        public object InvokeScript(string scriptName) => InvokeScript(scriptName, Array.Empty<string>());
+        public string SaveToString() => view == 0 ? page : WebEngine.Eval(view, "document.documentElement.outerHTML").text;
 
         void Go(Uri uri, string html, bool record, byte[] post = null, string headers = null)
         {
@@ -72,6 +82,7 @@ namespace Microsoft.Phone.Controls
             Dispatcher.BeginInvoke(() =>
             {
                 if (id != latest) return;
+                if (OpenView()) { Load(uri, html, post, headers); return; }
                 var navigating = new NavigatingEventArgs(uri);
                 Events.Raise(this, "Navigating", this, navigating);
                 if (navigating.Cancel || id != latest) return;
@@ -104,6 +115,168 @@ namespace Microsoft.Phone.Controls
             });
         }
 
+        /* ---- with the web engine ---- */
+
+        Bitmap picture;
+        string frame; int frameWidth, frameHeight;   // a new picture of the page, not taken yet (its section and size)
+        readonly object frameLock = new object();
+        int width, height;                           // the view's size
+        Uri loading;                                 // the app's own address of the page being loaded
+        bool pressed;
+
+        ~WebBrowser() { if (view != 0) WebEngine.Destroy(view); }
+
+        bool OpenView()
+        {
+            if (view != 0) return true;
+            if (!WebEngine.Available) return false;
+            width = (int)Math.Round(ActualWidth); height = (int)Math.Round(ActualHeight);
+            if (width < 1 || height < 1) { width = (int)Layout.Screen.Width; height = (int)Layout.Screen.Height; }   // not laid out yet
+            view = WebEngine.Create(this, width, height, IsScriptEnabled);
+            return true;
+        }
+
+        void Load(Uri uri, string html, byte[] post, string headers)
+        {
+            loading = uri;
+            if (uri == null) { WebEngine.NavigateString(view, html); return; }
+            if (uri.IsAbsoluteUri) { WebEngine.Navigate(view, uri.AbsoluteUri, headers, post); return; }
+            string name = uri.OriginalString.Replace('\\', '/').TrimStart('/');
+            int end = name.IndexOfAny(new[] { '?', '#' });
+            string path = Uri.UnescapeDataString(end < 0 ? name : name.Substring(0, end));
+            if (!HasAppFile(path))
+            {
+                var e = new NavigatingEventArgs(uri);
+                Events.Raise(this, "Navigating", this, e);
+                if (!e.Cancel) Failed(uri, new WebBrowserNavigationException("Could not find file '" + path + "'.", HttpStatusCode.NotFound, null));
+                return;
+            }
+            WebEngine.Navigate(view, WebEngine.AppPrefix + Uri.EscapeUriString(path).Replace("#", "%23").Replace("?", "%3F") + (end < 0 ? "" : name.Substring(end)), headers, post);
+        }
+        static bool HasAppFile(string path)
+        {
+            try
+            {
+                using (var store = System.IO.IsolatedStorage.IsolatedStorageFile.GetUserStoreForApplication())
+                    if (store.FileExists(path)) return true;
+            }
+            catch (Exception x) when (x is ArgumentException || x is System.IO.IsolatedStorage.IsolatedStorageException) { }
+            return File.Exists(Path.Combine(AppContext.BaseDirectory, path));
+        }
+
+        /* the engine's address as the app knows it: relative for its own files, none for a page given as text */
+        Uri AppUri(string url)
+        {
+            if (url.StartsWith(WebEngine.AppPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                string path = Uri.UnescapeDataString(url.Substring(WebEngine.AppPrefix.Length));
+                if (loading != null && !loading.IsAbsoluteUri && loading.OriginalString.Replace('\\', '/').TrimStart('/') == path) return loading;
+                return new Uri(path, UriKind.Relative);
+            }
+            /* a page from a string has no address; apps read the event's Uri without looking whether it's there */
+            return url != "about:blank" && Uri.TryCreate(url, UriKind.Absolute, out var u) ? u : new Uri("", UriKind.Relative);
+        }
+
+        internal void Asked(int kind, string text, Action<bool> answer)
+        {
+            if (kind == WebEngine.AskNavigate)
+            {
+                var e = new NavigatingEventArgs(AppUri(text));
+                try { Events.Raise(this, "Navigating", this, e); }
+                finally { answer(e.Cancel); }
+                return;
+            }
+            if (WebEngine.Waiting) { Log.Write("WebBrowser: the page says: " + text); answer(false); return; }
+            var buttons = kind == WebEngine.AskConfirm ? new[] { "ok", "cancel" } : new[] { "ok" };
+            Microsoft.Xna.Framework.GamerServices.Guide.BeginShowMessageBox(" ", text.Length == 0 ? " " : text, buttons, 0, Microsoft.Xna.Framework.GamerServices.MessageBoxIcon.None,
+                r => answer(Microsoft.Xna.Framework.GamerServices.Guide.EndShowMessageBox(r) == 0), null);
+        }
+        internal void PageNavigated(string url)
+        {
+            var uri = AppUri(url);
+            quiet = true;
+            try { SetValue(SourceProperty, uri.OriginalString.Length == 0 ? null : uri); } finally { quiet = false; }
+            Events.Raise(this, "Navigated", this, new NavigationEventArgs(null, uri));
+        }
+        internal void PageCompleted(string url, bool success, int status)
+        {
+            var uri = AppUri(url);
+            if (success) { Events.Raise(this, "LoadCompleted", this, new NavigationEventArgs(null, uri)); return; }
+            var code = status >= 400 && status < 600 ? (HttpStatusCode)status : HttpStatusCode.NotFound;
+            Failed(uri.OriginalString.Length == 0 && loading != null ? loading : uri, new WebBrowserNavigationException("The page could not be loaded (" + (status < 0 ? "0x" + status.ToString("x8") : status.ToString()) + ").", code, null));
+        }
+        internal void PageNotify(string text) { Log.Trace("WebBrowser: notify " + text); Events.Raise(this, "ScriptNotify", this, new NotifyEventArgs(text)); }
+        internal void PageHistory(bool back, bool forward) { SetValue(CanGoBackProperty, back); SetValue(CanGoForwardProperty, forward); }
+        internal void OpenOutside(string url) { if (Uri.TryCreate(url, UriKind.Absolute, out var u)) Microsoft.Phone.Tasks.Launch.Uri(u); }
+        /* (on the engine's thread) */
+        internal void PageFrame(int w, int h, string section)
+        {
+            lock (frameLock) { frame = section; frameWidth = w; frameHeight = h; }
+            Layout.Redraw();
+        }
+
+        internal override void Render(DrawingContext dc)
+        {
+            base.Render(dc);
+            if (view == 0) return;
+            int w = (int)Math.Round(ActualWidth), h = (int)Math.Round(ActualHeight);
+            if (w > 0 && h > 0 && (w != width || h != height)) { width = w; height = h; WebEngine.Size(view, w, h); }
+            string section; int fw, fh;
+            lock (frameLock) { section = frame; fw = frameWidth; fh = frameHeight; frame = null; }
+            if (section != null)
+            {
+                // the next one comes once this one is taken, so a page that isn't shown isn't drawn either
+                var b = picture != null && picture.Width == fw && picture.Height == fh ? picture : new Bitmap(fw, fh);
+                if (WebEngine.Copy(section, b)) { b.Version++; picture = b; }
+                WebEngine.Drawn(view);
+            }
+            if (picture != null) dc.Bitmap(picture, new Rect(0, 0, ActualWidth, ActualHeight));
+        }
+
+        internal override bool HitsSelf() => view != 0 || base.HitsSelf();
+        internal override bool TakesPointers => view != 0;
+        void Pointer(int kind, System.Windows.Input.MouseEventArgs e, int delta = 0)
+        {
+            var p = e.GetPosition(this);
+            WebEngine.Pointer(view, kind, p.X, p.Y, delta);
+        }
+        protected override void OnMouseLeftButtonDown(System.Windows.Input.MouseButtonEventArgs e)
+        {
+            if (view == 0) return;
+            Focus(); CaptureMouse(); pressed = true; e.Handled = true;
+            Pointer(1, e);
+        }
+        protected override void OnMouseMove(System.Windows.Input.MouseEventArgs e) { if (view != 0) Pointer(0, e); }
+        protected override void OnMouseLeftButtonUp(System.Windows.Input.MouseButtonEventArgs e)
+        {
+            if (view == 0 || !pressed) return;
+            pressed = false; e.Handled = true;
+            Pointer(2, e);
+        }
+        protected override void OnMouseWheel(System.Windows.Input.MouseWheelEventArgs e) { if (view != 0) { Pointer(3, e, e.Delta); e.Handled = true; } }
+
+        // characters come as text; the other keys, and shortcuts, as keys
+        static bool ctrl;
+        static bool IsText(int vk) => vk == 0x20 || (vk >= 0x30 && vk <= 0x5A) || (vk >= 0x60 && vk <= 0x6F) || vk >= 0xBA;
+        void Key(System.Windows.Input.KeyEventArgs e, bool down)
+        {
+            int vk = e.PlatformKeyCode;
+            if (vk == 0x11 || vk == 0xA2 || vk == 0xA3) ctrl = down;
+            if (view == 0 || (IsText(vk) && !ctrl)) return;
+            WebEngine.Key(view, vk, down);
+            e.Handled = true;
+        }
+        protected override void OnKeyDown(System.Windows.Input.KeyEventArgs e) => Key(e, true);
+        protected override void OnKeyUp(System.Windows.Input.KeyEventArgs e) => Key(e, false);
+        protected override void OnTextInput(System.Windows.Input.TextCompositionEventArgs e)
+        {
+            if (view == 0 || ctrl) return;
+            foreach (char c in e.Text ?? "") if (c >= ' ') WebEngine.Char(view, c);
+            e.Handled = true;
+        }
+
+        /* ---- without it ---- */
+
         void Failed(Uri uri, WebBrowserNavigationException error)
         {
             Log.Write($"WebBrowser: {(uri.IsAbsoluteUri ? uri.Host : uri.OriginalString)}: {error.Message}");
@@ -131,7 +304,7 @@ namespace Microsoft.Phone.Controls
                 history.Add(uri); at = history.Count - 1;
             }
             quiet = true;
-            try { SetValue(SourceProperty, uri); } finally { quiet = false; }
+            try { SetValue(SourceProperty, uri.OriginalString.Length == 0 ? null : uri); } finally { quiet = false; }
             SetValue(CanGoBackProperty, at > 0);
             SetValue(CanGoForwardProperty, at + 1 < history.Count);
             var done = new NavigationEventArgs(null, uri);
@@ -147,7 +320,7 @@ namespace Microsoft.Phone.Controls
             var q = (HttpWebRequest)WebRequest.Create(uri);
             q.CookieContainer = cookies;
             q.Timeout = q.ReadWriteTimeout = 30000;
-            q.UserAgent = "Mozilla/5.0 (compatible; MSIE 10.0; Windows Phone 8.0; Trident/6.0; IEMobile/10.0; ARM; Touch; NOKIA; Lumia 920)";
+            q.UserAgent = WebEngine.UserAgent;
             q.Accept = "text/html, application/xhtml+xml, */*";
             if (post != null) { q.Method = "POST"; q.ContentType = "application/x-www-form-urlencoded"; }
             foreach (var line in (headers ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
