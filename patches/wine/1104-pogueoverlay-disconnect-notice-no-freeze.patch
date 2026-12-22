@@ -1,0 +1,56 @@
+Subject: pogueoverlay: the controller-disconnected notice never freezes the game, and only a controller that stayed counts as lost
+
+The menu opened by itself with "Controller disconnected" and froze the game on machines with no controller. A
+controller counted as one that could be lost the moment XInput listed it once, so one that flickered into the list
+(while XInput looks for devices, or while a game starts) and out again was taken for an unplugged one. Now a controller
+must have stayed in the list for three seconds before its loss is announced, and the notice leaves the game running
+(it only tells; nothing is asked of the player), whatever the game's WINE_OVERLAY_PAUSE says. Controller changes are
+traced (WINEDEBUG=+pogueoverlay) with the number of controllers before and after.
+diff --git a/programs/pogueoverlay/main.c b/programs/pogueoverlay/main.c
+--- a/programs/pogueoverlay/main.c
++++ b/programs/pogueoverlay/main.c
+@@ -135,8 +135,9 @@
+ static void build_items(void);
+ /* a controller that was connected has gone (for 1.5 s, past Steam swapping its virtual one): the menu opens, as a
+  * console's does, unless the game has WINE_OVERLAY_DISCONNECT=0 */
+-static int pads_before;
++static int pads_before, pads_connected_prev;
+ static DWORD pad_lost_at;
++static DWORD pad_steady_since;   /* when the controllers last changed in number */
+ static BOOL opening_for_disconnect;
+ 
+ /* the on-screen keyboard: what is typed shows in a box while the game stays paused; Done resumes the game and types it
+@@ -1454,7 +1455,8 @@
+     lift_clip();
+     /* a game left running (WINE_OVERLAY_PAUSE=0: Minecraft, so LAN and online games go on) isn't told it lost the
+      * focus as the menu takes the input (win32u's set_foreground_window), or it would pause itself */
+-    keep_game_active = !pause_wanted( pid );
++    /* a disconnect notice only tells: it never freezes the game, as it never asks for anything */
++    keep_game_active = opening_for_disconnect || !pause_wanted( pid );
+     build_items();   /* Pause Game's On or Off */
+     redraw();
+     if (keep_game_active) SetPropW( overlay_hwnd, L"__wine_pogue_keep_game_active", game );
+@@ -2602,10 +2604,15 @@
+     if (stick < -16000) buttons |= XINPUT_GAMEPAD_DPAD_DOWN;
+     if (stick_x > 16000) buttons |= XINPUT_GAMEPAD_DPAD_RIGHT;
+     if (stick_x < -16000) buttons |= XINPUT_GAMEPAD_DPAD_LEFT;
++    if (connected != pads_connected) TRACE( "controllers connected %d -> %d (before %d)\n", pads_connected, connected, pads_before );
+     pads_connected = connected;
+     /* Steam may type the arrows at a lighter tilt than the menu moves at */
+     pad_keys_update( buttons | (stick > 6000 ? XINPUT_GAMEPAD_DPAD_UP : 0) | (stick < -6000 ? XINPUT_GAMEPAD_DPAD_DOWN : 0) |
+                      (stick_x > 6000 ? XINPUT_GAMEPAD_DPAD_RIGHT : 0) | (stick_x < -6000 ? XINPUT_GAMEPAD_DPAD_LEFT : 0), now );
++    /* only a controller that stayed for a few seconds counts as one that can be lost: one that flickers into the list
++     * while XInput looks for devices (or while a game starts) is no controller that was unplugged */
++    if (connected != pads_connected_prev) { pads_connected_prev = connected; pad_steady_since = now | 1; }
++    if (connected > pads_before && now - pad_steady_since >= 3000) pads_before = connected;
+     if (connected < pads_before)
+     {
+         if (!pad_lost_at) pad_lost_at = now | 1;
+@@ -2629,7 +2636,6 @@
+     else
+     {
+         pad_lost_at = 0;
+-        pads_before = connected;
+     }
+     pressed = buttons & ~pad_last;
+     if (!menu_open)
