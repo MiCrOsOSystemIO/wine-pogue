@@ -17,7 +17,7 @@ A="$ARM64"
 [ -x "$LLVM_MINGW/bin/aarch64-w64-mingw32-clang" ] || die "llvm-mingw is missing: unpack it into $LLVM_MINGW"
 [ -x "$BUILD/obj/wine/tools/winebuild/winebuild" ] || die "the x86-64 build's tools are missing: run scripts/build-wine.sh"
 [ -d "$GE_ARM64/files/lib/wine/aarch64-windows" ] || die "GE-Proton's aarch64 build is missing: unpack $GE_ARM64_VERSION-aarch64.tar.gz into $A/ge"
-[ -f "$A/obj/dynarmic/libwowarmjit.a" ] || die "the aarch64 ARM JIT is missing: run scripts/build-dynarmic-arm64.sh"
+"$REPO/scripts/build-dynarmic-arm64.sh" -j "$JOBS"
 "$REPO/scripts/build-ffmpeg.sh" --arm64 -j "$JOBS"
 [ -f "$A/dxvk/d3d11.dll" ] && [ "$(cat "$A/dxvk/.commit" 2>/dev/null)" = "$DXVK_COMMIT" ] || "$REPO/scripts/build-dxvk.sh" --arm64
 [ -f "$A/openal/openal32.dll" ] && [ "$(cat "$A/openal/.version" 2>/dev/null)" = "$OPENAL_VERSION" ] || "$REPO/scripts/build-openal.sh" --arm64

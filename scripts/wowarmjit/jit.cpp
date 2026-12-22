@@ -201,6 +201,7 @@ struct engine final : A32::UserCallbacks
     uint64_t GetTicksRemaining() override { return ~0ull; }
 };
 
+#ifndef __aarch64__   /* its engines don't share code, and a WoW64 process there has no native TLS: writing a thread_local crashes */
 /* the engine running on this thread, for the callbacks of code the engines share */
 static thread_local engine *current_engine;
 
@@ -227,6 +228,7 @@ struct router final : A32::UserCallbacks
     uint64_t GetTicksRemaining() override { return ~0ull; }
 };
 static router shared_callbacks;
+#endif
 
 /* the TPIDR words the code reads and writes in the running engine's state (dynarmic's UserConfig::jit_state_words) */
 static uint32_t cp15_words[A32::UserConfig::jit_state_word_count];
@@ -297,11 +299,12 @@ static engine *new_engine( size_t slot )
     A32::UserConfig cfg;
 #ifdef __aarch64__
     const bool share = false;
+    cfg.callbacks = j;
 #else
     const bool share = !wowarmjit_safe;
     cfg.jit_state_words = cp15_words;
-#endif
     cfg.callbacks = share ? static_cast<A32::UserCallbacks *>( &shared_callbacks ) : j;
+#endif
     cfg.arch_version = A32::ArchVersion::v7;
     cfg.fastmem_pointer = 0;   /* guest addresses are host addresses */
     cfg.recompile_on_fastmem_failure = true;
@@ -406,8 +409,8 @@ extern "C" enum arm_stop wowarmjit_run( struct wowarmjit *t, struct arm_cpu *c )
 #ifndef __aarch64__
     jit.UserWord( 0 ) = c->tpidrurw;
     jit.UserWord( 1 ) = c->tpidruro;
-#endif
     current_engine = j;
+#endif
     for (int i = 0; i < 16; i++) r[i] = c->r[i];
     memcpy( jit.ExtRegs().data(), c->vfp.s, sizeof(c->vfp.s) );
     jit.SetCpsr( arm_get_apsr( c ) | ((it & 3) << 25) | ((it >> 2) << 10) | (c->thumb ? 0x20 : 0) | 0x10 );
@@ -436,9 +439,9 @@ extern "C" enum arm_stop wowarmjit_run( struct wowarmjit *t, struct arm_cpu *c )
     c->tpidrurw = j->tpidrurw;
 #else
     c->tpidrurw = jit.UserWord( 0 );
+    current_engine = nullptr;
 #endif
     j->cpu = nullptr;
-    current_engine = nullptr;
     engine_busy[e].store( false, std::memory_order_release );
     return c->stop;
 }

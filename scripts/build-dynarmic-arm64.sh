@@ -1,9 +1,9 @@
 #!/bin/bash
-# build-dynarmic-arm64.sh [-j jobs]: the ARM JIT for the aarch64 build's wowarmhw.dll (a spike, with build-wine-arm64.sh):
+# build-dynarmic-arm64.sh [-j jobs]: the ARM JIT for the aarch64 build's wowarmhw.dll (build-wine-arm64.sh runs it):
 # dynarmic's A32 frontend with its arm64 backend, and scripts/wowarmjit, as static libraries for aarch64 Windows
 # (llvm-mingw's clang and libc++, build/arm64/llvm-mingw), into build/arm64/obj/dynarmic. Uses build/src/dynarmic (made by
 # scripts/build-dynarmic.sh: third_party/dynarmic and patches/dynarmic) and oaknut, dynarmic's arm64 assembler
-# (build/arm64/oaknut, at the commit dynarmic's externals pin).
+# (build/arm64/oaknut, at the commit dynarmic's externals pin). Does nothing when it is built from the same sources already.
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
 JOBS="$(nproc)"
@@ -11,6 +11,8 @@ JOBS="$(nproc)"
 A="$BUILD/arm64"
 "$REPO/scripts/build-dynarmic.sh" --source-only
 [ -d "$A/oaknut/include" ] || die "oaknut is missing: clone it into $A/oaknut"
+want="$(cat "$BUILD/src/dynarmic/.wine-pogue-source") $(cat "$REPO"/scripts/wowarmjit/* "$REPO"/tests/armcpu/*.h "$0" | sha256sum | cut -c1-16)"
+[ -f "$A/obj/dynarmic/libwowarmjit.a" ] && [ "$(cat "$A/obj/dynarmic/.source" 2>/dev/null)" = "$want" ] && exit 0
 # dynarmic's externals/CMakeLists.txt adds it from externals/oaknut
 rm -rf "$BUILD/src/dynarmic/externals/oaknut" && cp -a "$A/oaknut" "$BUILD/src/dynarmic/externals/oaknut"
 docker build -q -t wine-pogue-dynarmic -f "$REPO/docker/Dockerfile.dynarmic" "$REPO/docker" >/dev/null
@@ -46,4 +48,5 @@ T
     cp \$L/libunwind.a libgcc_eh.a
     cp \$(aarch64-w64-mingw32-clang -print-libgcc-file-name) libgcc.a
 "
+echo "$want" > "$A/obj/dynarmic/.source"
 info "ARM JIT for aarch64 built in $A/obj/dynarmic"
