@@ -1,0 +1,955 @@
+Subject: mshta: HTML applications (.hta) run.
+
+RunHTMLApplication shows the page in a window of its own, with what the HTA:APPLICATION tag asks for; mshta.exe was a stub.
+
+diff --git a/dlls/mshtml/Makefile.in b/dlls/mshtml/Makefile.in
+--- a/dlls/mshtml/Makefile.in
++++ b/dlls/mshtml/Makefile.in
+@@ -14,6 +14,7 @@
+ 	conpoint.c \
+ 	dispex.c \
+ 	editor.c \
++	hta.c \
+ 	htmlanchor.c \
+ 	htmlarea.c \
+ 	htmlattr.c \
+diff --git a/dlls/mshtml/hta.c b/dlls/mshtml/hta.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/mshtml/hta.c
+@@ -0,0 +1,881 @@
++/*
++ * Copyright 2026 wine-uwp contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++/* HTML applications: mshta.exe shows a page as a program of its own, with a window as its HTA:APPLICATION element says,
++ * and trusts its scripts as it would trust any program. */
++
++#include <stdarg.h>
++
++#define COBJMACROS
++
++#include "windef.h"
++#include "winbase.h"
++#include "winuser.h"
++#include "wingdi.h"
++#include "ole2.h"
++#include "shlwapi.h"
++#include "shellapi.h"
++#include "mshtmhst.h"
++#include "mshtmdid.h"
++#include "mshtmcid.h"
++
++#include "wine/debug.h"
++
++#include "mshtml_private.h"
++#include "binding.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(mshtml);
++
++struct hta
++{
++    IOleClientSite IOleClientSite_iface;
++    IOleInPlaceSite IOleInPlaceSite_iface;
++    IOleInPlaceFrame IOleInPlaceFrame_iface;
++    IDocHostUIHandler IDocHostUIHandler_iface;
++    IOleCommandTarget IOleCommandTarget_iface;
++    IPropertyNotifySink IPropertyNotifySink_iface;
++    IServiceProvider IServiceProvider_iface;
++
++    HWND hwnd, doc_hwnd;
++    HTMLDocumentObj *doc_obj;
++    IUnknown *doc;
++    IOleObject *ole;
++    IOleInPlaceObject *inplace;
++    IOleInPlaceActiveObject *active;
++    WCHAR *command_line;
++    HICON icon;
++    int show;
++    BOOL configured, context_menu, has_title;
++};
++
++static struct hta *hta;
++
++static HRESULT hta_query(REFIID riid, void **ret)
++{
++    if(IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IOleClientSite)) *ret = &hta->IOleClientSite_iface;
++    else if(IsEqualGUID(riid, &IID_IOleWindow) || IsEqualGUID(riid, &IID_IOleInPlaceSite)) *ret = &hta->IOleInPlaceSite_iface;
++    else if(IsEqualGUID(riid, &IID_IDocHostUIHandler)) *ret = &hta->IDocHostUIHandler_iface;
++    else if(IsEqualGUID(riid, &IID_IOleCommandTarget)) *ret = &hta->IOleCommandTarget_iface;
++    else if(IsEqualGUID(riid, &IID_IPropertyNotifySink)) *ret = &hta->IPropertyNotifySink_iface;
++    else if(IsEqualGUID(riid, &IID_IServiceProvider)) *ret = &hta->IServiceProvider_iface;
++    else {
++        *ret = NULL;
++        return E_NOINTERFACE;
++    }
++    return S_OK;
++}
++
++/* all of these live as long as the program */
++#define HTA_UNKNOWN(name) \
++static HRESULT WINAPI hta_##name##_QueryInterface(name *iface, REFIID riid, void **ret) { return hta_query(riid, ret); } \
++static ULONG WINAPI hta_##name##_AddRef(name *iface) { return 2; } \
++static ULONG WINAPI hta_##name##_Release(name *iface) { return 1; }
++
++HTA_UNKNOWN(IOleClientSite)
++HTA_UNKNOWN(IOleInPlaceSite)
++HTA_UNKNOWN(IDocHostUIHandler)
++HTA_UNKNOWN(IOleCommandTarget)
++HTA_UNKNOWN(IPropertyNotifySink)
++HTA_UNKNOWN(IServiceProvider)
++
++static ULONG WINAPI hta_IOleInPlaceFrame_AddRef(IOleInPlaceFrame *iface) { return 2; }
++static ULONG WINAPI hta_IOleInPlaceFrame_Release(IOleInPlaceFrame *iface) { return 1; }
++
++static HRESULT WINAPI hta_IOleInPlaceFrame_QueryInterface(IOleInPlaceFrame *iface, REFIID riid, void **ret)
++{
++    if(IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IOleWindow) || IsEqualGUID(riid, &IID_IOleInPlaceUIWindow) ||
++       IsEqualGUID(riid, &IID_IOleInPlaceFrame)) {
++        *ret = iface;
++        return S_OK;
++    }
++    *ret = NULL;
++    return E_NOINTERFACE;
++}
++
++/*
++ * The site of the document
++ */
++static HRESULT WINAPI ClientSite_SaveObject(IOleClientSite *iface)
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI ClientSite_GetMoniker(IOleClientSite *iface, DWORD assign, DWORD which, IMoniker **ret)
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI ClientSite_GetContainer(IOleClientSite *iface, IOleContainer **ret)
++{
++    *ret = NULL;
++    return E_NOINTERFACE;
++}
++
++static HRESULT WINAPI ClientSite_ShowObject(IOleClientSite *iface)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI ClientSite_OnShowWindow(IOleClientSite *iface, BOOL show)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI ClientSite_RequestNewObjectLayout(IOleClientSite *iface)
++{
++    return E_NOTIMPL;
++}
++
++static const IOleClientSiteVtbl ClientSiteVtbl = {
++    hta_IOleClientSite_QueryInterface, hta_IOleClientSite_AddRef, hta_IOleClientSite_Release,
++    ClientSite_SaveObject, ClientSite_GetMoniker, ClientSite_GetContainer, ClientSite_ShowObject, ClientSite_OnShowWindow,
++    ClientSite_RequestNewObjectLayout
++};
++
++static HRESULT WINAPI InPlaceSite_GetWindow(IOleInPlaceSite *iface, HWND *ret)
++{
++    *ret = hta->hwnd;
++    return S_OK;
++}
++
++static HRESULT WINAPI InPlaceSite_ContextSensitiveHelp(IOleInPlaceSite *iface, BOOL enter)
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI InPlaceSite_CanInPlaceActivate(IOleInPlaceSite *iface)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI InPlaceSite_OnInPlaceActivate(IOleInPlaceSite *iface)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI InPlaceSite_OnUIActivate(IOleInPlaceSite *iface)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI InPlaceSite_GetWindowContext(IOleInPlaceSite *iface, IOleInPlaceFrame **frame, IOleInPlaceUIWindow **doc,
++        RECT *pos, RECT *clip, OLEINPLACEFRAMEINFO *info)
++{
++    *frame = &hta->IOleInPlaceFrame_iface;
++    *doc = NULL;
++    GetClientRect(hta->hwnd, pos);
++    *clip = *pos;
++    info->fMDIApp = FALSE;
++    info->hwndFrame = hta->hwnd;
++    info->haccel = NULL;
++    info->cAccelEntries = 0;
++    return S_OK;
++}
++
++static HRESULT WINAPI InPlaceSite_Scroll(IOleInPlaceSite *iface, SIZE extent)
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI InPlaceSite_OnUIDeactivate(IOleInPlaceSite *iface, BOOL undoable)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI InPlaceSite_OnInPlaceDeactivate(IOleInPlaceSite *iface)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI InPlaceSite_DiscardUndoState(IOleInPlaceSite *iface)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI InPlaceSite_DeactivateAndUndo(IOleInPlaceSite *iface)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI InPlaceSite_OnPosRectChange(IOleInPlaceSite *iface, const RECT *rect)
++{
++    return S_OK;
++}
++
++static const IOleInPlaceSiteVtbl InPlaceSiteVtbl = {
++    hta_IOleInPlaceSite_QueryInterface, hta_IOleInPlaceSite_AddRef, hta_IOleInPlaceSite_Release,
++    InPlaceSite_GetWindow, InPlaceSite_ContextSensitiveHelp, InPlaceSite_CanInPlaceActivate, InPlaceSite_OnInPlaceActivate,
++    InPlaceSite_OnUIActivate, InPlaceSite_GetWindowContext, InPlaceSite_Scroll, InPlaceSite_OnUIDeactivate,
++    InPlaceSite_OnInPlaceDeactivate, InPlaceSite_DiscardUndoState, InPlaceSite_DeactivateAndUndo, InPlaceSite_OnPosRectChange
++};
++
++static HRESULT WINAPI InPlaceFrame_GetWindow(IOleInPlaceFrame *iface, HWND *ret)
++{
++    *ret = hta->hwnd;
++    return S_OK;
++}
++
++static HRESULT WINAPI InPlaceFrame_ContextSensitiveHelp(IOleInPlaceFrame *iface, BOOL enter)
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI InPlaceFrame_GetBorder(IOleInPlaceFrame *iface, RECT *rect)
++{
++    return INPLACE_E_NOTOOLSPACE;
++}
++
++static HRESULT WINAPI InPlaceFrame_RequestBorderSpace(IOleInPlaceFrame *iface, const BORDERWIDTHS *widths)
++{
++    return INPLACE_E_NOTOOLSPACE;
++}
++
++static HRESULT WINAPI InPlaceFrame_SetBorderSpace(IOleInPlaceFrame *iface, const BORDERWIDTHS *widths)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI InPlaceFrame_SetActiveObject(IOleInPlaceFrame *iface, IOleInPlaceActiveObject *active, const WCHAR *name)
++{
++    if(active) IOleInPlaceActiveObject_AddRef(active);
++    if(hta->active) IOleInPlaceActiveObject_Release(hta->active);
++    hta->active = active;
++    return S_OK;
++}
++
++static HRESULT WINAPI InPlaceFrame_InsertMenus(IOleInPlaceFrame *iface, HMENU menu, OLEMENUGROUPWIDTHS *widths)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI InPlaceFrame_SetMenu(IOleInPlaceFrame *iface, HMENU menu, HOLEMENU ole_menu, HWND active)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI InPlaceFrame_RemoveMenus(IOleInPlaceFrame *iface, HMENU menu)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI InPlaceFrame_SetStatusText(IOleInPlaceFrame *iface, const WCHAR *text)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI InPlaceFrame_EnableModeless(IOleInPlaceFrame *iface, BOOL enable)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI InPlaceFrame_TranslateAccelerator(IOleInPlaceFrame *iface, MSG *msg, WORD id)
++{
++    return S_FALSE;
++}
++
++static const IOleInPlaceFrameVtbl InPlaceFrameVtbl = {
++    hta_IOleInPlaceFrame_QueryInterface, hta_IOleInPlaceFrame_AddRef, hta_IOleInPlaceFrame_Release,
++    InPlaceFrame_GetWindow, InPlaceFrame_ContextSensitiveHelp, InPlaceFrame_GetBorder, InPlaceFrame_RequestBorderSpace,
++    InPlaceFrame_SetBorderSpace, InPlaceFrame_SetActiveObject, InPlaceFrame_InsertMenus, InPlaceFrame_SetMenu,
++    InPlaceFrame_RemoveMenus, InPlaceFrame_SetStatusText, InPlaceFrame_EnableModeless, InPlaceFrame_TranslateAccelerator
++};
++
++static HRESULT WINAPI DocHostUI_ShowContextMenu(IDocHostUIHandler *iface, DWORD id, POINT *pt, IUnknown *cmd, IDispatch *obj)
++{
++    return hta->context_menu ? S_FALSE : S_OK;
++}
++
++static HRESULT WINAPI DocHostUI_GetHostInfo(IDocHostUIHandler *iface, DOCHOSTUIINFO *info)
++{
++    info->dwFlags = DOCHOSTUIFLAG_THEME | DOCHOSTUIFLAG_ENABLE_FORMS_AUTOCOMPLETE;
++    info->dwDoubleClick = DOCHOSTUIDBLCLK_DEFAULT;
++    return S_OK;
++}
++
++static HRESULT WINAPI DocHostUI_ShowUI(IDocHostUIHandler *iface, DWORD id, IOleInPlaceActiveObject *active, IOleCommandTarget *cmd,
++        IOleInPlaceFrame *frame, IOleInPlaceUIWindow *doc)
++{
++    return S_FALSE;
++}
++
++static HRESULT WINAPI DocHostUI_HideUI(IDocHostUIHandler *iface)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI DocHostUI_UpdateUI(IDocHostUIHandler *iface)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI DocHostUI_EnableModeless(IDocHostUIHandler *iface, BOOL enable)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI DocHostUI_OnDocWindowActivate(IDocHostUIHandler *iface, BOOL activate)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI DocHostUI_OnFrameWindowActivate(IDocHostUIHandler *iface, BOOL activate)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI DocHostUI_ResizeBorder(IDocHostUIHandler *iface, const RECT *border, IOleInPlaceUIWindow *window, BOOL frame)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI DocHostUI_TranslateAccelerator(IDocHostUIHandler *iface, MSG *msg, const GUID *group, DWORD id)
++{
++    return S_FALSE;
++}
++
++static HRESULT WINAPI DocHostUI_GetOptionKeyPath(IDocHostUIHandler *iface, WCHAR **key, DWORD reserved)
++{
++    *key = NULL;
++    return S_FALSE;
++}
++
++static HRESULT WINAPI DocHostUI_GetDropTarget(IDocHostUIHandler *iface, IDropTarget *target, IDropTarget **ret)
++{
++    *ret = NULL;
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI DocHostUI_GetExternal(IDocHostUIHandler *iface, IDispatch **ret)
++{
++    *ret = NULL;
++    return S_FALSE;
++}
++
++static HRESULT WINAPI DocHostUI_TranslateUrl(IDocHostUIHandler *iface, DWORD translate, WCHAR *url, WCHAR **ret)
++{
++    *ret = NULL;
++    return S_FALSE;
++}
++
++static HRESULT WINAPI DocHostUI_FilterDataObject(IDocHostUIHandler *iface, IDataObject *data, IDataObject **ret)
++{
++    *ret = NULL;
++    return S_FALSE;
++}
++
++static const IDocHostUIHandlerVtbl DocHostUIVtbl = {
++    hta_IDocHostUIHandler_QueryInterface, hta_IDocHostUIHandler_AddRef, hta_IDocHostUIHandler_Release,
++    DocHostUI_ShowContextMenu, DocHostUI_GetHostInfo, DocHostUI_ShowUI, DocHostUI_HideUI, DocHostUI_UpdateUI,
++    DocHostUI_EnableModeless, DocHostUI_OnDocWindowActivate, DocHostUI_OnFrameWindowActivate, DocHostUI_ResizeBorder,
++    DocHostUI_TranslateAccelerator, DocHostUI_GetOptionKeyPath, DocHostUI_GetDropTarget, DocHostUI_GetExternal,
++    DocHostUI_TranslateUrl, DocHostUI_FilterDataObject
++};
++
++static HRESULT WINAPI CommandTarget_QueryStatus(IOleCommandTarget *iface, const GUID *group, ULONG cnt, OLECMD *cmds, OLECMDTEXT *text)
++{
++    ULONG i;
++
++    if(group) return OLECMDERR_E_UNKNOWNGROUP;
++    for(i = 0; i < cnt; i++)
++        cmds[i].cmdf = cmds[i].cmdID == OLECMDID_SETTITLE || cmds[i].cmdID == OLECMDID_CLOSE ? OLECMDF_SUPPORTED | OLECMDF_ENABLED : 0;
++    return S_OK;
++}
++
++static HRESULT WINAPI CommandTarget_Exec(IOleCommandTarget *iface, const GUID *group, DWORD id, DWORD opt, VARIANT *in, VARIANT *out)
++{
++    if(group) return OLECMDERR_E_UNKNOWNGROUP;
++    switch(id) {
++    case OLECMDID_SETTITLE:
++        if(in && V_VT(in) == VT_BSTR && V_BSTR(in)) {
++            hta->has_title = TRUE;
++            SetWindowTextW(hta->hwnd, V_BSTR(in));
++        }
++        return S_OK;
++    case OLECMDID_CLOSE:
++        PostMessageW(hta->hwnd, WM_CLOSE, 0, 0);
++        return S_OK;
++    }
++    return OLECMDERR_E_NOTSUPPORTED;
++}
++
++static const IOleCommandTargetVtbl CommandTargetVtbl = {
++    hta_IOleCommandTarget_QueryInterface, hta_IOleCommandTarget_AddRef, hta_IOleCommandTarget_Release,
++    CommandTarget_QueryStatus, CommandTarget_Exec
++};
++
++static HRESULT WINAPI ServiceProvider_QueryService(IServiceProvider *iface, REFGUID service, REFIID riid, void **ret)
++{
++    *ret = NULL;
++    return E_NOINTERFACE;
++}
++
++static const IServiceProviderVtbl ServiceProviderVtbl = {
++    hta_IServiceProvider_QueryInterface, hta_IServiceProvider_AddRef, hta_IServiceProvider_Release, ServiceProvider_QueryService
++};
++
++/*
++ * The HTA:APPLICATION element
++ */
++static IHTMLElement *find_application(IHTMLDocument2 *doc)
++{
++    IHTMLElementCollection *all;
++    IHTMLElement *ret = NULL;
++    LONG len = 0, i;
++
++    if(FAILED(IHTMLDocument2_get_all(doc, &all)) || !all) return NULL;
++    IHTMLElementCollection_get_length(all, &len);
++    for(i = 0; i < len && !ret; i++) {
++        IDispatch *disp = NULL;
++        VARIANT v, empty;
++        IHTMLElement *elem;
++        BSTR name = NULL;
++
++        V_VT(&v) = VT_I4;
++        V_I4(&v) = i;
++        V_VT(&empty) = VT_EMPTY;
++        if(FAILED(IHTMLElementCollection_item(all, v, empty, &disp)) || !disp) continue;
++        if(SUCCEEDED(IDispatch_QueryInterface(disp, &IID_IHTMLElement, (void**)&elem))) {
++            IHTMLElement_get_tagName(elem, &name);
++            if(name && (!wcsicmp(name, L"HTA:APPLICATION") || !wcsicmp(name, L"APPLICATION"))) ret = elem;
++            else IHTMLElement_Release(elem);
++            SysFreeString(name);
++        }
++        IDispatch_Release(disp);
++    }
++    IHTMLElementCollection_Release(all);
++    return ret;
++}
++
++static BOOL get_attr(IHTMLElement *elem, const WCHAR *name, WCHAR *buf, unsigned size)
++{
++    BSTR str = SysAllocString(name);
++    BOOL ret = FALSE;
++    VARIANT v;
++
++    V_VT(&v) = VT_EMPTY;
++    if(SUCCEEDED(IHTMLElement_getAttribute(elem, str, 0, &v)) && V_VT(&v) != VT_NULL && V_VT(&v) != VT_EMPTY &&
++       SUCCEEDED(VariantChangeType(&v, &v, 0, VT_BSTR)) && V_BSTR(&v)) {
++        lstrcpynW(buf, V_BSTR(&v), size);
++        ret = TRUE;
++    }
++    VariantClear(&v);
++    SysFreeString(str);
++    return ret;
++}
++
++static BOOL get_bool_attr(IHTMLElement *elem, const WCHAR *name, BOOL def)
++{
++    WCHAR buf[16];
++
++    if(!get_attr(elem, name, buf, ARRAY_SIZE(buf))) return def;
++    return !wcsicmp(buf, L"yes") || !wcsicmp(buf, L"true") || !wcscmp(buf, L"1") || !wcscmp(buf, L"-1");
++}
++
++/* the window as the element asks for, once it was read; until then it isn't shown */
++static void configure(IHTMLDocument2 *doc)
++{
++    DWORD style = WS_OVERLAPPED | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, ex_style = WS_EX_APPWINDOW;
++    BOOL caption = TRUE, sysmenu = TRUE, minimize = TRUE, maximize = TRUE;
++    IHTMLElement *app;
++    WCHAR buf[MAX_PATH], name[256] = L"";
++    int show = hta->show;
++
++    if(hta->configured) return;
++    hta->configured = TRUE;
++    if((app = find_application(doc))) {
++        BSTR attr = SysAllocString(L"commandLine");
++        VARIANT v;
++
++        caption = get_bool_attr(app, L"caption", TRUE);
++        sysmenu = get_bool_attr(app, L"sysMenu", TRUE);
++        minimize = get_bool_attr(app, L"minimizeButton", TRUE);
++        maximize = get_bool_attr(app, L"maximizeButton", TRUE);
++        hta->context_menu = get_bool_attr(app, L"contextMenu", TRUE);
++        if(!get_bool_attr(app, L"showInTaskBar", TRUE)) ex_style = WS_EX_TOOLWINDOW;
++        if(!get_attr(app, L"border", buf, ARRAY_SIZE(buf))) wcscpy(buf, L"thick");
++        if(!wcsicmp(buf, L"none")) {
++            style |= WS_POPUP;
++            caption = FALSE;
++        }else if(!wcsicmp(buf, L"thin")) style |= WS_BORDER;
++        else if(!wcsicmp(buf, L"dialog")) {
++            style |= WS_DLGFRAME;
++            ex_style |= WS_EX_DLGMODALFRAME;
++        }else style |= WS_THICKFRAME;
++        if(get_attr(app, L"borderStyle", buf, ARRAY_SIZE(buf))) {
++            if(!wcsicmp(buf, L"raised")) ex_style |= WS_EX_WINDOWEDGE;
++            else if(!wcsicmp(buf, L"sunken")) ex_style |= WS_EX_CLIENTEDGE;
++            else if(!wcsicmp(buf, L"complex")) ex_style |= WS_EX_CLIENTEDGE | WS_EX_WINDOWEDGE;
++            else if(!wcsicmp(buf, L"static")) ex_style |= WS_EX_STATICEDGE;
++        }
++        if(get_attr(app, L"windowState", buf, ARRAY_SIZE(buf))) {
++            if(!wcsicmp(buf, L"maximize")) show = SW_SHOWMAXIMIZED;
++            else if(!wcsicmp(buf, L"minimize")) show = SW_SHOWMINIMIZED;
++        }
++        get_attr(app, L"applicationName", name, ARRAY_SIZE(name));
++        if(*name && get_bool_attr(app, L"singleInstance", FALSE)) {
++            WCHAR mutex[300];
++            swprintf(mutex, ARRAY_SIZE(mutex), L"Local\\WineHTA-%s", name);
++            CreateMutexW(NULL, FALSE, mutex);
++            if(GetLastError() == ERROR_ALREADY_EXISTS) {
++                TRACE("%s runs already\n", debugstr_w(name));
++                ExitProcess(0);
++            }
++        }
++        if(get_attr(app, L"icon", buf, ARRAY_SIZE(buf)) && *buf) {
++            IUri *uri = NULL;
++            BSTR path = NULL;
++            if(hta->doc_obj && SUCCEEDED(create_relative_uri(hta->doc_obj->window, buf, &uri)) &&
++               SUCCEEDED(IUri_GetPropertyBSTR(uri, Uri_PROPERTY_ABSOLUTE_URI, &path, 0))) {
++                DWORD len = ARRAY_SIZE(buf);
++                if(SUCCEEDED(PathCreateFromUrlW(path, buf, &len, 0)))
++                    hta->icon = LoadImageW(NULL, buf, IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE);
++            }
++            SysFreeString(path);
++            if(uri) IUri_Release(uri);
++            if(hta->icon) {
++                SendMessageW(hta->hwnd, WM_SETICON, ICON_BIG, (LPARAM)hta->icon);
++                SendMessageW(hta->hwnd, WM_SETICON, ICON_SMALL, (LPARAM)hta->icon);
++            }
++        }
++        V_VT(&v) = VT_BSTR;
++        V_BSTR(&v) = SysAllocString(hta->command_line);
++        IHTMLElement_setAttribute(app, attr, v, 0);
++        VariantClear(&v);
++        SysFreeString(attr);
++
++        if(get_attr(app, L"scroll", buf, ARRAY_SIZE(buf))) {
++            IHTMLElement *body = NULL;
++            IHTMLBodyElement *body_elem;
++            BSTR scroll = SysAllocString(buf);
++            IHTMLDocument2_get_body(doc, &body);
++            if(body && SUCCEEDED(IHTMLElement_QueryInterface(body, &IID_IHTMLBodyElement, (void**)&body_elem))) {
++                IHTMLBodyElement_put_scroll(body_elem, scroll);
++                IHTMLBodyElement_Release(body_elem);
++            }
++            if(body) IHTMLElement_Release(body);
++            SysFreeString(scroll);
++        }
++        IHTMLElement_Release(app);
++    }else {
++        hta->context_menu = TRUE;
++        style |= WS_THICKFRAME;
++    }
++
++    if(caption) {
++        style |= WS_CAPTION;
++        if(sysmenu) style |= WS_SYSMENU;
++        if(minimize) style |= WS_MINIMIZEBOX;
++        if(maximize) style |= WS_MAXIMIZEBOX;
++    }
++    SetWindowLongW(hta->hwnd, GWL_STYLE, style);
++    SetWindowLongW(hta->hwnd, GWL_EXSTYLE, ex_style);
++    SetWindowPos(hta->hwnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
++    if(!hta->has_title && *name) SetWindowTextW(hta->hwnd, name);
++    ShowWindow(hta->hwnd, show);
++    if(show != SW_SHOWMINIMIZED) SetForegroundWindow(hta->hwnd);
++}
++
++static HRESULT WINAPI PropertyNotifySink_OnChanged(IPropertyNotifySink *iface, DISPID id)
++{
++    IHTMLDocument2 *doc;
++    BSTR state = NULL;
++
++    if(id != DISPID_READYSTATE || hta->configured) return S_OK;
++    if(FAILED(IUnknown_QueryInterface(hta->doc, &IID_IHTMLDocument2, (void**)&doc))) return S_OK;
++    IHTMLDocument2_get_readyState(doc, &state);
++    if(state && (!wcscmp(state, L"interactive") || !wcscmp(state, L"complete"))) configure(doc);
++    SysFreeString(state);
++    IHTMLDocument2_Release(doc);
++    return S_OK;
++}
++
++static HRESULT WINAPI PropertyNotifySink_OnRequestEdit(IPropertyNotifySink *iface, DISPID id)
++{
++    return S_OK;
++}
++
++static const IPropertyNotifySinkVtbl PropertyNotifySinkVtbl = {
++    hta_IPropertyNotifySink_QueryInterface, hta_IPropertyNotifySink_AddRef, hta_IPropertyNotifySink_Release,
++    PropertyNotifySink_OnChanged, PropertyNotifySink_OnRequestEdit
++};
++
++/*
++ * What the rest of mshtml asks
++ */
++
++/* whether a window's scripts are the application's own: its page, and frames that it says are part of it */
++BOOL is_hta_window(HTMLOuterWindow *window)
++{
++    if(!hta || !window || !window->browser || !hta->doc_obj || window->browser->doc != hta->doc_obj) return FALSE;
++    for(; window->parent; window = window->parent) {
++        WCHAR buf[16];
++        if(!window->frame_element) return FALSE;
++        if(!get_attr(&window->frame_element->element.IHTMLElement_iface, L"application", buf, ARRAY_SIZE(buf)) || wcsicmp(buf, L"yes")) return FALSE;
++    }
++    return TRUE;
++}
++
++/* the window that a script moves, sizes and closes; NULL when it isn't an application's */
++HWND get_hta_hwnd(HTMLOuterWindow *window)
++{
++    return is_hta_window(window) ? hta->hwnd : NULL;
++}
++
++static LRESULT WINAPI hta_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
++{
++    RECT rect;
++
++    switch(msg) {
++    case WM_SIZE:
++        if(hta->inplace && wparam != SIZE_MINIMIZED) {
++            GetClientRect(hwnd, &rect);
++            IOleInPlaceObject_SetObjectRects(hta->inplace, &rect, &rect);
++        }
++        return 0;
++    case WM_SETFOCUS:
++        if(hta->doc_hwnd) SetFocus(hta->doc_hwnd);
++        return 0;
++    case WM_ACTIVATE:
++        if(hta->active) IOleInPlaceActiveObject_OnFrameWindowActivate(hta->active, LOWORD(wparam) != WA_INACTIVE);
++        break;
++    case WM_ERASEBKGND:
++        return 1;
++    case WM_CLOSE:
++        /* its onbeforeunload may keep it */
++        if(hta->doc) {
++            IOleCommandTarget *cmd;
++            VARIANT cancel;
++            V_VT(&cancel) = VT_BOOL;
++            V_BOOL(&cancel) = VARIANT_TRUE;
++            if(SUCCEEDED(IUnknown_QueryInterface(hta->doc, &IID_IOleCommandTarget, (void**)&cmd))) {
++                HRESULT hres = IOleCommandTarget_Exec(cmd, NULL, OLECMDID_ONUNLOAD, OLECMDEXECOPT_DODEFAULT, NULL, &cancel);
++                IOleCommandTarget_Release(cmd);
++                if(SUCCEEDED(hres) && V_VT(&cancel) == VT_BOOL && !V_BOOL(&cancel)) return 0;
++            }
++        }
++        DestroyWindow(hwnd);
++        return 0;
++    case WM_DESTROY:
++        if(hta->ole) {
++            IOleObject_Close(hta->ole, OLECLOSE_NOSAVE);
++            IOleObject_SetClientSite(hta->ole, NULL);
++        }
++        PostQuitMessage(0);
++        return 0;
++    }
++    return DefWindowProcW(hwnd, msg, wparam, lparam);
++}
++
++/* the file or address in the command line: "name" args, or name args */
++static WCHAR *first_argument(const WCHAR *cmdline)
++{
++    const WCHAR *end;
++    WCHAR *ret;
++
++    while(iswspace(*cmdline)) cmdline++;
++    if(*cmdline == '"') {
++        cmdline++;
++        end = wcschr(cmdline, '"');
++    }else if(!_wcsnicmp(cmdline, L"javascript:", 11) || !_wcsnicmp(cmdline, L"vbscript:", 9) || !_wcsnicmp(cmdline, L"about:", 6)) {
++        end = NULL;
++    }else {
++        /* a name may have spaces: the longest one that is there */
++        end = cmdline + wcslen(cmdline);
++        for(;;) {
++            WCHAR *name = wcsdup(cmdline);
++            name[end - cmdline] = 0;
++            if(GetFileAttributesW(name) != INVALID_FILE_ATTRIBUTES) {
++                free(name);
++                break;
++            }
++            free(name);
++            while(end > cmdline && !iswspace(end[-1])) end--;
++            while(end > cmdline && iswspace(end[-1])) end--;
++            if(end == cmdline) {
++                for(end = cmdline; *end && !iswspace(*end); end++);
++                break;
++            }
++        }
++    }
++    if(!end) end = cmdline + wcslen(cmdline);
++    ret = wcsdup(cmdline);
++    ret[end - cmdline] = 0;
++    return ret;
++}
++
++static HRESULT load_page(const WCHAR *name)
++{
++    WCHAR path[MAX_PATH], url[INTERNET_MAX_URL_LENGTH];
++    IPersistMoniker *persist;
++    DWORD len = ARRAY_SIZE(url);
++    IMoniker *mon;
++    IBindCtx *bind_ctx;
++    HRESULT hres;
++
++    if(!_wcsnicmp(name, L"javascript:", 11) || !_wcsnicmp(name, L"vbscript:", 9)) {
++        /* a script as the whole program: an empty page runs it */
++        IPersistStreamInit *init;
++        BOOL vbs = !_wcsnicmp(name, L"vbscript:", 9);
++        const WCHAR *code = wcschr(name, ':') + 1;
++        size_t size = wcslen(code) + 100;
++        WCHAR *text = malloc(size * sizeof(WCHAR));
++        IStream *stream;
++        WCHAR bom = 0xfeff;
++
++        swprintf(text, size, L"<html><head><script language=\"%s\">%s</script></head><body></body></html>", vbs ? L"VBScript" : L"JScript", code);
++        hres = CreateStreamOnHGlobal(NULL, TRUE, &stream);
++        if(SUCCEEDED(hres)) {
++            LARGE_INTEGER zero = { 0 };
++            IStream_Write(stream, &bom, sizeof(bom), NULL);
++            IStream_Write(stream, text, wcslen(text) * sizeof(WCHAR), NULL);
++            IStream_Seek(stream, zero, STREAM_SEEK_SET, NULL);
++            hres = IUnknown_QueryInterface(hta->doc, &IID_IPersistStreamInit, (void**)&init);
++            if(SUCCEEDED(hres)) {
++                hres = IPersistStreamInit_Load(init, stream);
++                IPersistStreamInit_Release(init);
++            }
++            IStream_Release(stream);
++        }
++        free(text);
++        return hres;
++    }
++
++    if(GetFileAttributesW(name) != INVALID_FILE_ATTRIBUTES && GetFullPathNameW(name, ARRAY_SIZE(path), path, NULL)) {
++        hres = UrlCreateFromPathW(path, url, &len, 0);
++        if(FAILED(hres)) return hres;
++        name = url;
++    }
++    hres = CreateURLMoniker(NULL, name, &mon);
++    if(FAILED(hres)) return hres;
++    hres = IUnknown_QueryInterface(hta->doc, &IID_IPersistMoniker, (void**)&persist);
++    if(SUCCEEDED(hres)) {
++        CreateBindCtx(0, &bind_ctx);
++        hres = IPersistMoniker_Load(persist, FALSE, mon, bind_ctx, STGM_SHARE_EXCLUSIVE | STGM_READWRITE);
++        IBindCtx_Release(bind_ctx);
++        IPersistMoniker_Release(persist);
++    }
++    IMoniker_Release(mon);
++    return hres;
++}
++
++/***********************************************************************
++ *          RunHTMLApplication (MSHTML.@)
++ *
++ * The whole of mshta.exe: shows the page of the command line and returns when its window is closed.
++ */
++HRESULT WINAPI RunHTMLApplication(HINSTANCE hinst, HINSTANCE prev, LPSTR cmdline, INT show)
++{
++    WNDCLASSEXW wc = { sizeof(wc), 0, hta_proc, 0, 0, hinst, NULL, NULL, NULL, NULL, L"HTML Application Host Window Class" };
++    IConnectionPointContainer *container;
++    IHTMLDocument2 *doc;
++    WCHAR *name, *file, title[MAX_PATH];
++    RECT rect;
++    HRESULT hres;
++    MSG msg;
++
++    TRACE("%p %p %s %d\n", hinst, prev, debugstr_a(cmdline), show);
++
++    hres = OleInitialize(NULL);
++    if(FAILED(hres)) return hres;
++    if(!(hta = calloc(1, sizeof(*hta)))) return E_OUTOFMEMORY;
++    hta->IOleClientSite_iface.lpVtbl = &ClientSiteVtbl;
++    hta->IOleInPlaceSite_iface.lpVtbl = &InPlaceSiteVtbl;
++    hta->IOleInPlaceFrame_iface.lpVtbl = &InPlaceFrameVtbl;
++    hta->IDocHostUIHandler_iface.lpVtbl = &DocHostUIVtbl;
++    hta->IOleCommandTarget_iface.lpVtbl = &CommandTargetVtbl;
++    hta->IPropertyNotifySink_iface.lpVtbl = &PropertyNotifySinkVtbl;
++    hta->IServiceProvider_iface.lpVtbl = &ServiceProviderVtbl;
++    hta->show = show;
++    hta->command_line = strdupAtoW(cmdline ? cmdline : "");
++    name = first_argument(hta->command_line);
++    if(!*name) {
++        free(name);
++        OleUninitialize();
++        return S_OK;
++    }
++
++    /* scripts and controls find their files next to the page */
++    if(GetFileAttributesW(name) != INVALID_FILE_ATTRIBUTES && GetFullPathNameW(name, ARRAY_SIZE(title), title, &file) && file) {
++        WCHAR *full = wcsdup(title);
++        file[0] = 0;
++        SetCurrentDirectoryW(title);
++        free(name);
++        name = full;
++    }
++
++    wc.hIcon = LoadIconW(NULL, (const WCHAR*)IDI_APPLICATION);
++    wc.hCursor = LoadCursorW(NULL, (const WCHAR*)IDC_ARROW);
++    RegisterClassExW(&wc);
++    hta->hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, name, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
++                                CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, NULL, NULL, hinst, NULL);
++    if(!hta->hwnd) return HRESULT_FROM_WIN32(GetLastError());
++
++    hres = CoCreateInstance(&CLSID_HTMLDocument, NULL, CLSCTX_INPROC_SERVER, &IID_IUnknown, (void**)&hta->doc);
++    if(SUCCEEDED(hres)) hres = IUnknown_QueryInterface(hta->doc, &IID_IOleObject, (void**)&hta->ole);
++    if(SUCCEEDED(hres)) hres = IOleObject_SetClientSite(hta->ole, &hta->IOleClientSite_iface);
++    if(FAILED(hres)) {
++        ERR("no document: %08lx\n", hres);
++        DestroyWindow(hta->hwnd);
++        free(name);
++        OleUninitialize();
++        return hres;
++    }
++    if(SUCCEEDED(IUnknown_QueryInterface(hta->doc, &IID_IHTMLDocument2, (void**)&doc))) {
++        hta->doc_obj = CONTAINING_RECORD(doc, HTMLDocumentObj, IHTMLDocument2_iface);
++        IHTMLDocument2_Release(doc);
++    }
++    if(SUCCEEDED(IUnknown_QueryInterface(hta->doc, &IID_IConnectionPointContainer, (void**)&container))) {
++        IConnectionPoint *cp;
++        DWORD cookie;
++        if(SUCCEEDED(IConnectionPointContainer_FindConnectionPoint(container, &IID_IPropertyNotifySink, &cp))) {
++            IConnectionPoint_Advise(cp, (IUnknown*)&hta->IPropertyNotifySink_iface, &cookie);
++            IConnectionPoint_Release(cp);
++        }
++        IConnectionPointContainer_Release(container);
++    }
++
++    hres = load_page(name);
++    if(FAILED(hres)) WARN("could not load %s: %08lx\n", debugstr_w(name), hres);
++    GetClientRect(hta->hwnd, &rect);
++    IOleObject_DoVerb(hta->ole, OLEIVERB_SHOW, NULL, &hta->IOleClientSite_iface, 0, hta->hwnd, &rect);
++    if(SUCCEEDED(IUnknown_QueryInterface(hta->doc, &IID_IOleInPlaceObject, (void**)&hta->inplace))) {
++        IOleInPlaceObject_GetWindow(hta->inplace, &hta->doc_hwnd);
++        GetClientRect(hta->hwnd, &rect);
++        IOleInPlaceObject_SetObjectRects(hta->inplace, &rect, &rect);
++    }
++    free(name);
++
++    while(GetMessageW(&msg, NULL, 0, 0)) {
++        if(msg.message >= WM_KEYFIRST && msg.message <= WM_KEYLAST && hta->active &&
++           IOleInPlaceActiveObject_TranslateAccelerator(hta->active, &msg) == S_OK) continue;
++        TranslateMessage(&msg);
++        DispatchMessageW(&msg);
++    }
++
++    if(hta->active) IOleInPlaceActiveObject_Release(hta->active);
++    hta->active = NULL;
++    if(hta->inplace) IOleInPlaceObject_Release(hta->inplace);
++    hta->inplace = NULL;
++    hta->doc_obj = NULL;
++    IOleObject_Release(hta->ole);
++    hta->ole = NULL;
++    IUnknown_Release(hta->doc);
++    hta->doc = NULL;
++    OleUninitialize();
++    return S_OK;
++}
+diff --git a/dlls/mshtml/main.c b/dlls/mshtml/main.c
+--- a/dlls/mshtml/main.c
++++ b/dlls/mshtml/main.c
+@@ -599,18 +599,6 @@
+ }
+ 
+ /***********************************************************************
+- *          RunHTMLApplication (MSHTML.@)
+- *
+- * Appears to have the same prototype as WinMain.
+- */
+-HRESULT WINAPI RunHTMLApplication( HINSTANCE hinst, HINSTANCE hPrevInst,
+-                               LPSTR szCmdLine, INT nCmdShow )
+-{
+-    FIXME("%p %p %s %d\n", hinst, hPrevInst, debugstr_a(szCmdLine), nCmdShow );
+-    return S_OK;
+-}
+-
+-/***********************************************************************
+  *          RNIGetCompatibleVersion (MSHTML.@)
+  */
+ DWORD WINAPI RNIGetCompatibleVersion(void)
+diff --git a/programs/mshta/Makefile.in b/programs/mshta/Makefile.in
+--- a/programs/mshta/Makefile.in
++++ b/programs/mshta/Makefile.in
+@@ -1,6 +1,7 @@
+ MODULE    = mshta.exe
++IMPORTS   = mshtml
+ 
+-EXTRADLLFLAGS = -mwindows -municode
++EXTRADLLFLAGS = -mwindows
+ 
+ SOURCES = \
+ 	main.c
+diff --git a/programs/mshta/main.c b/programs/mshta/main.c
+--- a/programs/mshta/main.c
++++ b/programs/mshta/main.c
+@@ -19,12 +19,11 @@
+  */
+ 
+ #define WIN32_LEAN_AND_MEAN
+-#include <stdio.h>
+ #include <windows.h>
+-#include "wine/debug.h"
+ 
+-int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrevInst, LPWSTR cmdline, int cmdshow)
++HRESULT WINAPI RunHTMLApplication(HINSTANCE,HINSTANCE,LPSTR,INT);
++
++int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
+ {
+-    MESSAGE("mshta.exe is a stub!\n");
+-    return 0;
++    return RunHTMLApplication(inst, prev, cmdline, show);
+ }

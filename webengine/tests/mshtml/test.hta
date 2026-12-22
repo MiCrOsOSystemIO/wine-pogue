@@ -1,0 +1,23 @@
+<html><head><title>mshtml</title><link rel="stylesheet" href="part.css"><script language="jscript">
+var bad = 0, out = new ActiveXObject("Scripting.FileSystemObject").CreateTextFile("C:\\mshtml.txt", true);
+function ok(what, value, wanted) { if (value !== wanted) { bad++; out.WriteLine(what + ": " + value + " instead of " + wanted); } }
+function test() {
+  ok("mode", document.documentMode, 5);
+  ok("vbscript", added(2, 3), 5);
+  ok("external style sheet", box.offsetWidth, 120);
+  ok("frame", document.frames("inner").document.body.innerText.substr(0, 5), "inner");
+  var clicked = 0; box.attachEvent("onclick", function () { clicked++; event.returnValue = false; }); box.click(); ok("click", clicked, 1);
+  box.innerHTML = "<b>bold</b> text"; ok("innerHTML", box.children[0].tagName, "B"); ok("innerText", box.innerText, "bold text");
+  field.value = "typed"; ok("field", field.value + document.getElementById("form").elements.length, "typed1");
+  var r = document.body.createTextRange(); r.moveToElementText(document.getElementById("needle")); ok("range", r.text, "needle"); r.select();
+  ok("selection", document.selection.type, "Text"); r.pasteHTML("<i>pin</i>"); ok("pasteHTML", hay.innerText.indexOf("pin") > 0, true);
+  var x = new ActiveXObject("Microsoft.XMLHTTP"); x.open("GET", "part.css", false); x.send(); ok("XMLHTTP", x.responseText.indexOf("#box"), 0);
+  var n = 0, t = setInterval(function () { if (++n < 3) return; clearInterval(t); done(); }, 50);
+}
+function done() { out.WriteLine(bad ? bad + " failed" : "all passed"); out.Close(); window.close(); }
+window.onload = function () { try { test(); } catch (e) { out.WriteLine("script error: " + (e.message || e.number)); out.Close(); window.close(); } };
+</script><script language="vbscript">
+Function added(a, b)
+  added = a + b
+End Function
+</script></head><body><div id="box"></div><form id="form"><input id="field"></form><p id="hay">a <span id="needle">needle</span> in hay</p><iframe name="inner" src="frame.html"></iframe></body></html>
