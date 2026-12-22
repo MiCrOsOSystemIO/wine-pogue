@@ -18,10 +18,13 @@ const pages = new Map();     // webContents id -> page (uwpweb.js, mshtml.js)
 const strings = new Map();   // uwpweb-string's pages
 let lastString = 0;
 
+/* schemes of the app's own (WebView2's CustomSchemeRegistrations): name, s when secure, a when it has a host */
+const ownSchemes = (process.env.WINE_UWP_WEBENGINE_SCHEMES || '').split(',').filter(Boolean).map(x => { const [name, flags] = x.split('|'); return { name, secure: /s/.test(flags), host: /a/.test(flags) }; });
+
 function registerSchemes() {
-  protocol.registerSchemesAsPrivileged(APP_SCHEMES.map(scheme => ({
+  protocol.registerSchemesAsPrivileged([...APP_SCHEMES.map(scheme => ({
     scheme, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, codeCache: true },
-  })));
+  })), ...ownSchemes.map(s => ({ scheme: s.name, privileges: { standard: s.host, secure: s.secure, supportFetchAPI: true, corsEnabled: true, stream: true } }))]);
 }
 
 /* a page's address for a string; the last few are kept, for reloads and going back */
@@ -123,6 +126,16 @@ function isBlocked(url) {
   return wire.config.blocked.some(name => name.endsWith('.') ? host.startsWith(name) : host === name || host.endsWith('.' + name));
 }
 
+/* offline (WINE_UWP_BLOCK_NET): only this computer, and what the app answers itself, which never gets to the network */
+function isRemote(url) {
+  const m = /^(?:https?|wss?|ftp):\/\/(?:[^/?#]*@)?(\[[^\]]*\]|[^/:?#]*)/i.exec(url);
+  if (!m || /^(localhost|.*\.localhost|127\.[\d.]+|\[::1\])$/i.test(m[1])) return false;
+  const host = m[1].toLowerCase();
+  if (host === 'xboxlive.com' || host.endsWith('.xboxlive.com')) return false;
+  for (const p of pages.values()) if ((p.maps && p.maps.has(host)) || p.intercept || (p.filters && p.filters.length)) return false;
+  return true;
+}
+
 function setup(ses) {
   if (sessions.has(ses)) return ses;
   sessions.add(ses);
@@ -143,11 +156,20 @@ function setup(ses) {
     if (!answer.headers['content-type']) { const t = typeOf(r.url.replace(/[?#].*/, '')); if (t) answer.headers['content-type'] = t; }
     return new Response(answer.body, { status: answer.status, headers: answer.headers });
   });
+  for (const { name } of ownSchemes) ses.protocol.handle(name, async r => {
+    const page = pageOf({}, ses), answer = page && await page.resource(r.url, r.method, r.headers, r.body ? Buffer.from(await r.arrayBuffer()) : null, 'scheme');
+    return answer && !answer.modify ? new Response(answer.body, { status: answer.status, statusText: answer.reason, headers: answer.headers }) : Response.error();
+  });
   ses.webRequest.onBeforeRequest((details, callback) => {
+    if (wire.config.offline && isRemote(details.url)) { callback({ cancel: true }); return; }
     if (isBlocked(details.url)) { wire.log(0, `refused ${details.url}`); callback({ cancel: true }); return; }
     const page = pages.get(details.webContentsId);
     if (page && page.request) { page.request(details, callback); return; }
     callback({});
+  });
+  ses.webRequest.onBeforeSendHeaders((details, callback) => {
+    const page = pages.get(details.webContentsId), requestHeaders = page && page.sendHeaders && page.sendHeaders(details);
+    callback(requestHeaders ? { requestHeaders } : {});
   });
   ses.setPermissionRequestHandler((contents, permission, callback, details) => {
     const page = contents && pages.get(contents.id);
@@ -167,4 +189,4 @@ function setup(ses) {
 const open = folder => setup(folder ? session.fromPath(folder) : session.defaultSession);
 const openPrivate = name => setup(session.fromPartition(`private-${name}`));
 
-module.exports = { registerSchemes, addString, findFile, fileAnswer, typeOf, sessions, pages, app, open, openPrivate, isBlocked, net };
+module.exports = { registerSchemes, ownSchemes, addString, findFile, fileAnswer, typeOf, sessions, pages, app, open, openPrivate, isBlocked, net };

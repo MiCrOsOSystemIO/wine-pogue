@@ -4,7 +4,7 @@
  *
  * Messages come and go through descriptor 3, a socket: a header of six 32-bit numbers (size of the data, type, page, id,
  * flags, status) and the data (numbers; strings as their length and UTF-16; all padded to 4 bytes). See
- * include/wine/webengine.h. A page's kind says which script it is given to: uwpweb.js or mshtml.js. */
+ * include/wine/webengine.h. A page's kind says which script it is given to: uwpweb.js, mshtml.js or webview2.js. */
 const { app } = require('electron');
 const fs = require('fs');
 const net = require('net');
@@ -53,8 +53,8 @@ class Channel {
   log(level, text) { log(level, `page ${this.id}: ${text}`); }
 }
 
-const kinds = { 1: './uwpweb.js', 2: './mshtml.js' };
-const pages = new Map();
+const kinds = { 1: './uwpweb.js', 2: './mshtml.js', 3: './webview2.js' };
+const { pages } = require('./pages.js');
 
 function closePage(id) {
   const page = pages.get(id);

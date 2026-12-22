@@ -12,7 +12,7 @@ const M = {   // from the app
   POST_MESSAGE: 108, ADD_HOST: 109, REMOVE_HOST: 110, HISTORY: 111, RELOAD: 112, STOP: 113, BACKGROUND: 114, SCRIPT_ENABLED: 115,
   ZOOM: 116, FOCUS: 117, CAPTURE: 118, MOUSE: 119, TOUCH: 120, KEY: 121, IME: 122, FRAME_DONE: 123, MAP_HOST: 124, INTERCEPT: 125,
   COOKIES: 126, CLIPBOARD: 127, PAD: 128, SETTINGS: 129, CLEAR_DATA: 130, JS_OBJECT: 131, EXIT_FULLSCREEN: 132, USER_AGENT: 133,
-  EDIT: 134, DEVTOOLS: 135, PRINT_PDF: 136, MUTE: 137,
+  EDIT: 134, DEVTOOLS: 135, PRINT_PDF: 136, MUTE: 137, DRAG: 138,
 };
 const E = {   // to the app
   NAV_STARTING: 200, CONTENT_LOADING: 201, DOM_LOADED: 202, COMPLETED: 203, NOTIFY: 204, WEB_MESSAGE: 205, NEW_WINDOW: 206,
@@ -129,17 +129,29 @@ class Page {
     this.visible = !!(flags & CREATE_VISIBLE);
     this.zoom = 1;
     this.session = flags & CREATE_PRIVATE ? sessions.openPrivate(profile) : sessions.open(profile);
-    this.win = new BrowserWindow({
+    this.javascript = !!(flags & CREATE_SCRIPT);
+    this.attachWindow(new BrowserWindow(this.windowOptions(width, height)));
+    /* a document from the start, as scripts may be run before any navigation */
+    this.quiet = true;
+    this.ready = this.contents.loadURL('about:blank').catch(() => {}).then(() => { this.quiet = false; });
+  }
+
+  windowOptions(width, height, popup) {
+    return {
       show: false, frame: false, width: Math.max(1, width), height: Math.max(1, height), useContentSize: true, enableLargerThanScreen: true,
       backgroundColor: '#ffffff', skipTaskbar: true,
       webPreferences: {
         offscreen: true, sandbox: true, contextIsolation: true, nodeIntegration: false, nodeIntegrationInSubFrames: true,
-        preload: path.join(__dirname, 'uwpweb-preload.js'), backgroundThrottling: false, session: this.session,
-        javascript: !!(flags & CREATE_SCRIPT), spellcheck: false, disableDialogs: true, webviewTag: false, zoomFactor: this.scale,
+        preload: path.join(__dirname, 'uwpweb-preload.js'), backgroundThrottling: false, ...(popup ? {} : { session: this.session }),
+        javascript: this.javascript, spellcheck: false, disableDialogs: true, webviewTag: false, zoomFactor: this.scale,
         plugins: true, disableHtmlFullscreenWindowResize: true,
       },
-    });
-    const c = this.contents = this.win.webContents;
+    };
+  }
+
+  attachWindow(win) {
+    this.win = win;
+    const c = this.contents = win.webContents;
     this.contentsId = c.id;
     sessions.pages.set(c.id, this);
     this.session.setUserAgent(this.agent, require('./wire.js').config.language);
@@ -148,17 +160,15 @@ class Page {
     this.listen(c);
     this.debug = c.debugger;
     this.debug.attach('1.3');
-    this.debug.on('message', (event, method, params, session) => this.debugMessage(method, params, session || undefined));
+    this.debug.on('message', (event, method, params, session) => { if (this.contents === c) this.debugMessage(method, params, session || undefined); });
     this.setAgent();
     this.command('Emulation.setFocusEmulationEnabled', { enabled: true });
     if (this.touch) this.command('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 10 });
     this.command('Page.setInterceptFileChooserDialog', { enabled: true });
     this.command('Page.enable');
+    this.command('Input.setInterceptDrags', { enabled: true });
     this.metrics();
     this.patterns();
-    /* a document from the start, as scripts may be run before any navigation */
-    this.quiet = true;
-    this.ready = c.loadURL('about:blank').catch(() => {}).then(() => { this.quiet = false; });
   }
 
   command(method, params, session) {
@@ -236,16 +246,17 @@ class Page {
     });
     c.on('page-title-updated', (event, title) => { if (!this.quiet) this.channel.post(E.TITLE, w => w.str(title.startsWith('uwpweb-string:') ? '' : title)); });
     c.setWindowOpenHandler(d => {
+      if (this.windowOpened && scheme(d.url)) return this.windowOpened(d);
       const size = name => { const m = new RegExp(`(?:^|,)\\s*${name}\\s*=\\s*(\\d+)`, 'i').exec(d.features || ''); return m ? Number(m[1]) : 0; };
       if (scheme(d.url)) this.channel.post(E.NEW_WINDOW, w => w.str(this.url(d.url)).str(this.url(d.referrer && d.referrer.url)).u32(1).str(d.frameName).u32(size('width')).u32(size('height')));
-      else this.channel.post(E.SCHEME, w => w.str(d.url).u32(0));
+      else this.external(d.url, false);
       return { action: 'deny' };
     });
     /* mailto:, ms-windows-store: ...: the app's or the system's, never Chromium's */
     const other = d => {
       if (scheme(d.url)) return;
       d.preventDefault();
-      this.channel.post(E.SCHEME, w => w.str(d.url).u32(d.isMainFrame ? 0 : 1));
+      this.external(d.url, !d.isMainFrame);
     };
     c.on('will-frame-navigate', other);
     c.on('will-redirect', other);
@@ -256,6 +267,7 @@ class Page {
       const f = p.editFlags, flags = (p.isEditable ? 1 : 0) | (f.canCut ? 2 : 0) | (f.canCopy ? 4 : 0) | (f.canPaste ? 8 : 0) | (f.canSelectAll ? 16 : 0) |
         (p.inputFieldType === 'password' ? 32 : 0) | (p.menuSourceType === 'touch' ? 64 : 0);
       this.menuFrame = p.frame;
+      if (this.menu && this.menu(p, flags)) return;
       this.channel.post(E.MENU, w => w.u32(p.x).u32(p.y).u32(flags).str(p.selectionText).str(p.linkURL).str(p.srcURL).str(p.mediaType));
     });
     c.on('render-process-gone', (event, d) => {
@@ -265,18 +277,33 @@ class Page {
       if (this.crash) this.crash();
       this.waits = [];
       this.queue = [];
+      if (this.crashed) this.crashed(d);
       this.channel.post(E.CRASHED, w => w.str(d.reason).u32(d.exitCode));
     });
     c.on('enter-html-full-screen', () => this.channel.post(E.FULLSCREEN, w => w.u32(1)));
     c.on('leave-html-full-screen', () => this.channel.post(E.FULLSCREEN, w => w.u32(0)));
-    c.on('login', async (event, d, auth, callback) => {
-      event.preventDefault();
-      const { status, r } = await this.channel.call(E.AUTH, w => w.str(auth.isProxy ? '' : d.url).str(auth.host).str(auth.realm).u32(auth.isProxy ? 1 : 0));
-      if (status === S_OK) callback(r.str(), r.str()); else callback();
+    c.on('login', (event, d, auth, callback) => { event.preventDefault(); this.login(d, auth, callback); });
+    /* control and the wheel */
+    c.on('zoom-changed', (event, direction) => {
+      if (!this.settings.zoom || this.phone) return;
+      const steps = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5];
+      const next = direction === 'in' ? steps.find(x => x > this.zoom + 0.001) : steps.reverse().find(x => x < this.zoom - 0.001);
+      if (!next) return;
+      this.zoom = next;
+      this.applyZoom();
+      if (this.zoomed) this.zoomed();
     });
     c.on('audio-state-changed', e => this.channel.post(E.AUDIO, w => w.u32(e.audible ? 1 : 0)));
     c.on('console-message', e => this.channel.log(e.level === 'error' || e.level === 'warning' ? 1 : 0, `${e.level} ${e.message.slice(0, 2000)} (${e.sourceId}:${e.lineNumber})`));
     c.on('preload-error', (event, file, error) => this.channel.log(2, `${file}: ${error.stack}`));
+  }
+
+  /* an address that isn't the web's: the app's or the system's */
+  external(url, frame) { this.channel.post(E.SCHEME, w => w.str(url).u32(frame ? 1 : 0)); }
+
+  async login(d, auth, callback) {
+    const { status, r } = await this.channel.call(E.AUTH, w => w.str(auth.isProxy ? '' : d.url).str(auth.host).str(auth.realm).u32(auth.isProxy ? 1 : 0));
+    if (status === S_OK) callback(r.str(), r.str()); else callback();
   }
 
   history() {
@@ -353,7 +380,7 @@ class Page {
     const id = ++this.lastCommand;
     return new Promise(done => {
       this.commands.set(id, done);
-      if (this.waits.length) { this.queue.push({ id, cmd }); this.serveNested(); return; }
+      if (this.waits.length) { this.queue.push({ id, cmd, frame }); this.serveNested(); return; }
       const target = frame || this.contents.mainFrame;
       try { target.send('uwpweb:command', id, cmd); } catch (e) { this.commandDone(id, { failed: true, text: e.message }); }
     });
@@ -365,12 +392,14 @@ class Page {
     while (this.waits.length) {
       const wait = this.waits[this.waits.length - 1];
       if (!wait.event) return;      // its script is busy with a command
-      if (this.queue.length) { const nested = this.queue.shift(), event = wait.event; wait.event = null; event.returnValue = { nested }; return; }
+      /* (one for another frame waits until no script does) */
+      const own = this.queue.findIndex(q => (q.frame || this.contents.mainFrame) === wait.event.senderFrame);
+      if (own >= 0) { const [{ id, cmd }] = this.queue.splice(own, 1), event = wait.event; wait.event = null; event.returnValue = { nested: { id, cmd } }; return; }
       if (!wait.answered) return;
       this.waits.pop();
       wait.event.returnValue = { value: wait.value };
     }
-    for (const { id, cmd } of this.queue.splice(0)) this.contents.mainFrame.send('uwpweb:command', id, cmd);
+    for (const { id, cmd, frame } of this.queue.splice(0)) { try { (frame || this.contents.mainFrame).send('uwpweb:command', id, cmd); } catch (e) { this.commandDone(id, { failed: true, text: e.message }); } }
   }
 
   /* what a script tells the app */
@@ -450,6 +479,7 @@ class Page {
     else {
       for (const host of this.maps.keys()) list.push({ urlPattern: `http*://${host}/*` });
       for (const host of LOCAL_HOSTS) list.push({ urlPattern: `http*://${host}/*` });
+      if (this.extraPatterns) list.push(...this.extraPatterns());
     }
     this.patternList = list;
     this.command('Fetch.enable', { patterns: list });
@@ -460,15 +490,16 @@ class Page {
     switch (method) {
       case 'Fetch.requestPaused': this.paused(p, session).catch(e => { this.channel.log(2, e.stack); this.command('Fetch.continueRequest', { requestId: p.requestId }, session); }); break;
       case 'Target.attachedToTarget': if (/worker|iframe/.test(p.targetInfo.type)) this.command('Fetch.enable', { patterns: this.patternList }, p.sessionId); break;
+      case 'Input.dragIntercepted': this.drag = p.data; this.dragOver = false; break;
       case 'Page.fileChooserOpened': this.chooseFiles(p); break;
     }
   }
 
   async paused(p, session) {
     const url = p.request.url, host = (/^https?:\/\/(?:[^/?#]*@)?([^/:?#]*)/i.exec(url) || [])[1];
-    const fulfil = (status, headers, body) => this.command('Fetch.fulfillRequest', {
+    const fulfil = (status, headers, body, phrase) => this.command('Fetch.fulfillRequest', {
       requestId: p.requestId, responseCode: status, body: body && body.length ? body.toString('base64') : undefined,
-      responseHeaders: Object.entries(headers).map(([name, value]) => ({ name, value: String(value) })),
+      responsePhrase: phrase || undefined, responseHeaders: Object.entries(headers).map(([name, value]) => ({ name, value: String(value) })),
     }, session);
     if (host && this.maps.has(host.toLowerCase())) {
       const { folder, access } = this.maps.get(host.toLowerCase());
@@ -490,10 +521,15 @@ class Page {
       return;
     }
     const local = host && LOCAL_HOSTS.some(n => n.startsWith('*.') ? host.endsWith(n.slice(1)) : host === n);
-    if (this.intercept || local) {
+    if (this.intercept || local || (this.wants && this.wants(url, p.resourceType))) {
       let body = null;
       if (p.request.hasPostData) body = p.request.postDataEntries ? Buffer.concat(p.request.postDataEntries.map(e => Buffer.from(e.bytes || '', 'base64'))) : Buffer.from(p.request.postData || '');
       const answer = await this.resource(url, p.request.method, p.request.headers, body, local ? 'local' : p.resourceType);
+      if (answer && answer.modify) {
+        const m = answer.modify;
+        await this.command('Fetch.continueRequest', { requestId: p.requestId, url: m.url && m.url !== url ? m.url : undefined, method: m.method, headers: m.headers, postData: m.body.length ? m.body.toString('base64') : undefined }, session);
+        return;
+      }
       if (answer) {
         if (local && !answer.headers['access-control-allow-origin']) {
           const origin = p.request.headers.Origin || p.request.headers.origin;
@@ -501,7 +537,7 @@ class Page {
         }
         delete answer.headers['content-encoding'];
         delete answer.headers['transfer-encoding'];
-        await fulfil(answer.status, answer.headers, answer.body);
+        await fulfil(answer.status, answer.headers, answer.body, answer.reason);
         return;
       }
     }
@@ -622,6 +658,14 @@ class Page {
         return Promise.race([this.debug.sendCommand(method, params ? JSON.parse(params) : {}), new Promise((done, fail) => { this.crash = () => fail(new Error('the page crashed')); })]).then(v => this.channel.reply(id, S_OK, w => w.str(JSON.stringify(v))), e => this.channel.reply(id, E_FAIL, w => w.str(JSON.stringify({ message: e.message }))));
       }
       case M.PRINT_PDF: return c.printToPDF({ printBackground: true }).then(data => this.channel.reply(id, S_OK, w => w.bytes(data)));
+      case M.DRAG: {   // something from outside: dragged over the page, dropped on it
+        const type = ['dragEnter', 'dragOver', 'dragCancel', 'drop'][r.u32()], x = r.i32(), y = r.i32(), flags = r.u32(), mask = r.u32();
+        const items = Array.from({ length: r.u32() }, () => ({ mimeType: r.str(), data: r.str() })), files = Array.from({ length: r.u32() }, () => r.str());
+        if (type === 'dragEnter') this.outside = { items, files, dragOperationsMask: mask };
+        if (this.outside) this.command('Input.dispatchDragEvent', { type, x: x / this.pointScale(), y: y / this.pointScale(), data: this.outside, modifiers: devModifiers(flags) });
+        if (type === 'drop' || type === 'dragCancel') this.outside = null;
+        break;
+      }
       case M.MUTE: c.setAudioMuted(!!r.u32()); break;
       default: throw new Error(`unknown message ${type}`);
     }
@@ -638,7 +682,7 @@ class Page {
     if (m) { if (!/appdata/i.test(m[1])) this.emptyHost = true; url = `${m[1]}://${sessions.app.name || 'app'}/${url.slice(m[0].length)}`; }
     else if (/^ms-appx/i.test(url)) this.emptyHost = false;
     const other = !scheme(url);
-    if (other) { this.channel.post(E.SCHEME, w => w.str(url).u32(0)); return; }
+    if (other) { this.external(url, false); return; }
     if (/^javascript:/i.test(url)) return this.run({ k: 'eval', code: decodeURIComponent(url.slice(11)), json: false });
     const options = {};
     if (headers) options.extraHeaders = headers.replace(/\r?\n/g, '\n');
@@ -664,6 +708,14 @@ class Page {
         clickCount, pointerType: 'pen', force, tiltX, tiltY, modifiers: devModifiers(flags),
       });
       return;
+    }
+    if (this.drag && kind !== 3) {      // what the page lets be dragged moves over it
+      const send = type => this.command('Input.dispatchDragEvent', { type, x: x / this.pointScale(), y: y / this.pointScale(), data: this.drag, modifiers: devModifiers(flags) });
+      if (!this.dragOver) { this.dragOver = true; send('dragEnter'); }
+      send('dragOver');
+      if (kind !== 2) return;
+      send('drop');
+      this.drag = null;
     }
     const modifiers = inputModifiers(flags);
     if (kind === 3) { c.sendInputEvent({ type: 'mouseWheel', x, y, deltaX: dx, deltaY: dy, wheelTicksX: dx / 120, wheelTicksY: dy / 120, canScroll: true, hasPreciseScrollingDeltas: false, modifiers }); return; }
@@ -694,13 +746,17 @@ class Page {
 
   /* ---- cookies ---- */
 
+  putCookies(w, list) {
+    w.u32(list.length);
+    for (const c of list) w.str(c.name).str(c.value).str(c.domain).str(c.path).f64(c.session ? -1 : c.expirationDate).u32((c.secure ? 1 : 0) | (c.httpOnly ? 2 : 0) | ({ lax: 4, strict: 8, no_restriction: 0 }[c.sameSite] || 0));
+  }
+
   async cookies(r, id) {
     const op = r.u32(), url = r.str(), jar = this.session.cookies;
     if (op === 0) {
       const list = await jar.get(url ? { url } : {});
       this.channel.reply(id, S_OK, w => {
-        w.u32(list.length);
-        for (const c of list) w.str(c.name).str(c.value).str(c.domain).str(c.path).f64(c.session ? -1 : c.expirationDate).u32((c.secure ? 1 : 0) | (c.httpOnly ? 2 : 0) | ({ lax: 4, strict: 8, no_restriction: 0 }[c.sameSite] || 0));
+        this.putCookies(w, list);
       });
       return;
     }
@@ -790,4 +846,4 @@ function keyNames(vk, scan, text, extended) {
     scans[s] || (vk >= 65 && vk <= 90 ? `Key${String.fromCharCode(vk)}` : vk >= 48 && vk <= 57 ? `Digit${String.fromCharCode(vk)}` : ''), 0];
 }
 
-module.exports = { Page, M, E };
+module.exports = { Page, M, E, netError };

@@ -134,7 +134,7 @@ function world(bridge, start) {
     },
     has: (t, n) => n === 'sync' || n === 'options' || names.has(n),
   });
-  const target = new EventTarget();
+  const target = new EventTarget(), buffers = new Map(), writable = new Set();
   const webview = {
     postMessage(m) {
       if (!arguments.length) throw new TypeError("Failed to execute 'postMessage': 1 argument required, but only 0 present.");
@@ -145,7 +145,10 @@ function world(bridge, start) {
     addEventListener(type, f, o) { target.addEventListener(type, f, o); },
     removeEventListener(type, f, o) { target.removeEventListener(type, f, o); },
     dispatchEvent(e) { return target.dispatchEvent(e); },
-    releaseBuffer() {},
+    releaseBuffer(b) {      // what the page wrote goes back to the app's memory
+      const id = buffers.get(b);
+      if (id) { buffers.delete(b); if (writable.has(id)) bridge.tell('buffer', id, new Uint8Array(b)); }
+    },
     hostObjects,
   };
   if (!start.phone) {
@@ -163,7 +166,7 @@ function world(bridge, start) {
   define(window, 'alert', function (text) { bridge.sync('dialog', [0, arguments.length ? String(text) : '', '']); });
   define(window, 'confirm', function (text) { const r = bridge.sync('dialog', [1, arguments.length ? String(text) : '', '']); return !!(r && r.ok); });
   define(window, 'prompt', function (text, value) { const r = bridge.sync('dialog', [2, arguments.length ? String(text) : '', value === undefined ? '' : String(value)]); return r && r.ok ? r.text : null; });
-  define(window, 'print', function () {});
+  define(window, 'print', function () { if (start.webview2) bridge.tell('print'); });
   if (start.top) define(window, 'close', function () { bridge.tell('close'); });
   /* the Windows clipboard is the app's: fetched before a script reads it, given on after one writes it */
   if (navigator.clipboard) for (const name of ['readText', 'read', 'writeText', 'write']) {
@@ -211,6 +214,15 @@ function world(bridge, start) {
       Object.defineProperty(event, 'source', { value: webview });
       target.dispatchEvent(event);
     },
+    buffer(id, access, extra, data) {
+      const event = new Event('sharedbufferreceived'), buffer = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+      buffers.set(buffer, id);
+      if (access) writable.add(id); else writable.delete(id);
+      Object.defineProperty(event, 'getBuffer', { value: () => buffer });
+      Object.defineProperty(event, 'additionalData', { value: extra ? JSON.parse(extra) : undefined });
+      Object.defineProperty(event, 'source', { value: webview });
+      target.dispatchEvent(event);
+    },
     host(name, on) { names.set(name, on); root.delete(name); if (on) onWindow(name); },
     unhost(name) { if (names.get(name)) { try { delete window[name]; } catch (e) {} } names.delete(name); root.delete(name); },
     object(op, id, name, values) {
@@ -252,6 +264,8 @@ function command(cmd) {
     case 'host': page.host(cmd.name, cmd.onWindow); return { value: null };
     case 'unhost': page.unhost(cmd.name); return { value: null };
     case 'object': return page.object(cmd.op, cmd.object, cmd.name, cmd.values);
+    case 'buffer': page.buffer(cmd.id, cmd.access, cmd.extra, cmd.data); return { value: null };
+    case 'edge': edge(cmd.last); return { value: null };
     case 'pad': return { value: steer(cmd.action) };
   }
   return { failed: true, text: `unknown command ${cmd.k}` };
@@ -265,6 +279,16 @@ ipcRenderer.on('uwpweb:command', (event, id, cmd) => {
 if (!start.top) document.addEventListener('DOMContentLoaded', () => tell('loaded'));
 for (const type of ['copy', 'cut']) window.addEventListener(type, () => tell('copied'), true);
 for (const type of ['pointerdown', 'keydown']) window.addEventListener(type, e => { if (e.isTrusted) tell('gesture'); }, true);
+
+/* the first or last thing the Tab key stops at */
+const stops = () => [...document.querySelectorAll('a[href],button,input:not([type=hidden]),select,textarea,summary,[tabindex],[contenteditable=true],iframe,video[controls],audio[controls]')].filter(e => !e.disabled && e.tabIndex >= 0 && (!e.checkVisibility || e.checkVisibility({ checkVisibilityCSS: true })));
+function edge(last) { const list = stops(), e = list[last ? list.length - 1 : 0]; if (e) e.focus({ focusVisible: true }); }
+/* Tab past them goes on in the app's window */
+if (start.webview2 && start.top) window.addEventListener('keydown', e => {
+  if (e.key !== 'Tab' || !e.isTrusted || e.ctrlKey || e.altKey || e.defaultPrevented) return;
+  const list = stops(), at = document.activeElement;
+  if (!list.length || at === list[e.shiftKey ? 0 : list.length - 1]) { e.preventDefault(); tell('tabout', e.shiftKey); }
+});
 
 /* where text is typed, for the input method's window and the touch keyboard */
 let caretTimer = 0;

@@ -1,0 +1,31 @@
+Subject: combase: WebView2 from Wine's web engine by default
+
+There is no Edge here, so a package's own WebView2 library finds no runtime. Its classes come from uwpwebview2.dll and
+WinUI 2's control from windows.ui.xaml.dll now that pages written for current browsers work in them.
+WINE_UWP_WEBVIEW2=package leaves both to the package.
+
+diff --git a/dlls/combase/roapi.c b/dlls/combase/roapi.c
+--- a/dlls/combase/roapi.c
++++ b/dlls/combase/roapi.c
+@@ -343,7 +343,7 @@
+ {
+     WCHAR buf[16];
+     DWORD len = GetEnvironmentVariableW(L"WINE_UWP_WEBVIEW2", buf, ARRAY_SIZE(buf));
+-    return len && len < ARRAY_SIZE(buf) && (!wcsicmp(buf, L"wine") || !wcscmp(buf, L"1"));
++    return !len || (len < ARRAY_SIZE(buf) && (!wcsicmp(buf, L"wine") || !wcscmp(buf, L"1")));
+ }
+ 
+ static HRESULT get_library_for_classid(const WCHAR *classid, WCHAR **out)
+@@ -358,10 +358,8 @@
+     *out = NULL;
+ 
+     /* WebView2: there is no Edge here, so the package's own WebView2 library finds no runtime, and WinUI 2's
+-     * WebView2 control looks for Edge with its own loader. With WINE_UWP_WEBVIEW2=wine, Wine answers both on Wine
+-     * Gecko: WebView2's classes in uwpwebview2.dll, the control in windows.ui.xaml.dll. Not by default yet: pages
+-     * written for current browsers (the casual games' ad pages) need more JavaScript than Wine's jscript has, and
+-     * show as empty white boxes. */
++     * WebView2 control looks for Edge with its own loader. Wine answers both with its web engine: WebView2's classes
++     * in uwpwebview2.dll, the control in windows.ui.xaml.dll. WINE_UWP_WEBVIEW2=package leaves them to the package. */
+     if (!wcsncmp(classid, L"Microsoft.Web.WebView2.Core.", 28) && wine_webview2())
+     {
+         TRACE("%s from Wine's uwpwebview2.dll.\n", debugstr_w(classid));
