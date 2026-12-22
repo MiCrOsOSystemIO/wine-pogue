@@ -1,0 +1,117 @@
+Subject: mshtml: uwpweb no longer needs hooks in the scripts.
+
+Apps' web views have the web engine now (1401-1405): what 0289 added for them to mshtml has no user left.
+
+diff --git a/dlls/mshtml/script.c b/dlls/mshtml/script.c
+--- a/dlls/mshtml/script.c
++++ b/dlls/mshtml/script.c
+@@ -822,42 +822,6 @@
+     OleCommandTarget_Exec
+ };
+ 
+-/* wine-pogue: in web views hosted by uwpweb.dll (WebView, WebView2), every window gets uwpweb's set-up (polyfills,
+- * window.crypto, chrome.webview, the app's document scripts) when its first JScript host starts, documents written
+- * by script and frames included, and scripts written for current browsers are made into ES5 before they run. Other
+- * hosts are unaffected: both need uwpweb.dll loaded. */
+-static BSTR (WINAPI *uwpweb_convert)(const WCHAR *text);
+-
+-static BOOL uwpweb_loaded(void)
+-{
+-    HMODULE module;
+-
+-    if(uwpweb_convert)
+-        return TRUE;
+-    if(!(module = GetModuleHandleW(L"uwpweb.dll")))
+-        return FALSE;
+-    uwpweb_convert = (void *)GetProcAddress(module, "__wine_uwpweb_convert_script");
+-    return uwpweb_convert != NULL;
+-}
+-
+-static void uwpweb_init_window(ScriptHost *script_host)
+-{
+-    EXCEPINFO excepinfo;
+-    VARIANT var;
+-    HRESULT hres;
+-
+-    if(!script_host->parse || !uwpweb_loaded())
+-        return;
+-    VariantInit(&var);
+-    memset(&excepinfo, 0, sizeof(excepinfo));
+-    hres = IActiveScriptParse_ParseScriptText(script_host->parse,
+-            L"try{window.external.__uwpwebInit(window)}catch(e){}", L"window", NULL, L"</SCRIPT>", 0, 0,
+-            SCRIPTTEXT_ISVISIBLE|SCRIPTTEXT_HOSTMANAGESSOURCE, &var, &excepinfo);
+-    if(FAILED(hres))
+-        WARN("uwpweb set-up failed: %08lx\n", hres);
+-    VariantClear(&var);
+-}
+-
+ static ScriptHost *create_script_host(HTMLInnerWindow *window, const GUID *guid)
+ {
+     IActiveScript *script;
+@@ -891,8 +855,6 @@
+         ret->script = script;
+         if(!succeeded)
+             release_script_engine(ret);
+-        else if(IsEqualGUID(guid, &CLSID_JScript))
+-            uwpweb_init_window(ret);
+     }
+ 
+     return ret;
+@@ -978,44 +940,14 @@
+     }
+ }
+ 
+-/* wine-pogue: document.currentScript (which IE never had) in uwpweb's web views: the script element running, else null.
+- * Scripts for current browsers find their own tag (and its data- attributes) with it. */
+-static BOOL set_current_script(HTMLScriptElement *script_elem, VARIANT *value, VARIANT *prev)
+-{
+-    HTMLDocumentNode *doc = script_elem->element.node.doc;
+-    VARIANT *ref;
+-
+-    if(!doc || FAILED(dispex_get_dprop_ref(&doc->node.event_target.dispex, L"currentScript", TRUE, &ref)))
+-        return FALSE;
+-    if(prev)
+-        *prev = *ref;
+-    else
+-        VariantClear(ref);
+-    *ref = *value;
+-    return TRUE;
+-}
+-
+ static void parse_elem_text(ScriptHost *script_host, HTMLScriptElement *script_elem, LPCWSTR text)
+ {
+-    VARIANT current, prev;
+-    BOOL current_set = FALSE;
+     EXCEPINFO excepinfo;
+-    BSTR converted = NULL;
+     VARIANT var;
+     HRESULT hres;
+ 
+     TRACE("%s\n", debugstr_w(text));
+ 
+-    if(uwpweb_loaded() && IsEqualGUID(&script_host->guid, &CLSID_JScript)) {
+-        if((converted = uwpweb_convert(text)))
+-            text = converted;
+-        V_VT(&current) = VT_DISPATCH;
+-        V_DISPATCH(&current) = (IDispatch*)&script_elem->IHTMLScriptElement_iface;
+-        IDispatch_AddRef(V_DISPATCH(&current));
+-        if(!(current_set = set_current_script(script_elem, &current, &prev)))
+-            VariantClear(&current);
+-    }
+-
+     VariantInit(&var);
+     memset(&excepinfo, 0, sizeof(excepinfo));
+     TRACE(">>>\n");
+@@ -1026,12 +958,6 @@
+         TRACE("<<<\n");
+     else
+         WARN("<<< %08lx\n", hres);
+-    if(current_set) {
+-        if(V_VT(&prev) == VT_EMPTY)
+-            V_VT(&prev) = VT_NULL;
+-        set_current_script(script_elem, &prev, NULL);
+-    }
+-    SysFreeString(converted);
+ }
+ 
+ typedef struct {
