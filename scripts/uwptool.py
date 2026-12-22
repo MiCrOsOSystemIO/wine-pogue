@@ -31,6 +31,10 @@
   uwptool.py fetch-frameworks STORE        download and import every framework of FRAMEWORK_DOWNLOADS, x64, x86 and ARM, that
                                            STORE has no copy of at that version or newer (a new installation's first
                                            setup); print DOWNLOADED/HAVE/FAILED<TAB>name<TAB>arch<TAB>version or error
+  uwptool.py fetch-electron                make sure there is an Electron for web pages in apps, and bring it up to
+                                           downloads.txt's version (WINE_NO_RUNTIME_DOWNLOADS=1: only look); the last line is
+                                           ELECTRON<TAB>version<TAB>folder, or FAILED<TAB>electron<TAB>error
+  uwptool.py unpack-electron ZIP FOLDER    unpack Electron's zip into a new folder (scripts/common.sh)
   uwptool.py install-vcredist DRIVE_C STORE x64|x86 DLL...
                                            unpack the MFC DLLs named (mfc80u.dll ... mfc140.dll) from Microsoft's Visual C++
                                            redistributable of their release (downloaded into STORE when it isn't there)
@@ -2089,7 +2093,8 @@ def stored_version(store, name, arch):
 
 def fetch_frameworks(store):
     """every framework Microsoft publishes that the store lacks, the .NET Core runtime and WinRT metadata
-    (CLR_DOWNLOADS), the Visual C++ 2012 redistributables (VCREDIST_DOWNLOADS) and OpenH264 (CODEC_DOWNLOADS), so apps set up later need no download; True if all are there.
+    (CLR_DOWNLOADS), the runtimes (runtime_table), OpenH264 (CODEC_DOWNLOADS) and Electron when downloads.txt has a newer
+    one than the runner, so apps set up later need no download; True if all are there.
     Prints a "==> " step for each download ("n of N") and the whole run's progress as "  42.0%" lines, which Pogue
     shows as its progress bar"""
     global download_progress
@@ -2109,6 +2114,8 @@ def fetch_frameworks(store):
         parts = name.split("/")
         work.append((RUNTIME_LABELS.get(parts[0], "%s") % tuple(parts[1:]) if parts[0] == "vcredist" else RUNTIME_LABELS[name],
                      "runtime", name, parts[-1] if parts[0] == "vcredist" else "x86", None))
+    if electron_arch():
+        work.append(("Electron, for web pages in apps", "electron", "electron", electron_arch(), None))
     ok = True
     total = len(work)
     shown = [-1]
@@ -2138,6 +2145,9 @@ def fetch_frameworks(store):
                     cached = f.read().split()[1:]
             except (OSError, IndexError):
                 pass
+        elif kind == "electron":
+            here, offers = electron_copies(arch, electron_store()), electron_offers(arch)
+            cached = [v for v, _ in here[:1] if not offers or version_key(v) >= version_key(offers[0][0])]
         if not cached:   # a check of what is there already needs no step of its own
             print("==> Downloading %s, %d of %d" % (label, i + 1, total), flush=True)
             report(i, 0)
@@ -2154,6 +2164,9 @@ def fetch_frameworks(store):
                 parts = name.split("/")   # "vcredist/2012/x64" -> vcredist/2012, x64; "vb/vbrun60" -> vb, vbrun60
                 print("%s\t%s\t%s\t%s" % ("DOWNLOADED" if downloaded else "HAVE", "/".join(parts[:-1]) if len(parts) > 2 else parts[0],
                                            parts[-1], version), flush=True)
+            elif kind == "electron":
+                version, _, downloaded = fetch_electron(arch=arch)
+                print("%s\telectron\t%s\t%s" % ("DOWNLOADED" if downloaded else "HAVE", arch, version), flush=True)
             else:
                 version, _, downloaded = fetch_codec(name, store)
                 print("%s\tcodec/%s\tx64\t%s" % ("DOWNLOADED" if downloaded else "HAVE", name, version), flush=True)
@@ -2165,6 +2178,218 @@ def fetch_frameworks(store):
             download_progress = None
         report(i + 1, 0)
     return ok
+
+
+# Electron, the web engine of the apps' web views (WebView, WebView2, WebBrowser, Internet Explorer's control): the
+# official builds, whole. The runner has one in share/wine/electron; downloads.txt's "electron/<arch>" lines can name a
+# newer one, kept in ~/.local/share/wine-pogue/electron/<version>-<arch>, so its security updates need no new
+# wine-pogue. Raised with scripts/common.sh's pins by scripts/update-electron.sh.
+ELECTRON_DOWNLOADS = {
+    "x64": ("45.8.2", "https://github.com/electron/electron/releases/download/v45.8.2/electron-v45.8.2-linux-x64.zip",
+            "fac4e412c83c71d4fe78c098aba46486db84e76e7511bce28dfe914ee2c737a3"),
+    "arm64": ("45.8.2", "https://github.com/electron/electron/releases/download/v45.8.2/electron-v45.8.2-linux-arm64.zip",
+              "95495383472fad0dd0ad369db46ec53b59ec74b47ce44efc3f67011b8b31eecc"),
+}
+ELECTRON_LOCK = ".pogue-lock"   # in each fetched copy: Wine holds it (shared) while its Electron runs
+
+
+def electron_arch():
+    """Electron's name for this computer's processor, or None when there is no Electron for it"""
+    return {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(os.uname().machine.lower())
+
+
+def electron_offers(arch):
+    """(version, sha256, sources) to try for Electron, the newest first: downloads.txt's and the built-in one"""
+    offers = [(e["version"], e["sha256"], e["sources"]) for e in load_downloads()
+              if e["name"] == "electron/" + arch and re.fullmatch(r"\d+\.\d+\.\d+", e["version"])][-1:]
+    if arch in ELECTRON_DOWNLOADS:
+        version, url, sha256 = ELECTRON_DOWNLOADS[arch]
+        offers.append((version, sha256, [(url, None)]))
+    return sorted(offers, key=lambda o: version_key(o[0]), reverse=True)   # stable: downloads.txt's first when equal
+
+
+def electron_store():
+    data = os.environ.get("UWP_DATA_DIR") or os.path.join(
+        os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "wine-pogue")
+    return os.path.join(data, "electron")
+
+
+def electron_version(folder):
+    """the version of the Electron unpacked in folder, or None when there is none that can be started"""
+    try:
+        with open(os.path.join(folder, "version")) as f:
+            version = f.read().strip().lstrip("v")
+    except OSError:
+        return None
+    return version if re.fullmatch(r"\d+\.\d+\.\d+", version) and os.access(os.path.join(folder, "electron"), os.X_OK) else None
+
+
+def electron_copies(arch, store):
+    """(version, folder) of every Electron here for arch, the newest first; the runner's own before a fetched one of the
+    same version"""
+    copies = []
+    if arch == electron_arch():
+        here = os.path.dirname(os.path.abspath(__file__))
+        for folder in (os.path.join(here, "..", "electron"),   # share/wine/uwp's neighbour
+                       os.path.join(here, "..", "build", "wine-root", "usr", "local", "share", "wine", "electron")):
+            version = electron_version(folder)
+            if version:
+                copies.append((version, os.path.normpath(folder)))
+                break
+    for name in sorted(os.listdir(store)) if os.path.isdir(store) else []:
+        folder = os.path.join(store, name)
+        version = electron_version(folder)
+        if version and name == "%s-%s" % (version, arch):
+            copies.append((version, folder))
+    return sorted(copies, key=lambda c: version_key(c[0]), reverse=True)
+
+
+def unpack_electron(archive, dest):
+    """Electron's zip unpacked into the new folder dest, with its files' permissions (zipfile alone loses them)"""
+    os.makedirs(dest)
+    with zipfile.ZipFile(archive) as z:
+        for info in z.infolist():
+            parts = info.filename.split("/")
+            if info.filename.startswith("/") or ".." in parts or (info.external_attr >> 28) == 0xa:
+                raise OSError("unexpected file in the archive: %s" % info.filename)
+            path = z.extract(info, dest)
+            if not info.is_dir():
+                os.chmod(path, 0o755 if (info.external_attr >> 16) & 0o111 else 0o644)
+    if not electron_version(dest):
+        raise OSError("there is no Electron in the archive")
+
+
+def electron_in_use(folder):
+    """a program is running from folder, as far as this process may see"""
+    real = os.path.realpath(folder) + os.sep
+    for pid in os.listdir("/proc") if os.path.isdir("/proc") else []:
+        if pid.isdigit():
+            try:
+                if os.readlink("/proc/%s/exe" % pid).startswith(real):
+                    return True
+            except OSError:
+                pass
+    return False
+
+
+def remove_old_electrons(arch, store, newest):
+    """remove what fetch-electron left half made, and the fetched copies older than newest that nothing uses: Wine
+    holds a shared lock on a copy's ELECTRON_LOCK while it runs. Only with the store's lock held"""
+    import fcntl
+    for name in os.listdir(store) if os.path.isdir(store) else []:
+        folder = os.path.join(store, name)
+        if name.startswith(".new-") or name.startswith(".old-"):
+            if not electron_in_use(folder):
+                shutil.rmtree(folder, ignore_errors=True)
+            continue
+        m = re.fullmatch(r"(\d+\.\d+\.\d+)-" + re.escape(arch), name)
+        if not m or version_key(m.group(1)) >= version_key(newest):
+            continue
+        try:
+            with open(os.path.join(folder, ELECTRON_LOCK), "a") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    continue
+                if electron_in_use(folder):
+                    continue
+                gone = os.path.join(store, ".old-%s-%d" % (name, os.getpid()))
+                os.rename(folder, gone)   # out of the way at once: nothing finds it half removed
+                shutil.rmtree(gone, ignore_errors=True)
+        except OSError:
+            continue
+
+
+def fetch_electron(store=None, arch=None):
+    """the newest Electron offered (downloads.txt's, else the built-in one) or a newer one that is here, fetched into the
+    store when it isn't: (version, folder, downloaded). When it can't be had, the newest copy here; raises without one"""
+    import fcntl
+    store = store or electron_store()
+    arch = arch or electron_arch()
+    if not arch:
+        raise OSError("there is no Electron for this processor (%s)" % os.uname().machine)
+    offers = electron_offers(arch)
+    wanted = offers[0][0] if offers else "0"
+
+    def good_enough():
+        copies = electron_copies(arch, store)
+        return copies[0] if copies and version_key(copies[0][0]) >= version_key(wanted) else None
+
+    offline = os.environ.get("WINE_NO_RUNTIME_DOWNLOADS", "0") not in ("", "0")
+    have = good_enough()
+    if have and not (os.path.isdir(store) and [n for n in os.listdir(store) if n not in (".lock", ".failed")]):
+        return have[0], have[1], False   # the runner's own, and nothing fetched to look after
+    if offline:
+        copies = electron_copies(arch, store)
+        if not copies:
+            raise OSError("no Electron here, and WINE_NO_RUNTIME_DOWNLOADS is set")
+        return copies[0][0], copies[0][1], False
+    # a download that failed isn't tried again for a day while there is a copy to use
+    import time
+    failed = os.path.join(store, ".failed")
+
+    def failed_today():
+        try:
+            with open(failed) as f:
+                return f.read().strip() == wanted and 0 <= time.time() - os.path.getmtime(failed) < 24 * 3600
+        except OSError:
+            return False
+
+    os.makedirs(store, exist_ok=True)
+    errors = []
+    with open(os.path.join(store, ".lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)   # one download at a time: the others find it done
+        have = good_enough()
+        downloaded = False
+        if not have and electron_copies(arch, store) and failed_today():
+            have = electron_copies(arch, store)[0]
+        for version, sha256, sources in [] if have else offers:
+            copies = electron_copies(arch, store)
+            if copies and version_key(copies[0][0]) >= version_key(version):
+                break   # the newest offer failed, and the next is no newer than what is here
+            for url, member in sources:
+                part = os.path.join(store, ".new-%s-%s.zip" % (version, arch))
+                new = os.path.join(store, ".new-%s-%s" % (version, arch))
+                try:
+                    shutil.rmtree(new, ignore_errors=True)
+                    fetch_source(url, member, part)
+                    digest = hashlib.sha256()
+                    with open(part, "rb") as f:
+                        for chunk in iter(lambda: f.read(1 << 20), b""):
+                            digest.update(chunk)
+                    if digest.hexdigest() != sha256:
+                        errors.append("%s: checksum mismatch (%s)" % (url, digest.hexdigest()))
+                        continue
+                    unpack_electron(part, new)
+                    if electron_version(new) != version:
+                        errors.append("%s: it is Electron %s, not %s" % (url, electron_version(new), version))
+                        continue
+                    with open(os.path.join(new, ELECTRON_LOCK), "w"):
+                        pass
+                    dest = os.path.join(store, "%s-%s" % (version, arch))
+                    shutil.rmtree(dest, ignore_errors=True)   # only one that isn't valid can be there
+                    os.rename(new, dest)
+                    have, downloaded = (version, dest), True
+                    break
+                except Exception as e:
+                    errors.append("%s: %s" % (url, e))
+                finally:
+                    shutil.rmtree(new, ignore_errors=True)
+                    if os.path.exists(part):
+                        os.remove(part)
+            if have:
+                break
+        if not have:
+            copies = electron_copies(arch, store)
+            if not copies:
+                raise OSError("; ".join(errors) or "no download of Electron")
+            with open(failed, "w") as f:
+                f.write(wanted + "\n")
+            print("warning: Electron %s could not be fetched, %s stays in use: %s" % (wanted, copies[0][0], "; ".join(errors)),
+                  file=sys.stderr, flush=True)
+            have = copies[0]
+        remove_old_electrons(arch, store, have[0])
+        return have[0], have[1], downloaded
 
 
 def blockmap_names(package_dir):
@@ -4547,6 +4772,21 @@ if __name__ == "__main__":
             download_framework(sys.argv[2], sys.argv[3], *sys.argv[4:])
         except Exception as e:
             sys.exit("%s: %s" % (sys.argv[2], e))
+    elif len(sys.argv) == 4 and sys.argv[1] == "unpack-electron":
+        unpack_electron(sys.argv[2], sys.argv[3])
+    elif len(sys.argv) == 2 and sys.argv[1] == "fetch-electron":
+        shown = [-1]
+
+        def progress(done, size):
+            if done * 1000 // size != shown[0]:
+                shown[0] = done * 1000 // size
+                print("  %.1f%%" % (shown[0] / 10), flush=True)
+        download_progress = progress
+        try:
+            print("ELECTRON\t%s\t%s" % fetch_electron()[:2], flush=True)
+        except Exception as e:
+            print("FAILED\telectron\t%s" % " ".join(str(e).split()), flush=True)
+            sys.exit(1)
     elif len(sys.argv) == 3 and sys.argv[1] == "fetch-frameworks":
         sys.exit(0 if fetch_frameworks(sys.argv[2]) else 1)
     elif len(sys.argv) == 4 and sys.argv[1] == "download-frameworks":

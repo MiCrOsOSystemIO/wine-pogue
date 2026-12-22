@@ -3,7 +3,7 @@
 # SHA-256: every source of every entry of downloads.txt (which players fetch from the main branch of
 # wine-pogue-downloads, and releases before pogue17 from this repository's: both copies are compared with this one), the Windows 3.x
 # runtimes and DOSBox-X built into win16rt.exe (read from its patches), and the framework packages and CoreCLR
-# downloads built into uwptool.py (FRAMEWORK_DOWNLOADS, CLR_DOWNLOADS, CODEC_DOWNLOADS). Run before each release and after changing downloads.txt; exits non-zero on any
+# downloads built into uwptool.py (FRAMEWORK_DOWNLOADS, CLR_DOWNLOADS, CODEC_DOWNLOADS, ELECTRON_DOWNLOADS). Run before each release and after changing downloads.txt; exits non-zero on any
 # failure.
 # Usage: scripts/check-downloads.sh
 set -uo pipefail
@@ -15,32 +15,37 @@ fail=0
 
 # downloads.txt: each source of each entry, a ZIP member read out the way uwptool.py does it
 python3 -I - "$REPO/scripts" "$REPO/downloads.txt" "$TMP" <<'EOF' || fail=1
-import hashlib, os, sys
+import concurrent.futures, hashlib, os, sys
 sys.path.insert(0, sys.argv[1])
 import uwptool
 entries = uwptool.parse_downloads(open(sys.argv[2]).read())
 if not entries:
     sys.exit("FAIL  downloads.txt has no entries")
+def check(job):
+    n, e, url, member = job
+    out = os.path.join(sys.argv[3], "download%d" % n)
+    digest = hashlib.sha256()
+    try:
+        uwptool.fetch_source(url, member, out)
+        with open(out, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                digest.update(chunk)
+    except Exception as ex:
+        return "FAIL  %s: cannot be downloaded from %s%s (%s)" % (e["name"], url, "#" + member if member else "", ex)
+    finally:
+        if os.path.exists(out):
+            os.remove(out)
+    if digest.hexdigest() != e["sha256"]:
+        return "FAIL  %s: %s no longer matches its checksum" % (e["name"], url)
+    return "ok    %s %s (%s)" % (e["name"], e["version"], url)
+
+
 bad = 0
-for e in entries:
-    for url, member in e["sources"]:
-        out = os.path.join(sys.argv[3], "download")
-        try:
-            uwptool.fetch_source(url, member, out)
-            with open(out, "rb") as f:
-                digest = hashlib.sha256(f.read()).hexdigest()
-        except Exception as ex:
-            print("FAIL  %s: cannot be downloaded from %s%s (%s)" % (e["name"], url, "#" + member if member else "", ex))
-            bad = 1
-            continue
-        finally:
-            if os.path.exists(out):
-                os.remove(out)
-        if digest != e["sha256"]:
-            print("FAIL  %s: %s no longer matches its checksum" % (e["name"], url))
-            bad = 1
-        else:
-            print("ok    %s %s (%s)" % (e["name"], e["version"], url))
+jobs = [(e, url, member) for e in entries for url, member in e["sources"]]
+with concurrent.futures.ThreadPoolExecutor(4) as pool:   # a few at a time: most of the wait is the servers'
+    for line in pool.map(check, [(n,) + j for n, j in enumerate(jobs)]):
+        print(line, flush=True)
+        bad |= line.startswith("FAIL")
 sys.exit(bad)
 EOF
 
@@ -123,6 +128,27 @@ for name in uwptool.CODEC_DOWNLOADS:
     shutil.rmtree(sys.argv[2], ignore_errors=True)
 sys.exit(bad)
 EOF
+
+# Electron: uwptool.py's built-in pins (ELECTRON_DOWNLOADS), common.sh's and downloads.txt's are the same (downloads.txt's
+# are downloaded above), as scripts/update-electron.sh sets them; and whether that version is still the newest supported
+python3 -I - "$REPO/scripts" "$REPO/downloads.txt" "$ELECTRON_VERSION" "$ELECTRON_SHA256_x64" "$ELECTRON_SHA256_arm64" "$ELECTRON_URL" <<'EOF' || fail=1
+import sys
+sys.path.insert(0, sys.argv[1])
+import uwptool
+version, sums, base = sys.argv[3], {"x64": sys.argv[4], "arm64": sys.argv[5]}, sys.argv[6]
+listed = {e["name"]: e for e in uwptool.parse_downloads(open(sys.argv[2]).read())}
+bad = 0
+for arch, sha in sums.items():
+    want = (version, "%s/v%s/electron-v%s-linux-%s.zip" % (base, version, version, arch), sha)
+    e = listed.get("electron/" + arch)
+    if uwptool.ELECTRON_DOWNLOADS.get(arch) != want or not e or (e["version"], e["sources"][0][0], e["sha256"]) != want:
+        print("FAIL  electron/%s: common.sh, uwptool.py and downloads.txt differ: run scripts/update-electron.sh" % arch)
+        bad = 1
+    else:
+        print("ok    electron/%s %s is pinned the same everywhere" % (arch, version))
+sys.exit(bad)
+EOF
+"$REPO/scripts/update-electron.sh" --check || true   # a newer one is news, not a failed download
 
 # uwptool.py's runtimes (Visual C++ 2005-2022, Visual Basic, PhysX, Wine Mono, DirectX June 2010), downloaded and
 # checked by uwptool itself, then what is unpacked from each tried (the MFC DLLs, the VB runtime and controls, PhysX's

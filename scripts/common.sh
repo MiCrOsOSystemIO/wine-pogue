@@ -68,6 +68,14 @@ GECKO_VERSION="2.47.4"                                       # Wine Gecko (mshtm
 GECKO_URL="https://dl.winehq.org/wine/wine-gecko/$GECKO_VERSION"
 GECKO_SHA256_x86_64="fd88fc7e537d058d7a8abf0c1ebc90c574892a466de86706a26d254710a82814"
 GECKO_SHA256_x86="2cfc8d5c948602e21eff8a78613e1826f2d033df9672cace87fed56e8310afb6"
+# Web pages in apps (WebView, WebView2, WebBrowser, Internet Explorer's control): Electron's official builds, whole and
+# unmodified, run off-screen by Wine. In the runners' share/wine/electron; downloads.txt's electron/ lines can name a
+# newer one, which uwptool.py fetch-electron puts into ~/.local/share/wine-pogue/electron/<version>-<arch>. Raised by
+# scripts/update-electron.sh only (here, in downloads.txt and in uwptool.py together, after the web tests)
+ELECTRON_VERSION="45.8.2"
+ELECTRON_URL="https://github.com/electron/electron/releases/download"   # <this>/v<version>/electron-v<version>-linux-<arch>.zip
+ELECTRON_SHA256_x64="fac4e412c83c71d4fe78c098aba46486db84e76e7511bce28dfe914ee2c737a3"
+ELECTRON_SHA256_arm64="95495383472fad0dd0ad369db46ec53b59ec74b47ce44efc3f67011b8b31eecc"
 # DOS games: wine-pogue's own DOSBox-X (scripts/build-dosbox-x.sh), DOSBOX_X_ASSET, published in DOWNLOADS_REPO as
 # release DOSBOX_X_RELEASE (never as a wine-pogue release: it would become the repository's latest, which Pogue,
 # Pogue and the README's links take to be Wine). win16rt downloads it into ~/.local/share/wine-pogue/dosbox-x;
@@ -151,6 +159,21 @@ install_gecko() {   # install_gecko SHARE_WINE_DIR
         echo "${!sum}  $f" | sha256sum -c --quiet - || { rm -f "$f"; die "wine-gecko $a: checksum mismatch"; }
         tar -C "$dest" -xJf "$f"
     done
+}
+
+# the pinned Electron for ARCH (x64, arm64), unpacked whole into DEST; the archives are kept in build/electron/dl
+install_electron() {   # install_electron ARCH DEST
+    local arch="$1" dest="$2" sum="ELECTRON_SHA256_$1" file="electron-v$ELECTRON_VERSION-linux-$1.zip" new
+    [ "$(cat "$dest/.pinned" 2>/dev/null)" = "${!sum}" ] && return 0
+    mkdir -p "$BUILD/electron/dl" "$(dirname "$dest")"
+    fetch_pinned "$ELECTRON_URL/v$ELECTRON_VERSION/$file" "$BUILD/electron/dl/$file" "${!sum}"
+    new="$dest.new.$$"
+    rm -rf "$new"
+    python3 -I "$REPO/scripts/uwptool.py" unpack-electron "$BUILD/electron/dl/$file" "$new" || die "could not unpack $file"
+    [ "$(cat "$new/version")" = "$ELECTRON_VERSION" ] || die "$file holds Electron $(cat "$new/version"), not $ELECTRON_VERSION"
+    echo "${!sum}" > "$new/.pinned"
+    rm -rf "$dest"
+    mv "$new" "$dest"
 }
 
 # a pinned download, checked against its hash: fetch_pinned URL FILE SHA256
