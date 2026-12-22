@@ -11655,22 +11655,26 @@ diff --git a/configure.ac b/configure.ac
 diff --git a/loader/wine.inf.in b/loader/wine.inf.in
 --- a/loader/wine.inf.in
 +++ b/loader/wine.inf.in
-@@ -77,12 +77,14 @@
+@@ -75,14 +75,16 @@
+ 
+ [DefaultInstall]
  Needs=BaseInstall
- WineFakeDlls=FakeDllsWin32
+-WineFakeDlls=FakeDllsWin32
++WineFakeDlls=FakeDllsWin32,FakeDllsWebView2
  AddReg=\
 +    WebView2,\
      VCRuntime.ntx86
  
  [DefaultInstall.ntx86]
  Needs=BaseInstall
- WineFakeDlls=FakeDllsWin32
+-WineFakeDlls=FakeDllsWin32
++WineFakeDlls=FakeDllsWin32,FakeDllsWebView2
  AddReg=\
 +    WebView2,\
      VCRuntime.ntx86,\
      VersionInfo
  
-@@ -121,7 +123,8 @@
+@@ -121,10 +123,12 @@
      LicenseInformation,\
      MCI,\
      Misc,\
@@ -11680,7 +11684,11 @@ diff --git a/loader/wine.inf.in b/loader/wine.inf.in
  
  [Wow64Install.ntx86]
  Needs=BaseWow64Install
-@@ -734,6 +737,14 @@
++WineFakeDlls=FakeDllsWebView2
+ AddReg=\
+     CurrentVersionWow64.ntx86,\
+     VCRuntime.ntamd64,\
+@@ -734,6 +738,14 @@
  11,,wmvdecod.dll,1
  11,,iexplore.exe,1
  
@@ -11695,12 +11703,14 @@ diff --git a/loader/wine.inf.in b/loader/wine.inf.in
  ; 32bit-only fake dlls
  [FakeDllsWin32]
  10,,rundll.exe,rundll.exe16
-@@ -752,11 +763,14 @@
- 11,,start.exe
+@@ -753,10 +765,16 @@
  11,,winhlp32.exe
  52,win40\0,wineps16.drv,wineps16.drv16
-+16422,Microsoft\EdgeWebView\Application\156.0.4368.0\EBWebView\x86,embeddedbrowserwebview.dll
  
++; not for 32-bit ARM, whose DLL would replace the x86 one
++[FakeDllsWebView2]
++16422,Microsoft\EdgeWebView\Application\156.0.4368.0\EBWebView\x86,embeddedbrowserwebview.dll
++
  ; 64bit-only fake dlls
  [FakeDllsWin64]
  10,twain_64,sane.ds
