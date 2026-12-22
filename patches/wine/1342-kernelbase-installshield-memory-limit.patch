@@ -1,0 +1,45 @@
+Subject: kernelbase: InstallShield 6's engine is told of at most 16 GB of memory
+
+InstallShield 6 setups (Battlefield 1942) ask their support library for the computer's memory in MB (_GetGlobalMemorySize, which calls GlobalMemoryStatusEx) and their script engine converts it to a 16-bit integer. With 32 GB of memory or more VariantChangeType returns DISP_E_OVERFLOW, as it must, and setup ends with "Error Number: 0x80010105 ... Setup will now terminate" before its first page. GlobalMemoryStatusEx reports at most 16 GB of physical memory and page file to ikernel.exe, the engine's process; every other program gets the real sizes.
+diff --git a/dlls/kernelbase/memory.c b/dlls/kernelbase/memory.c
+--- a/dlls/kernelbase/memory.c
++++ b/dlls/kernelbase/memory.c
+@@ -1435,6 +1435,19 @@
+ }
+ 
+ 
++#ifndef _WIN64
++/* InstallShield 6's engine passes the memory size in MB to its scripts as a 16-bit integer: setup ends with error
++ * 0x80010105 (DISP_E_OVERFLOW inside) on computers with 32 GB of memory or more */
++static BOOL is_installshield6_engine(void)
++{
++    const WCHAR *name = NtCurrentTeb()->Peb->ProcessParameters->ImagePathName.Buffer, *p;
++
++    if (!name) return FALSE;
++    if ((p = wcsrchr( name, '\\' ))) name = p + 1;
++    return !wcsicmp( name, L"ikernel.exe" );
++}
++#endif
++
+ /***********************************************************************
+  *             GlobalMemoryStatusEx   (kernelbase.@)
+  */
+@@ -1487,6 +1500,18 @@
+     if (status->ullTotalPhys)
+         status->dwMemoryLoad = (status->ullTotalPhys - status->ullAvailPhys) / (status->ullTotalPhys / 100);
+ 
++#ifndef _WIN64
++    if (is_installshield6_engine())
++    {
++        const ULONGLONG limit = (ULONGLONG)16 << 30;
++
++        status->ullTotalPhys     = min( status->ullTotalPhys, limit );
++        status->ullAvailPhys     = min( status->ullAvailPhys, limit );
++        status->ullTotalPageFile = min( status->ullTotalPageFile, limit );
++        status->ullAvailPageFile = min( status->ullAvailPageFile, limit );
++    }
++#endif
++
+     TRACE_(virtual)( "MemoryLoad %lu, TotalPhys %I64u, AvailPhys %I64u, TotalPageFile %I64u, "
+                      "AvailPageFile %I64u, TotalVirtual %I64u, AvailVirtual %I64u\n",
+                      status->dwMemoryLoad, status->ullTotalPhys, status->ullAvailPhys, status->ullTotalPageFile,
