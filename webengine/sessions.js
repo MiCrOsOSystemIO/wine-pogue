@@ -171,6 +171,10 @@ function setup(ses) {
     const page = pages.get(details.webContentsId), requestHeaders = page && page.sendHeaders && page.sendHeaders(details);
     callback(requestHeaders ? { requestHeaders } : {});
   });
+  ses.webRequest.onHeadersReceived((details, callback) => {
+    const page = pages.get(details.webContentsId), responseHeaders = page && page.receivedHeaders && page.receivedHeaders(details);
+    callback(responseHeaders ? { responseHeaders } : {});
+  });
   ses.setPermissionRequestHandler((contents, permission, callback, details) => {
     const page = contents && pages.get(contents.id);
     if (page && page.permission) page.permission(permission, details, callback);

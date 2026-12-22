@@ -289,6 +289,15 @@ if (start.webview2 && start.top) window.addEventListener('keydown', e => {
   const list = stops(), at = document.activeElement;
   if (!list.length || at === list[e.shiftKey ? 0 : list.length - 1]) { e.preventDefault(); tell('tabout', e.shiftKey); }
 });
+/* the keys browsers act on themselves, when the page doesn't */
+if (start.webview2) window.addEventListener('keydown', e => {
+  if (!e.isTrusted) return;
+  const ctrl = e.ctrlKey && !e.altKey && !e.metaKey, alt = e.altKey && !e.ctrlKey && !e.metaKey, plain = !e.ctrlKey && !e.altKey && !e.metaKey, k = e.key;
+  const name = plain && k === 'F5' && !e.shiftKey || ctrl && !e.shiftKey && e.code === 'KeyR' || k === 'BrowserRefresh' ? 'reload' : k === 'F5' && (ctrl || plain) || ctrl && e.shiftKey && e.code === 'KeyR' ? 'refresh'
+    : alt && k === 'ArrowLeft' || k === 'BrowserBack' ? 'back' : alt && k === 'ArrowRight' || k === 'BrowserForward' ? 'forward' : ctrl && e.code === 'KeyP' ? 'print'
+    : plain && k === 'F12' || ctrl && e.shiftKey && (e.code === 'KeyI' || e.code === 'KeyJ' || e.code === 'KeyC') ? 'devtools' : ctrl && (k === '+' || k === '=') ? 'larger' : ctrl && k === '-' ? 'smaller' : ctrl && k === '0' ? 'normal' : null;
+  if (name) setTimeout(() => { if (!e.defaultPrevented) tell('accelerator', name); }, 0);
+}, true);
 
 /* where text is typed, for the input method's window and the touch keyboard */
 let caretTimer = 0;

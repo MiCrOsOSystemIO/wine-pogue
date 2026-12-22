@@ -175,6 +175,15 @@ const switches = {
   'touch-events': 'enabled',
 };
 for (const [name, value] of Object.entries(switches)) app.commandLine.appendSwitch(name, value);
+/* what the app gives Chromium itself (WebView2's AdditionalBrowserArguments): only switches that change how pages are
+ * loaded and shown, none that would run programs, write files or replace ours */
+const allowed = /^(autoplay-policy|disable-web-security|allow-file-access-from-files|allow-running-insecure-content|disable-features|enable-features|enable-blink-features|disable-blink-features|js-flags|lang|proxy-server|proxy-bypass-list|proxy-pac-url|no-proxy-server|host-resolver-rules|ignore-certificate-errors|unsafely-treat-insecure-origin-as-secure|force-dark-mode|disable-popup-blocking|disable-pinch|overscroll-history-navigation|remote-debugging-port|remote-allow-origins|disable-gpu|disable-gpu-compositing|enable-smooth-scrolling|disable-smooth-scrolling|max-old-space-size|force-color-profile|blink-settings|disable-threaded-scrolling|use-fake-ui-for-media-stream|use-fake-device-for-media-stream|enable-experimental-web-platform-features)$/;
+for (const m of (process.env.WINE_UWP_WEBENGINE_SWITCHES || '').matchAll(/--([\w-]+)(?:=("[^"]*"|\S*))?/g)) {
+  const name = m[1], value = (m[2] || '').replace(/^"|"$/g, '');
+  if (!allowed.test(name)) continue;
+  if (name === 'disable-features') app.commandLine.appendSwitch(name, `${switches[name]},${value}`);
+  else app.commandLine.appendSwitch(name, value);
+}
 app.setName('WebEngine');
 require('./sessions.js').registerSchemes();
 app.on('window-all-closed', () => {});      // ends with the app, not with its last page
