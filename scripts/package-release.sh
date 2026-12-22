@@ -30,7 +30,7 @@ if [ "$WITH_ARM64" = 1 ]; then
     # an aarch64 Wine can't be asked here: its version is in ntdll.so
     ntdll="$ARM64/wine-root/usr/local/lib/wine/aarch64-unix/ntdll.so"
     [ -f "$ntdll" ] || die "no aarch64 build in $ARM64/wine-root: run scripts/build-wine-arm64.sh (or leave it out with --no-arm64)"
-    strings "$ntdll" | grep -qxF "wine-$RELEASE_VERSION" || die "the aarch64 build is not wine-$RELEASE_VERSION: run scripts/build-wine-arm64.sh after scripts/build-wine.sh"
+    grep -qaF "wine-$RELEASE_VERSION" "$ntdll" || die "the aarch64 build is not wine-$RELEASE_VERSION: run scripts/build-wine-arm64.sh after scripts/build-wine.sh"
 fi
 read -r VKD3D_DIR WINEDLL_DIR < <(find_components) || die "component DLLs not found: install $GE_PROTON_VERSION or set GE_PROTON"
 read -r VKD3D32_DIR WINEDLL32_DIR < <(find_components32) || die "32-bit component DLLs not found: install $GE_PROTON_VERSION or set GE_PROTON"
@@ -97,7 +97,7 @@ pack_runner() {   # pack_runner ASSET FOLDER OBJDUMP [make-runner.sh options]
         mkdir "$RUNNER_STAGE/$folder/share/wine/gecko"
         echo "Empty: Pogue 0.8 and older look for this folder to tell that web pages work. Electron shows them." > "$RUNNER_STAGE/$folder/share/wine/gecko/README.txt"
     fi
-    if find "$RUNNER_STAGE/$folder" -path '*-windows/*' -name '*.dll' -exec "$objdump" -h {} + 2>/dev/null | grep -q '\.debug_'; then
+    if find "$RUNNER_STAGE/$folder" -path '*-windows/*' -name '*.dll' -exec "$objdump" -h {} + 2>/dev/null | grep '\.debug_' > /dev/null; then   # (not -q: stopping early fails the pipe, and hides the sections)
         die "the runner's PE DLLs still have debug sections after stripping"
     fi
     # removed first, never written through: dist/<tag>/ keeps earlier releases' files, which may be links to these
