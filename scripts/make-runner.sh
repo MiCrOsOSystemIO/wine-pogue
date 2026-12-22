@@ -29,6 +29,9 @@ else
     read -r VKD3D_DIR WINEDLL_DIR < <(find_components) || die "component DLLs not found: install $GE_PROTON_VERSION or set GE_PROTON"
 fi
 [ -x "$WINE_ROOT/bin/wine" ] || die "no Wine build in $WINE_ROOT: run $how"
+for f in "$HOST-unix/pogueweb.so" "$HOST-windows/pogueweb.dll" i386-windows/pogueweb.dll; do
+    [ -f "$WINE_ROOT/lib/wine/$f" ] || die "the Wine build has no $f (web pages in apps): it is older than the web engine, run $how"
+done
 for d in "$DXVK_DIR" "$DXVK32"; do
     [ -f "$d/dxgi.dll" ] && [ -f "$d/d3d11.dll" ] && [ -f "$d/d3d10core.dll" ] || die "no DXVK in $d: run scripts/build-dxvk.sh"
 done
