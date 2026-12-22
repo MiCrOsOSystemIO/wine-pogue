@@ -17,7 +17,7 @@ class R:
     def s(self): n = self.u() * 2; v = self.d[self.at:self.at + n].decode('utf-16-le', 'surrogatepass'); self.at += (n + 3) & ~3; return v
     def b(self): n = self.u(); v = self.d[self.at:self.at + n]; self.at += (n + 3) & ~3; return v
 class Engine:
-    def __init__(self, extra=(), profile=None, blocked=('blocked.test',)):
+    def __init__(self, extra=(), profile=None, blocked=('blocked.test',), drives={}):
         self.t0 = time.time(); a, b = socket.socketpair()
         profile = profile or f'{DIR}/profile-{os.getpid()}'
         os.set_inheritable(b.fileno(), True)
@@ -28,7 +28,7 @@ class Engine:
         b.close(); self.sock = a; self.pages = {}; self.replies = {}; self.next = 0; self.lock = threading.Lock(); self.ready = threading.Event(); self.log = []
         threading.Thread(target=self.read, daemon=True).start()
         assert self.ready.wait(20), 'no READY'
-        self.send(1, 0, 0, 0, u32(1) + s('en-GB') + u32(0) + u32(len(blocked)) + b''.join(map(s, blocked)))
+        self.send(1, 0, 0, 0, u32(1) + s("en-GB") + u32(0) + u32(len(blocked)) + b"".join(map(s, blocked)) + u32(len(drives)) + b"".join(s(k) + s(v) for k, v in drives.items()))
     def exactly(self, n):
         out = b''
         while len(out) < n:

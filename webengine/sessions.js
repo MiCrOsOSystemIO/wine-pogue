@@ -24,7 +24,9 @@ const ownSchemes = (process.env.WINE_UWP_WEBENGINE_SCHEMES || '').split(',').fil
 function registerSchemes() {
   protocol.registerSchemesAsPrivileged([...APP_SCHEMES.map(scheme => ({
     scheme, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, codeCache: true },
-  })), ...ownSchemes.map(s => ({ scheme: s.name, privileges: { standard: s.host, secure: s.secure, supportFetchAPI: true, corsEnabled: true, stream: true } }))]);
+  })), ...ownSchemes.map(s => ({ scheme: s.name, privileges: { standard: s.host, secure: s.secure, supportFetchAPI: true, corsEnabled: true, stream: true } })),
+    /* Chromium's own, whose answers are sessions' (setup): films in them are read as they come */
+    { scheme: 'file', privileges: { stream: true } }]);
 }
 
 /* a page's address for a string; the last few are kept, for reloads and going back */
