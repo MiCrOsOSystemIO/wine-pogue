@@ -1,6 +1,7 @@
 #!/bin/bash
 # Builds DXVK's dxgi.dll with the CoreWindow swapchain patch (patches/dxvk/) inside a Debian container, for 64-bit apps
 # (build/dxvk) and for 32-bit x86 apps (build/dxvk32).
+# --arm64: for the aarch64 runner instead, as ARM64X DLLs (build/arm64/dxvk), with llvm-mingw; its 32-bit apps use build/dxvk32.
 # Only dxgi.dll is used: vkd3d-proton (from GE-Proton or a release) provides D3D12 and needs DXVK's DXGI.
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
@@ -29,6 +30,24 @@ fi
 info "Building the build container"
 docker build -q -t wine-pogue-dxvk-build -f "$REPO/docker/Dockerfile.dxvk" "$REPO/docker" >/dev/null
 
+if [ "${1:-}" = "--arm64" ]; then
+    [ -x "$LLVM_MINGW/bin/arm64ec-w64-mingw32-clang" ] || die "llvm-mingw is missing: unpack it into $LLVM_MINGW"
+    info "Building dxgi.dll, d3d11.dll and d3d10core.dll (ARM64X)"
+    cp "$REPO/docker/cross-arm64x.txt" "$ARM64/obj/cross-arm64x.txt"
+    mkdir -p "$ARM64/dxvk"
+    docker run --rm -u "$(id -u):$(id -g)" -v "$BUILD:/build" -v "$LLVM_MINGW:/opt/llvm-mingw:ro" \
+        -e PATH=/opt/llvm-mingw/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin wine-pogue-dxvk-build bash -c "
+        set -e
+        dir=/build/arm64/obj/dxvk
+        [ -f \$dir/build.ninja ] || meson setup --cross-file /build/arm64/obj/cross-arm64x.txt --buildtype release \\
+            -Denable_d3d8=false -Denable_d3d9=false -Denable_d3d10=true -Denable_d3d11=true \\
+            \$dir /build/src/dxvk > /build/arm64/obj/dxvk-setup.log || { tail -30 /build/arm64/obj/dxvk-setup.log; exit 1; }
+        ninja -C \$dir ${JOBS:+-j $JOBS} src/dxgi/dxgi.dll src/d3d11/d3d11.dll src/d3d10/d3d10core.dll > /build/arm64/obj/dxvk-ninja.log 2>&1 || { tail -30 /build/arm64/obj/dxvk-ninja.log; exit 1; }
+        for f in dxgi/dxgi d3d11/d3d11 d3d10/d3d10core; do llvm-strip --strip-debug -o /build/arm64/dxvk/\${f#*/}.dll \$dir/src/\$f.dll; done"
+    echo "$DXVK_COMMIT" > "$ARM64/dxvk/.commit"
+    info "Built the ARM64X DXVK in $ARM64/dxvk"
+    exit 0
+fi
 info "Building dxgi.dll, d3d11.dll and d3d10core.dll (64-bit and 32-bit)"
 cp "$REPO/docker/cross-mingw64.txt" "$BUILD/obj-cross-mingw64.txt"
 cp "$REPO/docker/cross-mingw32.txt" "$BUILD/obj-cross-mingw32.txt"

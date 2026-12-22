@@ -125,6 +125,15 @@ codec_ver.h:7064ce53c15b1ed4295740a01293865c3306c23845562fe40bb11c1cea481f36"
 OPENH264_BINARY_URL="https://ciscobinary.openh264.org/libopenh264-2.7.0-linux64.8.so.bz2"
 OPENH264_BINARY_SHA256="44ad0dd2c5af2bac84d26f89f2eb4e268708b8739323d15d33837f7221ce4980"
 FFMPEG_ROOT="$BUILD/obj/ffmpeg-${FFMPEG_COMMIT:0:12}-${DAV1D_COMMIT:0:12}-enc2"   # where build-ffmpeg.sh installs them
+# The aarch64 (ARM64 Linux) runner's own pieces, in build/arm64 (scripts/build-wine-arm64.sh, and --arm64 of build-dxvk.sh,
+# build-openal.sh and build-ffmpeg.sh). Windows DLLs are ARM64X: one file for ARM64 programs and for x64 ones (ARM64EC,
+# whose own x64 code FEX runs). FEX, vkd3d-proton, wintypes and windows.storage come from GE-Proton's aarch64 build, which may
+# be another release than GE_PROTON_VERSION (it is downloaded by hand)
+ARM64="$BUILD/arm64"
+LLVM_MINGW="$ARM64/llvm-mingw"                               # llvm-mingw, unpacked here by hand
+GE_ARM64_VERSION="GE-Proton11-17"
+GE_ARM64="${GE_ARM64:-$ARM64/ge/$GE_ARM64_VERSION-aarch64}"
+FFMPEG_ROOT_ARM64="$ARM64/obj/$(basename "$FFMPEG_ROOT")"
 WEB_PACKAGES="@babel/standalone@7.29.17@60d01d1fd6ee5cbb4dde9b27b9a3cc6c528d6f729b30a9c2e2fd26ea61be4067
 core-js-bundle@3.51.0@58e1d3628b091c4cfac29f2d466838c65313c9d9e4498585fddafc41a65d9b58
 whatwg-fetch@3.6.20@a5c77df8df7e140794763c4558954d50f04b5ff7fa80b0a0eec6b95f15b021af
@@ -132,15 +141,18 @@ abortcontroller-polyfill@1.7.8@c01bf67061e50dd968e578f3b63d11230e27fc727c89d6438
 RELEASE_REPO="${UWP_RELEASE_REPO:-geoffwoollams/wine-pogue}"   # GitHub repository whose releases Pogue downloads
 RELEASE_ASSET="wine-pogue-x86_64.tar.xz"
 OLD_RELEASE_ASSET="wine-uwp-x86_64.tar.xz"                   # its name before 12.0-rc1-pogue13; neither is made since pogue15 (runners only)
-# the same Wine as runners for Lutris, Heroic and other launchers (make-runner.sh), three ways; each archive has one
-# folder, the name launchers list it under (wine-12.0-rc1-pogue13, wine-12.0-rc1-pogue13-gecko, wine-12.0-rc1-pogue13-64only)
-RUNNER_ASSET="wine-pogue-runner-x86_64.tar.xz"               # the normal one: 64-bit and 32-bit apps, no Wine Gecko
-RUNNER_GECKO_ASSET="wine-pogue-runner-gecko-x86_64.tar.xz"   # with Wine Gecko: web views (WebView, WebView2, ads)
-RUNNER_64_ASSET="wine-pogue-runner-64only-x86_64.tar.xz"     # 64-bit apps only, no Wine Gecko: the smallest
-# 1 makes every runner archive again under its name from before the rename (wine-uwp-...), for Pogue 0.4 and older.
-# Off since 12.0-rc2-pogue15: releases carry only the wine-pogue-runner archives.
-OLD_ASSET_NAMES=0
+# the same Wine as a runner for Pogue, Lutris, Heroic and other launchers (make-runner.sh), one for each kind of computer,
+# with everything in it; each archive has one folder, the name launchers list it under
+RUNNER_ASSET="wine-pogue-runner-x86_64.tar.xz"               # wine-12.0-rc3-pogue19: 64-bit, 32-bit and ARM apps, web pages (Electron)
+RUNNER_ARM64_ASSET="wine-pogue-runner-aarch64.tar.xz"        # wine-12.0-rc3-pogue19-aarch64: the same for ARM64 Linux
+# Pogue 0.8 and older look for the runner with web pages under this name, which no release has since the -gecko and
+# -64only runners became one. 1 publishes the x86_64 runner under it too (the same archive), with an empty
+# share/wine/gecko, by which those Pogues tell that web pages work. Without it they stay on the wine-pogue they have until
+# Pogue itself is updated (its games on the normal runner get the new one either way)
+OLD_RUNNER_ASSET="wine-pogue-runner-gecko-x86_64.tar.xz"
+OLD_RUNNER_NAME=0
 RUNNER_NAME="wine-$RELEASE_VERSION"
+RUNNER_ARM64_NAME="$RUNNER_NAME-aarch64"
 COMPONENT_DLLS="d3d12.dll d3d12core.dll wintypes.dll windows.storage.dll"
 
 # Wine Gecko for 64-bit and 32-bit apps, unpacked where Wine's mshtml looks first (<datadir>/gecko/wine-gecko-<ver>-<arch>),
@@ -174,6 +186,12 @@ install_electron() {   # install_electron ARCH DEST
     echo "${!sum}" > "$new/.pinned"
     rm -rf "$dest"
     mv "$new" "$dest"
+}
+# install_webengine SHARE_WINE: our side of Electron (webengine/*.js: what pogueweb.dll starts it with) into share/wine/webengine
+install_webengine() {
+    rm -rf "$1/webengine"
+    mkdir -p "$1/webengine"
+    cp "$REPO"/webengine/*.js "$1/webengine/" || die "webengine/ has no scripts"
 }
 
 # a pinned download, checked against its hash: fetch_pinned URL FILE SHA256

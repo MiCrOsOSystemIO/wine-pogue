@@ -1,0 +1,11 @@
+Subject: alc: a lambda in place of a pointer to unique_ptr::operator*
+
+The aarch64 runner's OpenAL Soft is built with LLVM's C++ library, where std::views::transform cannot deduce the type of
+&std::unique_ptr<...>::operator* (naming a standard library member function is not portable). Only that build has this.
+
+diff --git a/alc/alc.cpp b/alc/alc.cpp
+--- a/alc/alc.cpp
++++ b/alc/alc.cpp
+@@ -1784 +1784 @@
+-            | std::views::transform(&ContextBase::EffectSlotCluster::operator*)
++            | std::views::transform([](ContextBase::EffectSlotCluster const &cluster) -> auto& { return *cluster; })

@@ -3,50 +3,50 @@
 # bin/wine, lib/wine/<arch>-windows (the patched Wine with DXVK's dxgi/d3d11/d3d10core and vkd3d-proton's d3d12/d3d12core
 # in place of Wine's own, for 64-bit and 32-bit apps) and share/wine (with share/wine/uwp: the apps' defaults and the
 # helper Wine runs to fetch frameworks). No set-up script is needed: Wine reads each app's AppxManifest.xml as it starts.
-# Usage: scripts/make-runner.sh [--no-gecko] [--64only] OUTPUT_DIR [name]
-#        name: the folder made in OUTPUT_DIR, default RUNNER_NAME (wine-<version>).
-#        --no-gecko leaves out Wine Gecko and the web views' JavaScript (share/wine/gecko, share/wine/uwp-web): web views
-#        (WebView, WebView2, casual games' ads) stay empty, and the runner is about 210 MB smaller.
-#        --64only also leaves out the 32-bit Windows DLLs (lib/wine/i386-windows and the ARM ones, lib/wine/arm-windows):
-#        64-bit apps only, half the size again.
-# package-release.sh packs it three ways: dist/wine-pogue-runner-x86_64.tar.xz (--no-gecko, the normal one),
-# dist/wine-pogue-runner-gecko-x86_64.tar.xz (everything) and dist/wine-pogue-runner-64only-x86_64.tar.xz (both options).
+# Everything is in it: 64-bit, 32-bit and ARM apps, and Electron for web pages.
+# Usage: scripts/make-runner.sh [--arm64] OUTPUT_DIR [name]
+#        name: the folder made in OUTPUT_DIR, default RUNNER_NAME (wine-<version>; --arm64: RUNNER_ARM64_NAME).
+#        --arm64: the runner for ARM64 Linux, from build/arm64 (scripts/build-wine-arm64.sh).
+# package-release.sh packs both: dist/wine-pogue-runner-x86_64.tar.xz and dist/wine-pogue-runner-aarch64.tar.xz.
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
-GECKO=1 WIN32=1
-while [ $# -gt 0 ]; do
-    case "$1" in
-        --no-gecko) GECKO=0; shift ;;
-        --64only) WIN32=0 GECKO=0; shift ;;
-        -*) die "unknown option $1" ;;
-        *) break ;;
-    esac
-done
-[ $# -ge 1 ] || die "usage: $0 [--no-gecko] [--64only] OUTPUT_DIR [name]"
-OUT="$(realpath -m "$1")/${2:-$RUNNER_NAME}"
-[ -x "$WINE_ROOT/bin/wine" ] || die "no Wine build in $WINE_ROOT: run scripts/build-wine.sh"
-[ -f "$DXVK_DXGI" ] && [ -f "$DXVK_D3D11" ] && [ -f "$DXVK_D3D10CORE" ] || die "no DXVK in $BUILD/dxvk: run scripts/build-dxvk.sh"
-[ -f "$DXVK32/dxgi.dll" ] && [ -f "$DXVK32/d3d11.dll" ] && [ -f "$DXVK32/d3d10core.dll" ] || die "no 32-bit DXVK in $DXVK32: run scripts/build-dxvk.sh"
-[ -f "$OPENAL64/openal32.dll" ] && [ -f "$OPENAL32/openal32.dll" ] || die "no OpenAL Soft in $OPENAL64 and $OPENAL32: run scripts/build-openal.sh"
-read -r VKD3D_DIR WINEDLL_DIR < <(find_components) || die "component DLLs not found: install $GE_PROTON_VERSION or set GE_PROTON"
+HOST=x86_64
+[ "${1:-}" = "--arm64" ] && { HOST=aarch64; shift; }
+case "${1:-}" in -*) die "unknown option $1" ;; esac
+[ $# -ge 1 ] || die "usage: $0 [--arm64] OUTPUT_DIR [name]"
 read -r VKD3D32_DIR WINEDLL32_DIR < <(find_components32) || die "32-bit component DLLs not found: install $GE_PROTON_VERSION or set GE_PROTON"
+if [ "$HOST" = aarch64 ]; then
+    OUT="$(realpath -m "$1")/${2:-$RUNNER_ARM64_NAME}"
+    WINE_ROOT="$ARM64/wine-root/usr/local" DXVK_DIR="$ARM64/dxvk" OPENAL64="$ARM64/openal" STRIP="$LLVM_MINGW/bin/llvm-strip"
+    VKD3D_DIR="$GE_ARM64/files/lib/wine/vkd3d-proton/aarch64-windows" WINEDLL_DIR="$GE_ARM64/files/lib/wine/aarch64-windows"
+    how="scripts/build-wine-arm64.sh"
+    [ -x "$STRIP" ] || die "llvm-mingw is missing: unpack it into $LLVM_MINGW"
+    [ -f "$VKD3D_DIR/d3d12.dll" ] && [ -f "$WINEDLL_DIR/libarm64ecfex.dll" ] && [ -f "$WINEDLL_DIR/libwow64fex.dll" ] ||
+        die "GE-Proton's aarch64 build is missing: unpack $GE_ARM64_VERSION-aarch64.tar.gz into $ARM64/ge"
+else
+    OUT="$(realpath -m "$1")/${2:-$RUNNER_NAME}"
+    DXVK_DIR="$BUILD/dxvk" STRIP=strip how="scripts/build-wine.sh"
+    read -r VKD3D_DIR WINEDLL_DIR < <(find_components) || die "component DLLs not found: install $GE_PROTON_VERSION or set GE_PROTON"
+fi
+[ -x "$WINE_ROOT/bin/wine" ] || die "no Wine build in $WINE_ROOT: run $how"
+for d in "$DXVK_DIR" "$DXVK32"; do
+    [ -f "$d/dxgi.dll" ] && [ -f "$d/d3d11.dll" ] && [ -f "$d/d3d10core.dll" ] || die "no DXVK in $d: run scripts/build-dxvk.sh"
+done
+[ -f "$OPENAL64/openal32.dll" ] && [ -f "$OPENAL32/openal32.dll" ] || die "no OpenAL Soft in $OPENAL64 and $OPENAL32: run scripts/build-openal.sh"
+
+# (a build made before it was part of the build, or before the pin was raised)
+if [ "$HOST" = aarch64 ]; then install_electron arm64 "$WINE_ROOT/share/wine/electron"; else install_electron x64 "$WINE_ROOT/share/wine/electron"; fi
+install_webengine "$WINE_ROOT/share/wine"
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
 info "Staging the runner in $OUT"
-cp -a "$WINE_ROOT/bin" "$WINE_ROOT/lib" "$WINE_ROOT/share" "$OUT/"
+cp -a --reflink=auto "$WINE_ROOT/bin" "$WINE_ROOT/lib" "$WINE_ROOT/share" "$OUT/"
 # what only building programs needs
 rm -rf "$OUT/share/man" "$OUT/share/applications"
 rm -f "$OUT"/lib/*.a "$OUT"/lib/wine/*/*.a
 for tool in function_grep.pl widl winebuild winecpp winedump wineg++ winegcc winemaker wmc wrc; do rm -f "$OUT/bin/$tool"; done
-if [ "$GECKO" = 0 ]; then
-    info "Leaving out Wine Gecko and the web views' JavaScript"
-    rm -rf "$OUT/share/wine/gecko" "$OUT/share/wine/uwp-web"
-fi
-if [ "$WIN32" = 0 ]; then
-    info "Leaving out the 32-bit Windows DLLs (x86 and ARM)"
-    rm -rf "$OUT/lib/wine/i386-windows" "$OUT/lib/wine/arm-windows"
-fi
+rm -f "$OUT/share/wine/electron/.pinned"
 
 # the graphics DLLs in place of Wine's own: Wine loads them as its builtin ones, and uwp.c keeps a launcher's DXVK
 # or vkd3d (no CoreWindow swap chain) from replacing them for a UWP app
@@ -54,39 +54,40 @@ place() {   # place SRC DEST_DIR NAME
     cp --no-preserve=mode "$1" "$2/$3"
     chmod 644 "$2/$3"
 }
-W64="$OUT/lib/wine/x86_64-windows" W32="$OUT/lib/wine/i386-windows"
+W64="$OUT/lib/wine/$HOST-windows" W32="$OUT/lib/wine/i386-windows"
 for dll in dxgi d3d11 d3d10core; do
-    place "$BUILD/dxvk/$dll.dll" "$W64" "$dll.dll"
-    if [ "$WIN32" = 1 ]; then place "$DXVK32/$dll.dll" "$W32" "$dll.dll"; fi
+    place "$DXVK_DIR/$dll.dll" "$W64" "$dll.dll"
+    place "$DXVK32/$dll.dll" "$W32" "$dll.dll"
 done
 for dll in d3d12 d3d12core; do
     place "$VKD3D_DIR/$dll.dll" "$W64" "$dll.dll"
-    if [ "$WIN32" = 1 ]; then place "$VKD3D32_DIR/$dll.dll" "$W32" "$dll.dll"; fi
+    place "$VKD3D32_DIR/$dll.dll" "$W32" "$dll.dll"
 done
 # OpenAL Soft (LGPL) as the openal32.dll games import (Creative's OpenAL isn't in Wine), and as soft_oal.dll, the name
 # OpenAL Soft's own Windows builds are called when a game asks for it by that name
 for name in openal32 soft_oal; do
     place "$OPENAL64/openal32.dll" "$W64" "$name.dll"
-    if [ "$WIN32" = 1 ]; then place "$OPENAL32/openal32.dll" "$W32" "$name.dll"; fi
+    place "$OPENAL32/openal32.dll" "$W32" "$name.dll"
 done
 # GE-Proton's windows.storage serves in place of ours, ours staying as uwp-storage.dll for the classes GE-Proton's has
 # as stubs (uwptool.py WINE_CLASSES); its wintypes only for its DataReader, under another name
 cp "$W64/windows.storage.dll" "$W64/uwp-storage.dll"
 place "$WINEDLL_DIR/windows.storage.dll" "$W64" windows.storage.dll
 place "$WINEDLL_DIR/wintypes.dll" "$W64" uwp-wintypes.dll
-if [ "$WIN32" = 1 ]; then
-    cp "$W32/windows.storage.dll" "$W32/uwp-storage.dll"
-    place "$WINEDLL32_DIR/windows.storage.dll" "$W32" windows.storage.dll
-    place "$WINEDLL32_DIR/wintypes.dll" "$W32" uwp-wintypes.dll
-else
-    W32=""
+cp "$W32/windows.storage.dll" "$W32/uwp-storage.dll"
+place "$WINEDLL32_DIR/windows.storage.dll" "$W32" windows.storage.dll
+place "$WINEDLL32_DIR/wintypes.dll" "$W32" uwp-wintypes.dll
+if [ "$HOST" = aarch64 ]; then
+    # FEX: x64 code through ARM64EC, 32-bit x86 code through WoW64 (patch 0972 names them in wine.inf)
+    place "$WINEDLL_DIR/libarm64ecfex.dll" "$W64" libarm64ecfex.dll
+    place "$WINEDLL_DIR/libwow64fex.dll" "$W64" libwow64fex.dll
 fi
 # DLLs without Wine's builtin marker (DXVK, vkd3d-proton) are loaded from Wine's folder only with it: add it, as
 # winebuild does, in the DOS stub (64 bytes in, which nothing reads)
 python3 -I - "$W64" "$W32" <<'PY'
 import sys, os
 MARK = b"Wine builtin DLL\0"
-for d in [a for a in sys.argv[1:] if a]:
+for d in sys.argv[1:]:
     for n in ("dxgi.dll", "d3d11.dll", "d3d10core.dll", "d3d12.dll", "d3d12core.dll", "openal32.dll", "soft_oal.dll"):
         p = os.path.join(d, n)
         with open(p, "r+b") as f:
@@ -100,12 +101,12 @@ for d in [a for a in sys.argv[1:] if a]:
             f.write(MARK)
 PY
 
-info "Stripping (Linux libraries: unneeded symbols; Windows DLLs: debug information)"
-find "$OUT" -type f \( -name '*.so' -o -name '*.so.*' \) -exec strip --strip-unneeded {} + 2>/dev/null || true
-find "$OUT/bin" -type f -exec sh -c 'file -b "$1" | grep -q ELF && strip --strip-unneeded "$1"' _ {} \; 2>/dev/null || true
+info "Stripping (Linux libraries: unneeded symbols; Windows DLLs: debug information; Electron stays as its makers built it)"
+find "$OUT" -path "$OUT/share/wine/electron" -prune -o -type f \( -name '*.so' -o -name '*.so.*' \) -exec "$STRIP" --strip-unneeded {} + 2>/dev/null || true
+find "$OUT/bin" -type f -exec sh -c 'file -b "$2" | grep -q ELF && "$1" --strip-unneeded "$2"' _ "$STRIP" {} \; 2>/dev/null || true
 find "$OUT/lib/wine" -path '*-windows/*' -type f \( -iname '*.dll' -o -iname '*.exe' -o -iname '*.sys' -o -iname '*.drv' \
     -o -iname '*.acm' -o -iname '*.ocx' -o -iname '*.cpl' -o -iname '*.tlb' -o -iname '*.ax' -o -iname '*.ds' \) \
-    -exec strip --strip-debug {} + 2>/dev/null || true
+    -exec "$STRIP" --strip-debug {} + 2>/dev/null || true
 
 info "Adding the UWP helper, the apps' defaults and the licences"
 mkdir -p "$OUT/share/wine/uwp/apps" "$OUT/licenses"
@@ -113,19 +114,20 @@ cp "$REPO/scripts/uwptool.py" "$REPO/scripts/winmd2idl.py" "$OUT/share/wine/uwp/
 cp "$REPO"/apps/*.defaults "$REPO"/apps/*.conf "$OUT/share/wine/uwp/apps/"   # Wine reads the .defaults and runs the .conf
 cat > "$OUT/share/wine/uwp/runner" <<EOT
 wine-pogue $RELEASE_VERSION runner: Wine uses its own dxgi, d3d11, d3d10core, d3d12, d3d12core and windows.storage for UWP apps
+web electron $(cat "$OUT/share/wine/electron/version")
 EOT
-[ "$GECKO" = 1 ] && WHAT="with Wine Gecko (web views)" || WHAT="without Wine Gecko (web views stay empty)"
-[ "$WIN32" = 1 ] && WHAT="$WHAT, for 64-bit, 32-bit and ARM apps" || WHAT="$WHAT, for 64-bit apps only"
+[ "$HOST" = aarch64 ] && WHAT="for ARM64 (aarch64) Linux: ARM64, 64-bit and 32-bit x86, and 32-bit ARM apps" || WHAT="for 64-bit, 32-bit and ARM apps"
 [ -f "$BUILD/src/wine/COPYING.LIB" ] && cp "$BUILD/src/wine/COPYING.LIB" "$OUT/licenses/LGPL-2.1.txt"
 [ -f "$BUILD/src/wine/LICENSE" ] && cp "$BUILD/src/wine/LICENSE" "$OUT/licenses/Wine-LICENSE.txt"
 [ -f "$BUILD/src/dxvk/LICENSE" ] && cp "$BUILD/src/dxvk/LICENSE" "$OUT/licenses/DXVK-zlib.txt"
-[ -f "$OPENAL64/COPYING-OpenAL-Soft.txt" ] && cp "$OPENAL64/COPYING-OpenAL-Soft.txt" "$OUT/licenses/OpenAL-Soft-LGPL-2.0.txt"
+[ -f "$BUILD/openal/COPYING-OpenAL-Soft.txt" ] && cp "$BUILD/openal/COPYING-OpenAL-Soft.txt" "$OUT/licenses/OpenAL-Soft-LGPL-2.0.txt"
 cp "$REPO"/licences/*.txt "$OUT/licenses/"   # every third-party component's licence or notice (licences/README.md)
 cp "$REPO/NOTICE" "$OUT/licenses/wine-pogue-NOTICE.txt"
 cp "$REPO/LICENCE" "$OUT/licenses/LGPL-3.0.txt"
 cp "$REPO/COPYING" "$OUT/licenses/GPL-3.0.txt"
 cat > "$OUT/README.txt" <<EOT
-wine-pogue $RELEASE_VERSION as a Wine runner for Lutris, Heroic and other launchers, $WHAT
+wine-pogue $RELEASE_VERSION as a Wine runner for Lutris, Heroic and other launchers,
+$WHAT, with Electron for the web pages in them
 https://github.com/$RELEASE_REPO
 
 Lutris: unpack this folder into ~/.local/share/lutris/runners/wine/ and choose "$(basename "$OUT")" as the game's
@@ -139,11 +141,13 @@ for UWP apps (theirs can't draw into a UWP window).
 
 Frameworks (Microsoft.VCLibs, .NET Native, WinUI) are not included: Wine looks for them in
 ~/.local/share/wine-pogue/frameworks (shared with Pogue) and the prefix's
-C:\\Program Files\\WindowsApps, and fetches the public ones there itself the first time (with python3).
+C:\\Program Files\\WindowsApps, and fetches the public ones there itself the first time (with python3). A newer Electron than
+share/wine/electron, when wine-pogue's list of downloads names one, goes into ~/.local/share/wine-pogue/electron.
+WINE_NO_RUNTIME_DOWNLOADS=1 turns that off, and the downloads of the Windows 3.x runtimes, drivers and DOSBox-X.
 
 Everything here is free software: Wine $WINE_TAG (LGPL 2.1 or later) with wine-pogue's patches (LGPL 3 or later, so the
 build is under the LGPL 3 or later), DXVK (zlib), OpenAL Soft (LGPL 2 or later), vkd3d-proton and GE-Proton's windows.storage and wintypes (LGPL 2.1 or
-later). The source of each is listed in the release's SOURCE.txt. Licence texts are in licenses/.
+later), Electron with Chromium (MIT, BSD and others: share/wine/electron/LICENSE and LICENSES.chromium.html). The source of each is listed in the release's SOURCE.txt. Licence texts are in licenses/.
 
 Based on wine-pogue by Geoff Woollams, https://github.com/geoffwoollams/wine-pogue
 (an attribution that must be kept: see licenses/wine-pogue-NOTICE.txt). No Microsoft software and no game or app files are included.
