@@ -1,0 +1,440 @@
+Subject: msxml3, winhttp: Minecraft's persona service, the Servers tab and the multiplayer lists are answered by the fake services
+
+The answers have the form that the game expects from Minecraft's services: the look the
+player wears is kept per profile (appearance/retrieve and appearance, stored in files under %LOCALAPPDATA%\wine-pogue
+so that the next start finds it), the layout service answers the Servers tab with no featured servers (it failed to load
+while the layout host was refused; every other Marketplace page still fails at once), the gatherings discovery has no
+items and the multiplayer service lists no joinable parties and takes invitations.
+diff --git a/dlls/msxml3/mc_fake.c b/dlls/msxml3/mc_fake.c
+--- a/dlls/msxml3/mc_fake.c
++++ b/dlls/msxml3/mc_fake.c
+@@ -23,6 +23,7 @@
+ #include "wine/debug.h"
+ #include "xbl_fake.h"
+ #include "mc_fake_key.h"
++#include "mc_fake_layout.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(msxml);
+ 
+@@ -57,8 +58,12 @@
+ {
+     if (!strncmp( host, "cdn.", 4 )) return FALSE;
+     /* the Marketplace and Realms never work here: they are not answered at all, so that the connection to them fails
+-     * at once (ws2_32 refuses to look them up) as it does offline, and the game gives up on them cleanly */
+-    if (strstr( host, ".mktpl." ) || strstr( host, ".realms." )) return FALSE;
++     * at once (ws2_32 refuses to look them up) as it does offline, and the game gives up on them cleanly.  The layout
++     * service is answered, for the Servers tab only (an empty list of featured servers), after the Marketplace's sessions start empty (the Servers tab waits for
++     * them); everything else of the Marketplace fails. */
++    if (strstr( host, ".mktpl." ) && strncmp( host, "layout.", 7 ) && strncmp( host, "store.", 6 ) &&
++        strncmp( host, "entitlements.", 13 ) && strncmp( host, "messaging.", 10 )) return FALSE;
++    if (strstr( host, ".realms." )) return FALSE;
+     return ends_with( host, ".minecraft-services.net" ) || ends_with( host, ".minecraft.playfabapi.com" ) ||
+            !strcmp( host, "20ca2.playfabapi.com" ) || ends_with( host, ".realms.minecraft.net" );
+ }
+@@ -253,6 +258,190 @@
+     return "mc playfab";
+ }
+ 
++
++/* ---- the persona service: the skin and look the player wears, kept by profile in files for the next start ---- */
++
++static void base64std( struct sbuf *sb, const BYTE *data, size_t len )
++{
++    static const char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
++    size_t i;
++
++    for (i = 0; i < len; i += 3)
++    {
++        unsigned int v = data[i] << 16 | (i + 1 < len ? data[i + 1] << 8 : 0) | (i + 2 < len ? data[i + 2] : 0);
++        sb_add( sb, "%c%c%c%c", table[v >> 18], table[(v >> 12) & 63], i + 1 < len ? table[(v >> 6) & 63] : '=',
++                i + 2 < len ? table[v & 63] : '=' );
++    }
++}
++
++static void sha256_b64( struct sbuf *sb, const char *data, size_t len )
++{
++    BCRYPT_ALG_HANDLE sha = NULL;
++    BYTE hash[32];
++
++    if (!BCryptOpenAlgorithmProvider( &sha, BCRYPT_SHA256_ALGORITHM, NULL, 0 ))
++    {
++        if (!BCryptHash( sha, NULL, 0, (BYTE *)data, len, hash, sizeof(hash) )) base64std( sb, hash, sizeof(hash) );
++        BCryptCloseAlgorithmProvider( sha, 0 );
++    }
++}
++
++/* the object (with its braces) that is the value of "key" in a JSON text, searched from from; NULL if there is none */
++static const char *json_object( const char *from, const char *key, size_t *len )
++{
++    char pattern[64];
++    const char *p, *start;
++    int depth = 0, in_string = 0;
++
++    snprintf( pattern, sizeof(pattern), "\"%s\"", key );
++    if (!from || !(p = strstr( from, pattern ))) return NULL;
++    for (p += strlen( pattern ); *p == ' ' || *p == ':'; p++) ;
++    if (*p != '{') return NULL;
++    for (start = p; *p; p++)
++    {
++        if (in_string) { if (*p == '\\' && p[1]) p++; else if (*p == '"') in_string = 0; continue; }
++        if (*p == '"') in_string = 1;
++        else if (*p == '{') depth++;
++        else if (*p == '}' && !--depth) { *len = p + 1 - start; return start; }
++    }
++    return NULL;
++}
++
++/* the profile name as the game spells it ("personaProfile2"), or FALSE for one that isn't a plain name */
++static BOOL persona_slot( const char *name, size_t len, char *out, size_t size )
++{
++    size_t i;
++
++    if (len < 14 || len >= size || _strnicmp( name, "personaprofile", 14 )) return FALSE;
++    memcpy( out, "personaProfile", 14 );
++    for (i = 14; i < len; i++)
++    {
++        if (!isalnum( (unsigned char)name[i] )) return FALSE;
++        out[i] = name[i];
++    }
++    out[len] = 0;
++    return TRUE;
++}
++
++static BOOL persona_file( const char *slot, char *path, size_t size )
++{
++    char dir[MAX_PATH];
++
++    if (!GetEnvironmentVariableA( "LOCALAPPDATA", dir, sizeof(dir) )) return FALSE;
++    snprintf( path, size, "%s\\wine-pogue", dir );
++    CreateDirectoryA( path, NULL );
++    snprintf( path, size, "%s\\wine-pogue\\mc-persona-%s.json", dir, slot );
++    return TRUE;
++}
++
++static char *persona_read( const char *slot )
++{
++    char path[MAX_PATH], *data = NULL;
++    DWORD size, got;
++    HANDLE file;
++
++    if (!persona_file( slot, path, sizeof(path) )) return NULL;
++    file = CreateFileA( path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL );
++    if (file == INVALID_HANDLE_VALUE) return NULL;
++    size = GetFileSize( file, NULL );
++    if (size < 4 * 1024 * 1024 && (data = malloc( size + 1 )))
++    {
++        if (!ReadFile( file, data, size, &got, NULL ) || got != size) { free( data ); data = NULL; }
++        else data[size] = 0;
++    }
++    CloseHandle( file );
++    return data;
++}
++
++static void persona_write( const char *slot, const char *data, size_t len )
++{
++    char path[MAX_PATH];
++    DWORD written;
++    HANDLE file;
++
++    if (!persona_file( slot, path, sizeof(path) )) return;
++    file = CreateFileA( path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL );
++    if (file == INVALID_HANDLE_VALUE) return;
++    WriteFile( file, data, len, &written, NULL );
++    CloseHandle( file );
++}
++
++/* a stored profile in the form the service answers with: slot name, look, version and the hash of the look */
++static void persona_entry( struct sbuf *sb, const char *slot )
++{
++    static const char empty[] = "{\"universalApp\":[]}";
++    char *stored = persona_read( slot ), version[16] = "0.0.0";
++    const char *collection = empty;
++    size_t len = sizeof(empty) - 1;
++
++    if (stored)
++    {
++        const char *c = json_object( stored, "personaCollection", &len );
++        if (c) { collection = c; json_string( stored, "version", version, sizeof(version) ); }
++        else len = sizeof(empty) - 1;
++    }
++    sb_add( sb, "{\"slotname\":\"%s\",\"personaCollection\":%.*s,\"version\":\"%s\",\"profileHash\":\"", slot, (int)len,
++            collection, version );
++    sha256_b64( sb, collection, len );
++    sb_add( sb, "\"}" );
++    free( stored );
++}
++
++/* the look of the slots a request names (profilenames=...), from files */
++static void persona_retrieve( const char *path, struct sbuf *sb )
++{
++    const char *p = path;
++    BOOL first = TRUE;
++
++    sb_add( sb, "{\"result\":[" );
++    while ((p = strstr( p, "profilenames=" )))
++    {
++        char slot[40];
++        size_t len;
++
++        p += 13;
++        for (len = 0; p[len] && p[len] != '&' && p[len] != '#'; len++) ;
++        if (!persona_slot( p, len, slot, sizeof(slot) )) continue;
++        if (!first) sb_add( sb, "," );
++        first = FALSE;
++        persona_entry( sb, slot );
++    }
++    sb_add( sb, "]}" );
++}
++
++/* a PUT of looks: stored by profile; the answer carries each stored look's hash */
++static void persona_update( const char *req, struct sbuf *sb )
++{
++    struct sbuf hashes = { 0 };
++    const char *p = req;
++    BOOL first = TRUE;
++
++    while (p && (p = strstr( p, "\"personaAppearance\"" )))
++    {
++        size_t len, name_len;
++        const char *obj = json_object( p, "personaAppearance", &len ), *name;
++        char slot[40], profile[40];
++
++        if (!obj) break;
++        p = obj + len;
++        if (!json_string( p, "profileName", profile, sizeof(profile) )) continue;
++        name = profile; name_len = strlen( profile );
++        if (!persona_slot( name, name_len, slot, sizeof(slot) )) continue;
++        persona_write( slot, obj, len );
++        {
++            const char *c = json_object( obj, "personaCollection", &len );
++            if (!c) continue;
++            sb_add( &hashes, "%s\"PlayerProfileHash_%s\":\"", first ? "" : ",", slot );
++            sha256_b64( &hashes, c, len );
++            sb_add( &hashes, "\"" );
++            first = FALSE;
++        }
++    }
++    sb_add( sb, "{\"result\":{\"profileVersion\":%llu,\"profileHashes\":{%s}},\"profileVersion\":%llu}",
++            unix_time(), hashes.data ? hashes.data : "", unix_time() );
++    free( hashes.data );
++}
++
+ /* Answers a request to one of the hosts mc_fake_host names: the route it took, for the log.  path: the URL, lower case */
+ const char *mc_fake_response( const char *host, const char *method, const char *path, const char *req, DWORD *status,
+                               struct sbuf *sb )
+@@ -316,6 +505,128 @@
+             return "mc config";
+         }
+     }
++
++
++    /* the Marketplace's sessions start with nothing in them (the Servers tab waits for them) */
++    if (strstr( host, ".mktpl." ))
++    {
++        if (!strncmp( host, "store.", 6 ) && strstr( path, "/session/config" ))
++        {
++            sb_add( sb, "{\"result\":{\"id\":\"7e67a1b9-2a30-47db-b05b-74c6eb86b69e\",\"storeFilters\":[],\"searchSortingOptions\":[],"
++                        "\"storeSearch\":{\"trendingQueries\":[]},\"upsellQueries\":[],\"binaryUrls\":{\"imagesUrl\":\"\"},"
++                        "\"knownPages\":{\"storeRoot\":\"MultiItemPage_StoreRoot\",\"searchHome\":\"Search_SearchHome\","
++                        "\"searchResults\":\"Search_SearchResults\",\"inventory\":\"MultiItemPage_Inventory\","
++                        "\"wishlist\":\"PagedList_Wishlist\",\"followedCreators\":\"PagedList_FollowedCreators\","
++                        "\"skinsRoot\":\"MultiItemPage_SkinsRoot\",\"coinScreen\":\"MultiItemPage_CoinScreen\","
++                        "\"personaProfile\":\"DressingRoom_PersonaProfile\","
++                        "\"personaSubscriptionContent\":\"MultiItemPage_PersonaSubscriptionContent\","
++                        "\"dressingRoomCoinScreen\":\"MultiItemPage_DressingRoomCoinScreen\","
++                        "\"dressingRoomSearchHome\":\"Search_DressingRoomSearchHome\","
++                        "\"dressingRoomSearchResults\":\"Search_DressingRoomSearchResults\","
++                        "\"dressingRoomClassicSkinsSearchHome\":\"Search_DressingRoomClassicSkinsSearchHome\","
++                        "\"dressingRoomClassicSkinsSearchResults\":\"Search_DressingRoomClassicSkinsSearchResults\","
++                        "\"expandedAppearanceView\":\"DressingRoom_ExpandedAppearanceView\","
++                        "\"colorPicker\":\"DressingRoom_ColorPicker\",\"pauseMenu\":\"MultiItemPage_PauseMenu\","
++                        "\"inventorySearchHome\":\"Search_InventorySearchHome\","
++                        "\"inventorySearchResults\":\"Search_InventorySearchResults\",\"csbPacks\":\"Tag_mc-csbpage\","
++                        "\"realmsPlusPacks\":\"Tag_mc-realmspluspage\"},\"recentlyViewedSize\":12,\"sidebars\":{},"
++                        "\"userListsVersion\":\"wine-pogue\",\"feedbackCharacterLimit\":500,\"platformSkus\":[],"
++                        "\"globalNotTags\":[],\"dressingRoomFilters\":[],\"badgePromoCountdownWindow\":2592000,"
++                        "\"contentCardStyles\":[]}}" );
++            return "mc store config";
++        }
++        if (!strncmp( host, "layout.", 7 ) && strstr( path, "/session/start" ))
++        {
++            sb_add( sb, "%s", layout_session );
++            return "mc layout session";
++        }
++        if (!strncmp( host, "entitlements.", 13 ) && strstr( path, "/session/start" ))
++        {
++            sb_add( sb, "{\"result\":{\"redemptions\":{\"result\":{\"failed\":[],\"succeeded\":[],\"transactionIds\":[]}},"
++                        "\"inventory\":{\"result\":{\"inventory\":{\"inventoryVersion\":\"1/MA==\",\"entitlements\":[],"
++                        "\"subscriptions\":[],\"virtualCurrencyBalances\":[]},\"thirdPartyReceipts\":{},\"musicReceipts\":[]}},"
++                        "\"subscriptionStates\":{\"result\":{\"subscriptionOverviewMap\":{}}}}}" );
++            return "mc entitlements session";
++        }
++        if (!strncmp( host, "entitlements.", 13 ) && strstr( path, "/.well-known/jwks.json" ))
++        {
++            sb_add( sb, "{\"keys\":[]}" );
++            return "mc entitlements keys";
++        }
++        if (!strncmp( host, "entitlements.", 13 ) && strstr( path, "/player/inventory" ))
++        {
++            sb_add( sb, "{\"result\":{\"inventory\":{\"inventoryVersion\":\"1/MA==\",\"entitlements\":[],\"subscriptions\":[],"
++                        "\"virtualCurrencyBalances\":[]},\"thirdPartyReceipts\":{},\"musicReceipts\":[]}}" );
++            return "mc inventory";
++        }
++        if (!strncmp( host, "entitlements.", 13 ) && (strstr( path, "/subscriptions/client/state" ) ||
++                                                      strstr( path, "/subscriptions/nextavailable" )))
++        {
++            sb_add( sb, "{\"result\":{\"subscriptionOverviewMap\":{}}}" );
++            return "mc subscriptions";
++        }
++        if (!strncmp( host, "entitlements.", 13 ) && strstr( path, "/currencies/virtual/balances" ))
++        {
++            sb_add( sb, "{\"result\":{\"virtualCurrencyBalances\":[]}}" );
++            return "mc balances";
++        }
++        if (!strncmp( host, "entitlements.", 13 ) && strstr( path, "/transaction/redeem" ))
++        {
++            sb_add( sb, "{\"result\":{\"failed\":[],\"succeeded\":[],\"transactionIds\":[]}}" );
++            return "mc redeem";
++        }
++        if (!strncmp( host, "store.", 6 ) && strstr( path, "/inventory/refresh" ))
++        {
++            sb_add( sb, "{\"result\":{\"version\":\"1/MA==\"}}" );
++            return "mc inventory refresh";
++        }
++        if (!strncmp( host, "messaging.", 10 ) && (strstr( path, "/session/start" ) || strstr( path, "/session/refresh" )))
++        {
++            sb_add( sb, "{\"result\":{\"id\":\"wine-pogue\",\"continuationToken\":\"\",\"messages\":[],\"reportFrequency\":0,"
++                        "\"inboxVersion\":0,\"inboxSummary\":{\"totalNumberOfMessages\":0,\"totalNumberOfUnreadMessages\":0,"
++                        "\"categories\":[]}}}" );
++            return "mc messaging session";
++        }
++    }
++    if (!strncmp( host, "persona", 7 ))
++    {
++        if (strstr( path, "/appearance/retrieve" )) { persona_retrieve( path, sb ); return "mc persona"; }
++        if (!strcmp( method, "PUT" ) && strstr( path, "/api/v1.0/appearance" )) { persona_update( req, sb ); return "mc persona update"; }
++    }
++    /* the Servers tab: Mojang's list of featured servers, here none, and what that page asks around it */
++    if (!strncmp( host, "layout.mktpl.", 13 ) && strstr( path, "/layout/servertab" ))
++    {
++        sb_add( sb, "{\"result\":{\"layoutStructure\":{\"body\":{\"fabs\":[]},\"id\":\"server-tab\",\"refreshPolicy\":"
++                    "{\"timeToLiveInSeconds\":3600,\"events\":[],\"minRefreshDelayInSeconds\":5},\"title\":{\"value\":\"\"}}}}" );
++        return "mc servers tab";
++    }
++    if (!strncmp( host, "gatherings-", 11 ) && strstr( path, "/discovery/blob/" ))
++    {
++        sb_add( sb, "{\"status\":\"OK\",\"code\":200,\"data\":{\"Count\":0,\"Items\":[]}}" );
++        return "mc gatherings";
++    }
++    /* joining a server: Mojang's list of blocked servers has none of them */
++    if (!strncmp( host, "safety-", 7 ) && strstr( path, "/blockedserver/" ))
++    {
++        sb_add( sb, "{\"result\":{\"isBlocked\":false}}" );
++        return "mc server not blocked";
++    }
++    /* skins, text and pictures are checked by Mojang's safety service before they are shown to others: all pass */
++    if (!strncmp( host, "safety-", 7 ) && strstr( path, "/scan/" ))
++    {
++        sb_add( sb, "{\"result\":{\"isValid\":true,\"valid\":true,\"isSafe\":true,\"passed\":true}}" );
++        return "mc safety scan";
++    }
++    if (!strncmp( host, "gatherings-", 11 ) && (strstr( path, "/api/v1.0/config/public" ) || strstr( path, "/api/v1.0/access" )))
++    {
++        sb_add( sb, "{\"result\":{}}" );
++        return "mc gatherings config";
++    }
++    if (!strncmp( host, "secondary.multiplayer.", 22 ) || !strncmp( host, "client.allocation.multiplayer.", 30 ))
++    {
++        if (strstr( path, "/party/findjoinable" )) { sb_add( sb, "{\"result\":[]}" ); return "mc parties"; }
++        if (strstr( path, "/game/invite" )) { sb_add( sb, "{}" ); return "mc invite"; }
++    }
+     /* Realms: refused, as Microsoft's refuses the offline player */
+     if (strstr( host, "realms" )) *status = 403;
+     else *status = 404;
+diff --git a/dlls/msxml3/mc_fake_layout.h b/dlls/msxml3/mc_fake_layout.h
+new file mode 100644
+--- /dev/null
++++ b/dlls/msxml3/mc_fake_layout.h
+@@ -0,0 +1,44 @@
++/* the Marketplace layout service's session start answer (search filters) */
++static const char layout_session[] =
++    "{\"result\":{\"titleId\":\"20CA2\",\"searchConfig\":{\"filters\":[{\"filterType\":\"pack_type\",\"allowOn"
++    "lyOneSelection\":false,\"toggles\":[{\"id\":\"worlds\",\"displayName\":{\"value\":\"Worlds\"},\"filterVa"
++    "lue\":{\"value\":\"worldtemplate\"}},{\"id\":\"add-ons\",\"displayName\":{\"value\":\"Add-Ons\"},\"filterV"
++    "alue\":{\"value\":\"addon\"}},{\"id\":\"audio\",\"displayName\":{\"value\":\"Audio\"},\"filterValue\":{\"val"
++    "ue\":\"audio\"}},{\"id\":\"skin-packs\",\"displayName\":{\"value\":\"Skins\"},\"filterValue\":{\"value\":\"s"
++    "kinpack\"}},{\"id\":\"mash-ups\",\"displayName\":{\"value\":\"Mash-ups\"},\"filterValue\":{\"value\":\"mas"
++    "hup\"}},{\"id\":\"resource-packs\",\"displayName\":{\"value\":\"Resource Packs\"},\"filterValue\":{\"val"
++    "ue\":\"resourcepack\"}}],\"displayName\":{\"value\":\"Pack Type\"},\"telemetryCategory\":\"OrFilterTyp"
++    "e\",\"$type\":\"MarketplaceSearchFilterGroup\"},{\"filterType\":\"minecoin\",\"allowOnlyOneSelection"
++    "\":false,\"toggles\":[{\"id\":\"free\",\"displayName\":{\"value\":\"Free\"},\"filterValue\":{\"low\":0.0,\"h"
++    "igh\":0.0}},{\"id\":\"1-199\",\"displayName\":{\"value\":\"1 - 199\"},\"filterValue\":{\"low\":1.0,\"high\""
++    ":199.0}},{\"id\":\"200-399\",\"displayName\":{\"value\":\"200 - 399\"},\"filterValue\":{\"low\":200.0,\"h"
++    "igh\":399.0}},{\"id\":\"400-599\",\"displayName\":{\"value\":\"400 - 599\"},\"filterValue\":{\"low\":400."
++    "0,\"high\":599.0}},{\"id\":\"600-799\",\"displayName\":{\"value\":\"600 - 799\"},\"filterValue\":{\"low\":"
++    "600.0,\"high\":799.0}},{\"id\":\"800-999\",\"displayName\":{\"value\":\"800 - 999\"},\"filterValue\":{\"l"
++    "ow\":800.0,\"high\":999.0}},{\"id\":\"1000-plus\",\"displayName\":{\"value\":\"1000+\"},\"filterValue\":{"
++    "\"low\":1000.0}}],\"displayName\":{\"value\":\"Minecoins\"},\"telemetryCategory\":\"OrFilterType\",\"$t"
++    "ype\":\"MarketplaceSearchFilterGroup\"},{\"filterType\":\"rating\",\"allowOnlyOneSelection\":true,\""
++    "toggles\":[{\"id\":\"4.5-plus\",\"displayName\":{\"value\":\"4.5 Stars & Up\"},\"filterValue\":{\"low\":4"
++    ".5,\"high\":5.0}},{\"id\":\"4-4.5\",\"displayName\":{\"value\":\"4 to 4.5 Stars\"},\"filterValue\":{\"low"
++    "\":4.0,\"high\":4.5}},{\"id\":\"3-plus\",\"displayName\":{\"value\":\"3 Stars & Up\"},\"filterValue\":{\"l"
++    "ow\":3.0,\"high\":5.0}},{\"id\":\"2-plus\",\"displayName\":{\"value\":\"2 Stars & Up\"},\"filterValue\":{"
++    "\"low\":2.0,\"high\":5.0}},{\"id\":\"1-plus\",\"displayName\":{\"value\":\"1 Stars & Up\"},\"filterValue\""
++    ":{\"low\":1.0,\"high\":5.0}}],\"displayName\":{\"value\":\"Rating\"},\"telemetryCategory\":\"OrFilterTy"
++    "pe\",\"$type\":\"MarketplaceSearchFilterGroup\"},{\"filterType\":\"graphics\",\"allowOnlyOneSelectio"
++    "n\":false,\"toggles\":[{\"id\":\"vibrant-visuals\",\"displayName\":{\"value\":\"Vibrant Visuals\"},\"fil"
++    "terValue\":{\"value\":\"vibrant.visuals\"}},{\"id\":\"rtx\",\"displayName\":{\"value\":\"RTX\"},\"filterVa"
++    "lue\":{\"value\":\"tag.ray_tracing\"}}],\"displayName\":{\"value\":\"Graphics\"},\"telemetryCategory\":"
++    "\"OrFilterType\",\"$type\":\"MarketplaceSearchFilterGroup\"},{\"id\":\"marketplace-pass\",\"displayNa"
++    "me\":{\"value\":\"Marketplace Pass\"},\"telemetryCategory\":\"OrFilterType\",\"$type\":\"MarketplaceSe"
++    "archStandaloneToggle\"},{\"id\":\"followed-creators\",\"displayName\":{\"value\":\"Followed Creators"
++    "\"},\"telemetryCategory\":\"OrFilterType\",\"$type\":\"MarketplaceSearchStandaloneToggle\"}],\"sortO"
++    "ptions\":[{\"sortBy\":\"relevance\",\"sortDirection\":\"desc\",\"displayName\":{\"value\":\"Relevance\"}}"
++    ",{\"sortBy\":\"startDate\",\"sortDirection\":\"desc\",\"displayName\":{\"value\":\"Newest First\"}},{\"so"
++    "rtBy\":\"startDate\",\"sortDirection\":\"asc\",\"displayName\":{\"value\":\"Oldest First\"}},{\"sortBy\":"
++    "\"alphabetical\",\"sortDirection\":\"asc\",\"displayName\":{\"value\":\"A to Z\"}},{\"sortBy\":\"alphabet"
++    "ical\",\"sortDirection\":\"desc\",\"displayName\":{\"value\":\"Z to A\"}},{\"sortBy\":\"averageRating\",\""
++    "sortDirection\":\"desc\",\"displayName\":{\"value\":\"Rating: High to Low\"}},{\"sortBy\":\"averageRat"
++    "ing\",\"sortDirection\":\"asc\",\"displayName\":{\"value\":\"Rating: Low to High\"}},{\"sortBy\":\"price"
++    "\",\"sortDirection\":\"asc\",\"displayName\":{\"value\":\"Price: Low to High\"}},{\"sortBy\":\"price\",\"s"
++    "ortDirection\":\"desc\",\"displayName\":{\"value\":\"Price: High to Low\"}}],\"defaultSort\":{\"sortBy"
++    "\":\"relevance\",\"sortDirection\":\"desc\"}}}}";
+diff --git a/dlls/msxml3/xbl_fake.c b/dlls/msxml3/xbl_fake.c
+--- a/dlls/msxml3/xbl_fake.c
++++ b/dlls/msxml3/xbl_fake.c
+@@ -916,7 +916,18 @@
+     *status = 200;
+     lan_friends_start();
+ 
+-    if (mc_fake_host( host )) route = mc_fake_response( host, method, path, req, status, &sb );
++    if (mc_fake_host( host ) && !strncmp( host, "persona", 7 ) && strstr( path, "/profile/" ) && strstr( path, "/image/" ))
++    {
++        /* the player's head and picture, as the player's own gamer picture or else the default one */
++        route = "mc persona image";
++        if (!(sb.data = read_gamerpic( &sb.len )))
++        {
++            if (!(sb.data = malloc( sizeof(default_gamerpic_png) ))) return FALSE;
++            memcpy( sb.data, default_gamerpic_png, sizeof(default_gamerpic_png) );
++            sb.len = sizeof(default_gamerpic_png);
++        }
++    }
++    else if (mc_fake_host( host )) route = mc_fake_response( host, method, path, req, status, &sb );
+     else if (!strncmp( host, "images-eds", 10 ))
+     {
+         /* gamer pictures and other artwork: a 1x1 transparent PNG */
+diff --git a/dlls/winhttp/net.c b/dlls/winhttp/net.c
+--- a/dlls/winhttp/net.c
++++ b/dlls/winhttp/net.c
+@@ -321,7 +321,10 @@
+ static BOOL minecraft_host( const WCHAR *host )
+ {
+     if (!wcsnicmp( host, L"cdn.", 4 )) return FALSE;
+-    if (wcsstr( host, L".mktpl." ) || wcsstr( host, L".realms." )) return FALSE; /* never answered: see mc_fake.c */
++    /* never answered (except the sessions the Servers tab waits for): see mc_fake.c */
++    if (wcsstr( host, L".mktpl." ) && wcsnicmp( host, L"layout.", 7 ) && wcsnicmp( host, L"store.", 6 ) &&
++        wcsnicmp( host, L"entitlements.", 13 ) && wcsnicmp( host, L"messaging.", 10 )) return FALSE;
++    if (wcsstr( host, L".realms." )) return FALSE;
+     return ends_with( host, L".minecraft-services.net" ) || ends_with( host, L".minecraft.playfabapi.com" ) ||
+            !wcsicmp( host, L"20ca2.playfabapi.com" ) || ends_with( host, L".realms.minecraft.net" );
+ }
