@@ -1,0 +1,2001 @@
+Subject: pogueweb: Web engine: Electron, off-screen, in a process of its own
+
+The start of web pages in Electron instead of Wine Gecko. pogueweb.dll starts one helper (a native Linux Electron with
+no window, wine-pogue's webengine/main.js) per process when the first page is opened, and carries messages between it and
+the pages' owners: uwpweb and mshtml. Calls nest in both directions, so an app can use a page whose script waits for the
+app. The profile (cookies, storage, caches) is the app package's or the program's own. Without an Electron one is fetched
+by uwptool.py; without that pages are told and stay empty. Requests to telemetry servers are refused (hosts.c).
+
+diff --git a/configure b/configure
+--- a/configure
++++ b/configure
+@@ -1447,6 +1447,7 @@
+ enable_phoneaudioses
+ enable_photometadatahandler
+ enable_pidgen
++enable_pogueweb
+ enable_powrprof
+ enable_printui
+ enable_prntvpt
+@@ -22758,6 +22759,7 @@
+ wine_fn_config_makefile dlls/phoneaudioses enable_phoneaudioses
+ wine_fn_config_makefile dlls/photometadatahandler enable_photometadatahandler
+ wine_fn_config_makefile dlls/pidgen enable_pidgen
++wine_fn_config_makefile dlls/pogueweb enable_pogueweb
+ wine_fn_config_makefile dlls/powrprof enable_powrprof
+ wine_fn_config_makefile dlls/printui enable_printui
+ wine_fn_config_makefile dlls/prntvpt enable_prntvpt
+diff --git a/configure.ac b/configure.ac
+--- a/configure.ac
++++ b/configure.ac
+@@ -3053,6 +3053,7 @@
+ WINE_CONFIG_MAKEFILE(dlls/phoneaudioses)
+ WINE_CONFIG_MAKEFILE(dlls/photometadatahandler)
+ WINE_CONFIG_MAKEFILE(dlls/pidgen)
++WINE_CONFIG_MAKEFILE(dlls/pogueweb)
+ WINE_CONFIG_MAKEFILE(dlls/powrprof)
+ WINE_CONFIG_MAKEFILE(dlls/printui)
+ WINE_CONFIG_MAKEFILE(dlls/prntvpt)
+diff --git a/include/Makefile.in b/include/Makefile.in
+--- a/include/Makefile.in
++++ b/include/Makefile.in
+@@ -1176,6 +1176,7 @@
+ 	wine/test.h \
+ 	wine/unixlib.h \
+ 	wine/uwpweb.h \
++	wine/webengine.h \
+ 	wine/vulkan.h \
+ 	wine/vulkan_driver.h \
+ 	wine/wgl.h \
+diff --git a/include/wine/webengine.h b/include/wine/webengine.h
+new file mode 100644
+--- /dev/null
++++ b/include/wine/webengine.h
+@@ -0,0 +1,208 @@
++/*
++ * webengine: the web engine (Electron, off-screen, in a process of its own) shared by uwpweb and mshtml
++ *
++ * Copyright 2026 wine-uwp contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++
++#ifndef __WINE_WEBENGINE_H
++#define __WINE_WEBENGINE_H
++
++#include <stdlib.h>
++#include <string.h>
++#include <windef.h>
++#include <winbase.h>
++
++/* pogueweb.dll starts one helper (a native Linux Electron that shows nothing itself) per process, when the first page
++ * is opened, and carries messages to and from it. wine-pogue's webengine/main.js (installed as share/wine/
++ * webengine) is the other end. A message is a header and its data, whose meaning is the client's (uwpweb's types are
++ * 100-999, mshtml's 1000-1999).
++ *
++ * A page belongs to the thread that opened it, which must run a message loop: its messages reach the page's callback
++ * there. A call waits for its reply; meanwhile calls from the helper to pages of the waiting thread (and what came
++ * before them) are still given to their callbacks, to any depth, and messages sent to its windows are answered. Other
++ * messages wait until the thread is back in its message loop. */
++
++#define WEBENGINE_PROTOCOL  1
++
++enum webengine_flags
++{
++    WEBENGINE_CALL  = 1,    /* the sender waits for a reply with the same id */
++    WEBENGINE_REPLY = 2,
++};
++
++enum webengine_type
++{
++    WEBENGINE_CONFIG = 1,   /* to the helper, first: see send_config() */
++    WEBENGINE_OPEN,         /* to the helper: kind; a new page */
++    WEBENGINE_CLOSE,        /* to the helper */
++    WEBENGINE_READY,        /* from the helper, first: WEBENGINE_PROTOCOL, Chromium's version */
++    WEBENGINE_DIED,         /* to every page, from this module: the helper is gone (or never started); calls fail */
++    WEBENGINE_LOG,          /* from the helper: level, text */
++};
++
++enum webengine_kind { WEBENGINE_KIND_UWPWEB = 1, WEBENGINE_KIND_MSHTML = 2 };
++
++struct webengine_header
++{
++    UINT32 size;            /* of the data after it */
++    UINT32 type;
++    UINT32 page;            /* 0: the helper itself */
++    UINT32 id;              /* of a call and its reply */
++    UINT32 flags;
++    INT32  status;          /* of a reply: an HRESULT */
++};
++
++struct webengine_msg
++{
++    struct webengine_header header;
++    const BYTE *data;
++};
++
++struct webengine_page;
++typedef void (*webengine_callback)( void *context, const struct webengine_msg *msg );
++/* gets a page's messages first, on the engine's own thread (pictures, cursors: what mustn't wait for the app); TRUE when
++ * that was all. It must not wait for another thread. */
++typedef BOOL (*webengine_direct)( void *context, const struct webengine_msg *msg );
++
++/* whether an Electron is there (without looking for one to download) */
++BOOL WINAPI webengine_available(void);
++/* a new page of this thread; the helper starts meanwhile, what is sent before it runs waits for it. Without an engine the
++ * page is dead from the start, and is told so (WEBENGINE_DIED) like any other. While an Electron is being fetched calls
++ * fail with ERROR_NOT_READY. */
++struct webengine_page *WINAPI webengine_open( UINT32 kind, webengine_callback callback, void *context );
++void WINAPI webengine_close( struct webengine_page *page );   /* no callbacks after it returns */
++/* the page's memory stays until as many releases; for calls from other threads while it may be closed */
++void WINAPI webengine_addref( struct webengine_page *page );
++void WINAPI webengine_release( struct webengine_page *page );
++void WINAPI webengine_set_direct( struct webengine_page *page, webengine_direct direct );
++/* a message to the page's own callback, from its thread's message loop, as if the helper had sent it */
++HRESULT WINAPI webengine_queue( struct webengine_page *page, UINT32 type, const void *data, UINT32 size );
++UINT32 WINAPI webengine_page_id( struct webengine_page *page );
++HRESULT WINAPI webengine_post( struct webengine_page *page, UINT32 type, const void *data, UINT32 size );
++/* a call and its reply: the reply's status (RPC_E_DISCONNECTED without a helper, HRESULT_FROM_WIN32(ERROR_TIMEOUT)),
++ * and its data (webengine_free it) when reply isn't NULL */
++HRESULT WINAPI webengine_call( struct webengine_page *page, UINT32 type, const void *data, UINT32 size, DWORD timeout,
++                               void **reply, UINT32 *reply_size );
++/* answers a call from the helper, from any thread, in the callback or later */
++HRESULT WINAPI webengine_reply( struct webengine_page *page, UINT32 id, HRESULT status, const void *data, UINT32 size );
++void WINAPI webengine_free( void *data );
++/* the page's shared memory, which the helper writes pictures to: reads size bytes from offset */
++BOOL WINAPI webengine_read_shared( struct webengine_page *page, UINT64 offset, void *data, UINT32 size );
++/* a web address that apps' telemetry goes to, which is refused (hosts.c) */
++BOOL WINAPI webengine_is_blocked( const WCHAR *url );
++/* Chromium's version, such as 156.0.8078.159 (known without starting it, from the Electron that would be used) */
++const WCHAR *WINAPI webengine_version(void);
++/* the folder pages of this process keep cookies, storage and caches in, if set before the first page is opened */
++void WINAPI webengine_set_profile( const WCHAR *folder );
++
++/* message data: numbers, and strings as their length and UTF-16 characters, padded to 4 bytes */
++
++struct webengine_writer
++{
++    BYTE *data;
++    UINT32 size, capacity;
++    BOOL failed;
++};
++
++static inline void webengine_put( struct webengine_writer *w, const void *data, UINT32 size )
++{
++    UINT32 padded = (size + 3) & ~3u;
++
++    if (w->failed || padded < size || w->size + padded < padded) { w->failed = TRUE; return; }
++    if (w->size + padded > w->capacity)
++    {
++        UINT32 capacity = w->capacity * 2 > w->size + padded ? w->capacity * 2 : w->size + padded + 256;
++        BYTE *p = realloc( w->data, capacity );
++        if (!p) { w->failed = TRUE; return; }
++        w->data = p;
++        w->capacity = capacity;
++    }
++    if (size) memcpy( w->data + w->size, data, size );
++    memset( w->data + w->size + size, 0, padded - size );
++    w->size += padded;
++}
++
++static inline void webengine_put_u32( struct webengine_writer *w, UINT32 value ) { webengine_put( w, &value, sizeof(value) ); }
++static inline void webengine_put_f64( struct webengine_writer *w, double value ) { webengine_put( w, &value, sizeof(value) ); }
++static inline void webengine_put_bytes( struct webengine_writer *w, const void *data, UINT32 size )
++{
++    webengine_put_u32( w, size );
++    webengine_put( w, data, size );
++}
++static inline void webengine_put_strn( struct webengine_writer *w, const WCHAR *str, UINT32 len )
++{
++    webengine_put_u32( w, len );
++    webengine_put( w, str, len * sizeof(WCHAR) );
++}
++static inline void webengine_put_str( struct webengine_writer *w, const WCHAR *str )
++{
++    webengine_put_strn( w, str, str ? lstrlenW( str ) : 0 );
++}
++
++struct webengine_reader
++{
++    const BYTE *p, *end;
++};
++
++static inline void webengine_read_msg( struct webengine_reader *r, const void *data, UINT32 size )
++{
++    r->p = data;
++    r->end = r->p + size;
++}
++static inline const void *webengine_get( struct webengine_reader *r, UINT32 size )
++{
++    const BYTE *p = r->p;
++    UINT32 padded = (size + 3) & ~3u;
++    if (padded < size || (SIZE_T)(r->end - p) < padded) { r->p = r->end; return NULL; }
++    r->p += padded;
++    return p;
++}
++static inline UINT32 webengine_get_u32( struct webengine_reader *r )
++{
++    const UINT32 *p = webengine_get( r, sizeof(*p) );
++    return p ? *p : 0;
++}
++static inline double webengine_get_f64( struct webengine_reader *r )
++{
++    const void *p = webengine_get( r, sizeof(double) );
++    double ret = 0;
++    if (p) memcpy( &ret, p, sizeof(ret) );
++    return ret;
++}
++static inline const BYTE *webengine_get_bytes( struct webengine_reader *r, UINT32 *size )
++{
++    const BYTE *p;
++    *size = webengine_get_u32( r );
++    if (!(p = webengine_get( r, *size ))) *size = 0;
++    return p;
++}
++/* a copy to free(), never NULL unless out of memory */
++static inline WCHAR *webengine_get_str( struct webengine_reader *r )
++{
++    UINT32 len = webengine_get_u32( r );
++    const WCHAR *p = len < 0x40000000 ? webengine_get( r, len * sizeof(WCHAR) ) : NULL;
++    WCHAR *ret;
++
++    if (!p) len = 0;
++    if (!(ret = malloc( (len + 1) * sizeof(WCHAR) ))) return NULL;
++    if (len) memcpy( ret, p, len * sizeof(WCHAR) );
++    ret[len] = 0;
++    return ret;
++}
++
++#endif /* __WINE_WEBENGINE_H */
+diff --git a/dlls/pogueweb/Makefile.in b/dlls/pogueweb/Makefile.in
+new file mode 100644
+--- /dev/null
++++ b/dlls/pogueweb/Makefile.in
+@@ -0,0 +1,10 @@
++MODULE    = pogueweb.dll
++UNIXLIB   = pogueweb.so
++IMPORTLIB = pogueweb
++IMPORTS   = user32 advapi32 kernelbase
++UNIX_LIBS = $(PTHREAD_LIBS)
++
++SOURCES = \
++	hosts.c \
++	main.c \
++	unixlib.c
+diff --git a/dlls/pogueweb/hosts.c b/dlls/pogueweb/hosts.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/pogueweb/hosts.c
+@@ -0,0 +1,143 @@
++/*
++ * pogueweb: hosts that are refused, and hosts answered inside the app
++ *
++ * Copyright 2026 wine-uwp contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdarg.h>
++#include "windef.h"
++#include "winbase.h"
++#include "wine/debug.h"
++#include "private.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(webengine);
++
++/* Only telemetry, crash reporting and analytics: ad servers, ad verification and everything else load. A request
++ * to one of these fails as it would offline, which every SDK handles. A name matches itself and its subdomains;
++ * a name ending in '.' matches any name starting with it (regional servers). WINE_UWP_WEB_BLOCK adds names
++ * (separated by ';' or ','), and WINE_UWP_WEB_BLOCK=0 blocks nothing. */
++static const WCHAR *const blocked[] =
++{
++    /* Microsoft: Windows, Office and Xbox telemetry (1DS / Aria / OneCollector / Vortex), Application Insights,
++     * App Center, Clarity, Edge's diagnostics */
++    L"vortex.data.microsoft.com", L"vortex-win.data.microsoft.com", L"settings-win.data.microsoft.com",
++    L"watson.telemetry.microsoft.com", L"watson.microsoft.com", L"telemetry.microsoft.com", L"events.data.microsoft.com",
++    L"browser.events.data.msn.com", L"self.events.data.microsoft.com", L"mobile.events.data.microsoft.com",
++    L"pipe.aria.microsoft.com", L"browser.pipe.aria.microsoft.com", L"telecommand.telemetry.microsoft.com",
++    L"oca.telemetry.microsoft.com", L"sqm.telemetry.microsoft.com", L"df.telemetry.microsoft.com",
++    L"dc.services.visualstudio.com", L"dc.applicationinsights.azure.com", L"dc.applicationinsights.microsoft.com",
++    L"in.applicationinsights.azure.com", L"applicationinsights.azure.com", L"js.monitor.azure.com",
++    L"in.appcenter.ms", L"appcenter.ms", L"api.appcenter.ms", L"clarity.ms", L"c.clarity.ms",
++    L"sb.scorecardresearch.com", L"web.vortex.data.microsoft.com",
++    L"umwatson.events.data.microsoft.com", L"modern.watson.data.microsoft.com", L"functional.events.data.microsoft.com",
++    L"data-edge.smartscreen.microsoft.com",
++    /* Google */
++    L"google-analytics.com", L"ssl.google-analytics.com", L"www.google-analytics.com", L"analytics.google.com",
++    L"region1.google-analytics.com", L"region1.analytics.google.com", L"stats.g.doubleclick.net",
++    L"firebaselogging-pa.googleapis.com", L"firebaselogging.googleapis.com", L"app-measurement.com",
++    L"crashlytics.com", L"settings.crashlytics.com", L"reports.crashlytics.com", L"firebase-settings.crashlytics.com",
++    /* crash and error reporting */
++    L"sentry.io", L"ingest.sentry.io", L"bugsnag.com", L"notify.bugsnag.com", L"sessions.bugsnag.com",
++    L"raygun.io", L"api.raygun.io", L"rollbar.com", L"api.rollbar.com", L"backtrace.io",
++    /* game and app analytics */
++    L"cdp.cloud.unity3d.com", L"perf-events.cloud.unity3d.com", L"config.uca.cloud.unity3d.com",
++    L"api.uca.cloud.unity3d.com", L"stats.unity3d.com", L"analytics.cloud.unity3d.com", L"collect.analytics.unity3d.com",
++    L"api.gameanalytics.com", L"gameanalytics.com", L"api2.amplitude.com", L"api.amplitude.com", L"amplitude.com",
++    L"api.mixpanel.com", L"mixpanel.com", L"api-js.mixpanel.com", L"heapanalytics.com", L"api.segment.io",
++    L"cdn.segment.com", L"api.segment.com", L"logs.mobile.flurry.com", L"data.flurry.com", L"flurry.com",
++    L"api.newrelic.com", L"bam.nr-data.net", L"js-agent.newrelic.com", L"browser-intake-datadoghq.com",
++    L"rum.browser-intake-datadoghq.com", L"logs.browser-intake-datadoghq.com", L"hotjar.com", L"script.hotjar.com",
++    L"vars.hotjar.com", L"in.hotjar.com", L"fullstory.com", L"rs.fullstory.com", L"mouseflow.com",
++    L"stats.wp.com", L"pixel.wp.com", L"telemetry.gameloft.com", L"tracking.gameloft.com",
++};
++
++static WCHAR *extra;   /* WINE_UWP_WEB_BLOCK */
++static BOOL disabled;
++
++static BOOL CALLBACK init_extra( INIT_ONCE *once, void *param, void **context )
++{
++    WCHAR buf[4096];
++    DWORD len = GetEnvironmentVariableW( L"WINE_UWP_WEB_BLOCK", buf, ARRAY_SIZE(buf) );
++
++    if (!len || len >= ARRAY_SIZE(buf)) return TRUE;
++    if (!wcscmp( buf, L"0" )) { disabled = TRUE; return TRUE; }
++    extra = wcsdup( buf );
++    return TRUE;
++}
++
++static BOOL host_matches( const WCHAR *host, size_t len, const WCHAR *name, size_t name_len )
++{
++    if (name_len && name[name_len - 1] == '.') return len >= name_len && !wcsnicmp( host, name, name_len );
++    if (len == name_len) return !wcsnicmp( host, name, len );
++    return len > name_len && host[len - name_len - 1] == '.' && !wcsnicmp( host + len - name_len, name, name_len );
++}
++
++static BOOL host_blocked( const WCHAR *host, size_t len )
++{
++    const WCHAR *p, *end;
++    UINT i;
++
++    for (i = 0; i < ARRAY_SIZE(blocked); i++)
++        if (host_matches( host, len, blocked[i], wcslen( blocked[i] ) )) return TRUE;
++    for (p = extra; p && *p; p = *end ? end + 1 : end)
++    {
++        while (*p == ' ') p++;
++        for (end = p; *end && *end != ';' && *end != ','; end++);
++        if (end > p && host_matches( host, len, p, end - p )) return TRUE;
++    }
++    return FALSE;
++}
++
++BOOL WINAPI webengine_is_blocked( const WCHAR *url )
++{
++    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
++    const WCHAR *host, *end;
++
++    InitOnceExecuteOnce( &once, init_extra, NULL, NULL );
++    if (disabled || !url) return FALSE;
++    if (wcsnicmp( url, L"http://", 7 ) && wcsnicmp( url, L"https://", 8 ) && wcsnicmp( url, L"ws://", 5 ) &&
++        wcsnicmp( url, L"wss://", 6 )) return FALSE;
++    host = wcschr( url, ':' ) + 3;
++    if ((end = wcspbrk( host, L"/?#" )) && wcschr( host, '@' ) && wcschr( host, '@' ) < end) host = wcschr( host, '@' ) + 1;
++    end = host + wcscspn( host, L":/?#" );
++    if (!host_blocked( host, end - host )) return FALSE;
++    TRACE( "refused %s.\n", debugstr_w(url) );
++    return TRUE;
++}
++
++/* every name of the list, for the helper, which refuses them itself */
++void put_blocked_hosts( struct webengine_writer *w )
++{
++    const WCHAR *p, *end;
++    UINT32 i, count;
++
++    webengine_is_blocked( L"" );   /* reads WINE_UWP_WEB_BLOCK */
++    count = disabled ? 0 : ARRAY_SIZE(blocked);
++    for (p = extra; p && *p; p = *end ? end + 1 : end)
++    {
++        for (end = p; *end && *end != ';' && *end != ','; end++);
++        count++;
++    }
++    webengine_put_u32( w, count );
++    if (!disabled) for (i = 0; i < ARRAY_SIZE(blocked); i++) webengine_put_str( w, blocked[i] );
++    for (p = extra; p && *p; p = *end ? end + 1 : end)
++    {
++        for (end = p; *end && *end != ';' && *end != ','; end++);
++        while (*p == ' ') p++;
++        webengine_put_strn( w, p, end > p ? end - p : 0 );
++    }
++}
+diff --git a/dlls/pogueweb/main.c b/dlls/pogueweb/main.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/pogueweb/main.c
+@@ -0,0 +1,869 @@
++/*
++ * pogueweb: the web engine helper, its messages and the threads they belong to
++ *
++ * Copyright 2026 wine-uwp contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdarg.h>
++#include <stdio.h>
++
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
++#include "windef.h"
++#include "winbase.h"
++#include "winuser.h"
++#include "winnls.h"
++#include "winreg.h"
++#include "winternl.h"
++#include "appmodel.h"
++#include "wine/list.h"
++#include "wine/debug.h"
++#include "private.h"
++#include "unixlib.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(webengine);
++
++static CRITICAL_SECTION cs;
++static CRITICAL_SECTION_DEBUG cs_debug =
++{
++    0, 0, &cs,
++    { &cs_debug.ProcessLocksList, &cs_debug.ProcessLocksList },
++      0, 0, { (DWORD_PTR)(__FILE__ ": cs") }
++};
++static CRITICAL_SECTION cs = { &cs_debug, -1, 0, 0, 0, 0 };
++
++/* a thread with pages: its messages, the window that tells it of them and the event that ends its waits */
++struct owner
++{
++    struct list entry;
++    struct list queue;
++    LONG ref;               /* pages, and calls under way */
++    DWORD tid;
++    HWND hwnd;
++    HANDLE event;
++    BOOL posted;
++};
++
++struct webengine_page
++{
++    struct list entry;
++    LONG ref;
++    UINT32 id;
++    BOOL closed;
++    int shared;             /* a Unix descriptor */
++    struct owner *owner;
++    webengine_callback callback;
++    void *context;
++    BOOL dead;              /* its helper is gone */
++    webengine_direct direct;
++    CRITICAL_SECTION direct_cs;
++};
++
++struct queued
++{
++    struct list entry;
++    struct webengine_page *page;
++    struct webengine_header header;
++    BYTE data[1];
++};
++
++/* a call waiting for its reply */
++struct waiter
++{
++    struct list entry;
++    UINT32 id;
++    BOOL done;
++    HANDLE event;
++    HRESULT status;
++    BYTE *data;
++    UINT32 size;
++};
++
++struct pending
++{
++    struct list entry;
++    UINT32 size;
++    BYTE data[1];
++};
++
++static struct list owners = LIST_INIT( owners );
++static struct list pages = LIST_INIT( pages );
++static struct list waiters = LIST_INIT( waiters );
++static struct list pending = LIST_INIT( pending );     /* sent before the helper runs */
++static UINT32 last_page, last_call;
++static WCHAR profile[MAX_PATH];
++static HINSTANCE instance;
++
++static BOOL fetching;                  /* no Electron yet: calls fail at once, messages wait */
++static enum { ENGINE_NONE, ENGINE_STARTING, ENGINE_RUNNING, ENGINE_DEAD } state;
++static CRITICAL_SECTION write_cs;      /* one message at a time; taken after cs, never before it */
++static CRITICAL_SECTION_DEBUG write_cs_debug =
++{
++    0, 0, &write_cs,
++    { &write_cs_debug.ProcessLocksList, &write_cs_debug.ProcessLocksList },
++      0, 0, { (DWORD_PTR)(__FILE__ ": write_cs") }
++};
++static CRITICAL_SECTION write_cs = { &write_cs_debug, -1, 0, 0, 0, 0 };
++
++#define WM_WEBENGINE (WM_USER + 0x200)
++
++/* ---- threads and their messages ---- */
++
++static void page_release( struct webengine_page *page );
++
++static void owner_release( struct owner *owner )
++{
++    if (InterlockedDecrement( &owner->ref )) return;
++    EnterCriticalSection( &cs );
++    list_remove( &owner->entry );
++    LeaveCriticalSection( &cs );
++    SetWindowLongPtrW( owner->hwnd, GWLP_USERDATA, 0 );
++    if (owner->tid == GetCurrentThreadId()) DestroyWindow( owner->hwnd );
++    else PostMessageW( owner->hwnd, WM_CLOSE, 0, 0 );
++    CloseHandle( owner->event );
++    free( owner );
++}
++
++static void page_release( struct webengine_page *page )
++{
++    if (InterlockedDecrement( &page->ref )) return;
++    if (page->shared != -1)
++    {
++        struct shared_params params = { page->shared };
++        WINE_UNIX_CALL( unix_shared_close, &params );
++    }
++    owner_release( page->owner );
++    DeleteCriticalSection( &page->direct_cs );
++    free( page );
++}
++
++/* Gives a thread's messages to their pages. Within a call only those up to the last call from the helper: the page
++ * waits for that answer, everything else waits until the thread is back in its message loop. */
++static void dispatch( struct owner *owner, BOOL waiting )
++{
++    for (;;)
++    {
++        struct queued *msg = NULL, *q;
++        struct webengine_msg m;
++
++        EnterCriticalSection( &cs );
++        if (!list_empty( &owner->queue ))
++        {
++            BOOL give = !waiting;
++            if (waiting) LIST_FOR_EACH_ENTRY( q, &owner->queue, struct queued, entry )
++                if (q->header.flags & WEBENGINE_CALL) { give = TRUE; break; }
++            if (give)
++            {
++                msg = LIST_ENTRY( list_head( &owner->queue ), struct queued, entry );
++                list_remove( &msg->entry );
++            }
++        }
++        LeaveCriticalSection( &cs );
++        if (!msg) return;
++        m.header = msg->header;
++        m.data = msg->data;
++        if (!msg->page->closed) msg->page->callback( msg->page->context, &m );
++        page_release( msg->page );
++        free( msg );
++    }
++}
++
++static LRESULT CALLBACK owner_wndproc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
++{
++    struct owner *owner = (struct owner *)GetWindowLongPtrW( hwnd, GWLP_USERDATA );
++
++    if (msg == WM_WEBENGINE && owner)
++    {
++        InterlockedIncrement( &owner->ref );
++        EnterCriticalSection( &cs );
++        owner->posted = FALSE;
++        LeaveCriticalSection( &cs );
++        dispatch( owner, FALSE );
++        owner_release( owner );
++        return 0;
++    }
++    return DefWindowProcW( hwnd, msg, wparam, lparam );
++}
++
++static BOOL CALLBACK register_class( INIT_ONCE *once, void *param, void **context )
++{
++    WNDCLASSW cls = { 0 };
++
++    cls.lpfnWndProc = owner_wndproc;
++    cls.hInstance = instance;
++    cls.lpszClassName = L"PogueWebEngine";
++    RegisterClassW( &cls );
++    return TRUE;
++}
++
++static struct owner *find_owner( DWORD tid )   /* in cs; a reference */
++{
++    struct owner *owner;
++
++    LIST_FOR_EACH_ENTRY( owner, &owners, struct owner, entry )
++        if (owner->tid == tid && owner->ref > 0) { InterlockedIncrement( &owner->ref ); return owner; }
++    return NULL;
++}
++
++static struct owner *get_owner(void)
++{
++    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
++    struct owner *owner;
++
++    EnterCriticalSection( &cs );
++    owner = find_owner( GetCurrentThreadId() );
++    LeaveCriticalSection( &cs );
++    if (owner) return owner;
++
++    InitOnceExecuteOnce( &once, register_class, NULL, NULL );
++    if (!(owner = calloc( 1, sizeof(*owner) ))) return NULL;
++    owner->ref = 1;
++    owner->tid = GetCurrentThreadId();
++    owner->event = CreateEventW( NULL, FALSE, FALSE, NULL );
++    owner->hwnd = CreateWindowExW( 0, L"PogueWebEngine", NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, instance, NULL );
++    list_init( &owner->queue );
++    if (!owner->hwnd || !owner->event)
++    {
++        ERR( "no window or event for thread %#lx.\n", owner->tid );
++        if (owner->hwnd) DestroyWindow( owner->hwnd );
++        if (owner->event) CloseHandle( owner->event );
++        free( owner );
++        return NULL;
++    }
++    SetWindowLongPtrW( owner->hwnd, GWLP_USERDATA, (LONG_PTR)owner );
++    EnterCriticalSection( &cs );
++    list_add_tail( &owners, &owner->entry );
++    LeaveCriticalSection( &cs );
++    return owner;
++}
++
++/* in cs */
++static void queue_message( struct webengine_page *page, struct queued *msg )
++{
++    struct owner *owner = page->owner;
++
++    InterlockedIncrement( &page->ref );
++    msg->page = page;
++    list_add_tail( &owner->queue, &msg->entry );
++    if (!owner->posted) owner->posted = PostMessageW( owner->hwnd, WM_WEBENGINE, 0, 0 );
++    if (msg->header.flags & WEBENGINE_CALL) SetEvent( owner->event );
++}
++
++/* ---- the helper ---- */
++
++static HRESULT write_message( const BYTE *data, UINT32 size )
++{
++    struct io_params params = { (ULONG_PTR)data, size };
++    struct pending *p;
++
++    EnterCriticalSection( &cs );
++    if (state == ENGINE_STARTING)
++    {
++        if ((p = malloc( offsetof( struct pending, data[size] ) )))
++        {
++            p->size = size;
++            memcpy( p->data, data, size );
++            list_add_tail( &pending, &p->entry );
++        }
++        LeaveCriticalSection( &cs );
++        return p ? S_OK : E_OUTOFMEMORY;
++    }
++    if (state != ENGINE_RUNNING)
++    {
++        LeaveCriticalSection( &cs );
++        return RPC_E_DISCONNECTED;
++    }
++    EnterCriticalSection( &write_cs );
++    LeaveCriticalSection( &cs );
++    WINE_UNIX_CALL( unix_write, &params );
++    LeaveCriticalSection( &write_cs );
++    return params.result ? RPC_E_DISCONNECTED : S_OK;
++}
++
++static HRESULT send_message( UINT32 type, UINT32 page, UINT32 id, UINT32 flags, HRESULT status, const void *data, UINT32 size )
++{
++    struct webengine_header *header;
++    HRESULT hr;
++
++    if (!(header = malloc( sizeof(*header) + size ))) return E_OUTOFMEMORY;
++    header->size = size;
++    header->type = type;
++    header->page = page;
++    header->id = id;
++    header->flags = flags;
++    header->status = status;
++    if (size) memcpy( header + 1, data, size );
++    hr = write_message( (BYTE *)header, sizeof(*header) + size );
++    free( header );
++    return hr;
++}
++
++static BOOL unix_path( const WCHAR *path, char *out, size_t size )
++{
++    char *(CDECL *get_unix_name)( const WCHAR * ) = (void *)GetProcAddress( GetModuleHandleW( L"kernel32.dll" ), "wine_get_unix_file_name" );
++    char *name;
++
++    out[0] = 0;
++    if (!get_unix_name || !(name = get_unix_name( path ))) return FALSE;
++    lstrcpynA( out, name, size );
++    HeapFree( GetProcessHeap(), 0, name );
++    return TRUE;
++}
++
++/* share/wine, or the build tree's folder for a Wine run from there */
++static void data_path( const WCHAR *name, char *out, size_t size )
++{
++    WCHAR dir[MAX_PATH], path[MAX_PATH * 2];
++    const WCHAR *p = dir;
++
++    out[0] = 0;
++    if (!GetEnvironmentVariableW( L"WINEDATADIR", dir, ARRAY_SIZE(dir) ) &&
++        !GetEnvironmentVariableW( L"WINEBUILDDIR", dir, ARRAY_SIZE(dir) )) return;
++    if (!wcsncmp( p, L"\\??\\", 4 )) p += 4;
++    if (p[1] == ':') swprintf( path, ARRAY_SIZE(path), L"%s\\%s", p, name );
++    else swprintf( path, ARRAY_SIZE(path), L"\\\\?\\%s\\%s", p, name );
++    unix_path( path, out, size );
++}
++
++static void env_path( const char *var, const WCHAR *name, char *out, size_t size )
++{
++    DWORD len = GetEnvironmentVariableA( var, out, size );
++    if (!len || len >= size) data_path( name, out, size );
++}
++
++/* where a process's pages keep their cookies, storage and caches: an app package's own folder, else one per program */
++static void default_profile( WCHAR *path, DWORD size )
++{
++    WCHAR local[MAX_PATH], family[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1], exe[MAX_PATH], *name;
++    UINT32 len = ARRAY_SIZE(family);
++
++    if (!GetEnvironmentVariableW( L"LOCALAPPDATA", local, ARRAY_SIZE(local) )) lstrcpyW( local, L"C:\\windows\\temp" );
++    if (!GetCurrentPackageFamilyName( &len, family ))
++    {
++        swprintf( path, size, L"%s\\Packages\\%s\\AC\\WebEngine", local, family );
++        return;
++    }
++    if (!GetModuleFileNameW( NULL, exe, ARRAY_SIZE(exe) )) lstrcpyW( exe, L"app.exe" );
++    name = wcsrchr( exe, '\\' ) ? wcsrchr( exe, '\\' ) + 1 : exe;
++    swprintf( path, size, L"%s\\wine-pogue\\WebEngine\\%s", local, name );
++}
++
++static void create_folders( WCHAR *path )
++{
++    WCHAR *p;
++
++    for (p = wcschr( path, '\\' ); p && (p = wcschr( p + 1, '\\' )); )
++    {
++        *p = 0;
++        CreateDirectoryW( path, NULL );
++        *p = '\\';
++    }
++    CreateDirectoryW( path, NULL );
++}
++
++static void send_config(void)
++{
++    struct webengine_writer w = { 0 };
++    WCHAR locale[LOCALE_NAME_MAX_LENGTH];
++    struct webengine_header *header;
++    struct io_params params;
++    BYTE *data;
++
++    /* protocol, language, whether the network is off, refused hosts */
++    if (!GetUserDefaultLocaleName( locale, ARRAY_SIZE(locale) )) lstrcpyW( locale, L"en-US" );
++    webengine_put_u32( &w, WEBENGINE_PROTOCOL );
++    webengine_put_str( &w, locale );
++    webengine_put_u32( &w, !!GetEnvironmentVariableW( L"WINE_UWP_BLOCK_NET", NULL, 0 ) ||
++                           !!GetEnvironmentVariableW( L"WINE_UWP_OFFLINE", NULL, 0 ) );
++    put_blocked_hosts( &w );
++    if (!w.failed && (data = calloc( 1, sizeof(*header) + w.size )))
++    {
++        header = (struct webengine_header *)data;
++        header->size = w.size;
++        header->type = WEBENGINE_CONFIG;
++        memcpy( header + 1, w.data, w.size );
++        params.buffer = (ULONG_PTR)data;
++        params.size = sizeof(*header) + w.size;
++        WINE_UNIX_CALL( unix_write, &params );
++        free( data );
++    }
++    free( w.data );
++}
++
++static BOOL read_exactly( void *buffer, UINT32 size )
++{
++    struct io_params params = { (ULONG_PTR)buffer, size };
++
++    if (!size) return TRUE;
++    WINE_UNIX_CALL( unix_read, &params );
++    return !params.result;
++}
++
++static void receive( const struct webengine_header *header, struct queued *msg )
++{
++    struct webengine_page *page;
++    struct waiter *waiter;
++
++    if (header->type == WEBENGINE_LOG && !header->page)
++    {
++        struct webengine_reader r;
++        WCHAR *text;
++        UINT32 level;
++
++        webengine_read_msg( &r, msg->data, header->size );
++        level = webengine_get_u32( &r );
++        text = webengine_get_str( &r );
++        if (level >= 2) WARN( "helper: %s\n", debugstr_w(text) );
++        else TRACE( "helper: %s\n", debugstr_w(text) );
++        free( text );
++        free( msg );
++        return;
++    }
++    EnterCriticalSection( &cs );
++    if (header->flags & WEBENGINE_REPLY)
++    {
++        LIST_FOR_EACH_ENTRY( waiter, &waiters, struct waiter, entry )
++        {
++            if (waiter->id != header->id) continue;
++            waiter->status = header->status;
++            if (header->size && (waiter->data = malloc( header->size )))
++            {
++                memcpy( waiter->data, msg->data, header->size );
++                waiter->size = header->size;
++            }
++            waiter->done = TRUE;
++            SetEvent( waiter->event );
++            break;
++        }
++        LeaveCriticalSection( &cs );
++        free( msg );
++        return;
++    }
++    LIST_FOR_EACH_ENTRY( page, &pages, struct webengine_page, entry )
++    {
++        if (page->id != header->page) continue;
++        if (page->direct)
++        {
++            struct webengine_msg m = { *header, msg->data };
++            BOOL done;
++
++            InterlockedIncrement( &page->ref );
++            LeaveCriticalSection( &cs );
++            EnterCriticalSection( &page->direct_cs );
++            done = page->closed || page->direct( page->context, &m );
++            LeaveCriticalSection( &page->direct_cs );
++            EnterCriticalSection( &cs );
++            if (!done && !page->closed) { queue_message( page, msg ); msg = NULL; }
++            LeaveCriticalSection( &cs );
++            if (msg && page->closed && (header->flags & WEBENGINE_CALL))
++                send_message( header->type, header->page, header->id, WEBENGINE_REPLY, E_ABORT, NULL, 0 );
++            page_release( page );
++            free( msg );
++            return;
++        }
++        queue_message( page, msg );
++        LeaveCriticalSection( &cs );
++        return;
++    }
++    LeaveCriticalSection( &cs );
++    /* a page just closed: what waits for an answer gets one */
++    if (header->flags & WEBENGINE_CALL) send_message( header->type, header->page, header->id, WEBENGINE_REPLY, E_ABORT, NULL, 0 );
++    free( msg );
++}
++
++static void engine_died(void)
++{
++    struct webengine_page *page;
++    struct waiter *waiter;
++    struct pending *p, *next;
++    struct queued *msg;
++
++    EnterCriticalSection( &cs );
++    state = ENGINE_DEAD;
++    LIST_FOR_EACH_ENTRY_SAFE( p, next, &pending, struct pending, entry )
++    {
++        list_remove( &p->entry );
++        free( p );
++    }
++    LIST_FOR_EACH_ENTRY( waiter, &waiters, struct waiter, entry )
++    {
++        if (waiter->done) continue;
++        waiter->status = RPC_E_DISCONNECTED;
++        waiter->done = TRUE;
++        SetEvent( waiter->event );
++    }
++    LIST_FOR_EACH_ENTRY( page, &pages, struct webengine_page, entry )
++    {
++        if (page->dead) continue;
++        page->dead = TRUE;
++        if (!(msg = calloc( 1, sizeof(*msg) ))) continue;
++        msg->header.type = WEBENGINE_DIED;
++        msg->header.page = page->id;
++        queue_message( page, msg );
++    }
++    LeaveCriticalSection( &cs );
++}
++
++/* starts the helper (which may first be fetched), then reads what it sends until it is gone */
++static DWORD WINAPI engine_thread( void *arg )
++{
++    struct start_params *params;
++    struct webengine_header header;
++    struct pending *p, *next;
++    WCHAR folder[MAX_PATH + 32];
++    struct queued *msg;
++    BOOL started = FALSE;
++
++    SetThreadDescription( GetCurrentThread(), L"webengine" );
++    if ((params = calloc( 1, sizeof(*params) )))
++    {
++        env_path( "WINE_UWP_WEBENGINE_SCRIPT", L"webengine\\main.js", params->script, sizeof(params->script) );
++        data_path( L"electron", params->bundled, sizeof(params->bundled) );
++        env_path( "WINE_UWP_TOOL", L"uwp\\uwptool.py", params->tool, sizeof(params->tool) );
++        if (profile[0]) lstrcpynW( folder, profile, ARRAY_SIZE(folder) );
++        else default_profile( folder, ARRAY_SIZE(folder) );
++        create_folders( folder );
++        unix_path( folder, params->profile, sizeof(params->profile) );
++        params->screen_width = GetSystemMetrics( SM_CXSCREEN );
++        params->screen_height = GetSystemMetrics( SM_CYSCREEN );
++        params->trace = TRACE_ON(webengine) || WARN_ON(webengine);
++        TRACE( "script %s, profile %s.\n", debugstr_a(params->script), debugstr_a(params->profile) );
++        fetching = !webengine_available();
++        WINE_UNIX_CALL( unix_start, params );
++        fetching = FALSE;
++        if (params->result) ERR( "the web engine does not start (error %d): web pages stay empty.\n", params->result );
++        else started = TRUE;
++        free( params );
++    }
++    if (started)
++    {
++        send_config();
++        EnterCriticalSection( &cs );
++        LIST_FOR_EACH_ENTRY_SAFE( p, next, &pending, struct pending, entry )
++        {
++            struct io_params io = { (ULONG_PTR)p->data, p->size };
++            WINE_UNIX_CALL( unix_write, &io );
++            list_remove( &p->entry );
++            free( p );
++        }
++        state = ENGINE_RUNNING;
++        LeaveCriticalSection( &cs );
++
++        while (read_exactly( &header, sizeof(header) ))
++        {
++            if (header.size > 0x40000000 || !(msg = malloc( offsetof( struct queued, data[header.size + 1] ) )))
++            {
++                ERR( "message of %u bytes.\n", header.size );
++                break;
++            }
++            msg->header = header;
++            if (!read_exactly( msg->data, header.size )) { free( msg ); break; }
++            receive( &header, msg );
++        }
++        WARN( "the web engine ended.\n" );
++        engine_died();   /* before the descriptor goes, so nobody writes to it then */
++        EnterCriticalSection( &write_cs );
++        WINE_UNIX_CALL( unix_stop, NULL );
++        LeaveCriticalSection( &write_cs );
++        return 0;
++    }
++    engine_died();
++    return 0;
++}
++
++static BOOL CALLBACK init_unix( INIT_ONCE *once, void *param, void **context )
++{
++    return !__wine_init_unix_call();
++}
++
++static BOOL start_engine(void)
++{
++    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
++    static DWORD starts, last_start;
++    HMODULE module;
++    HANDLE thread;
++    BOOL ret = TRUE;
++
++    if (!InitOnceExecuteOnce( &once, init_unix, NULL, NULL ))
++    {
++        ERR( "no Unix side.\n" );
++        return FALSE;
++    }
++    EnterCriticalSection( &cs );
++    if (state == ENGINE_NONE || state == ENGINE_DEAD)
++    {
++        /* one that keeps ending is not started for ever */
++        if (GetTickCount() - last_start > 60000) starts = 0;
++        if (++starts > 4) ret = FALSE;
++        else
++        {
++            last_start = GetTickCount();
++            state = ENGINE_STARTING;
++            GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
++                                (const WCHAR *)start_engine, &module );
++            if ((thread = CreateThread( NULL, 0, engine_thread, NULL, 0, NULL ))) CloseHandle( thread );
++            else { state = ENGINE_DEAD; ret = FALSE; }
++        }
++    }
++    LeaveCriticalSection( &cs );
++    return ret;
++}
++
++static const char *electron_version(void)
++{
++    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
++    static struct find_params params;
++    static DWORD last;
++
++    if (!InitOnceExecuteOnce( &once, init_unix, NULL, NULL )) return "";
++    EnterCriticalSection( &cs );
++    if (!params.version[0] && (!last || GetTickCount() - last > 2000))   /* one may have been fetched since */
++    {
++        data_path( L"electron", params.bundled, sizeof(params.bundled) );
++        WINE_UNIX_CALL( unix_find, &params );
++        last = GetTickCount() | 1;
++    }
++    LeaveCriticalSection( &cs );
++    return params.version;
++}
++
++/* ---- exports ---- */
++
++BOOL WINAPI webengine_available(void)
++{
++    return electron_version()[0] != 0;
++}
++
++const WCHAR *WINAPI webengine_version(void)
++{
++    /* Chromium's version is told by the helper only; pages' user agents need its first number before */
++    static WCHAR version[32];
++    int major;
++
++    if (!version[0])
++    {
++        major = atoi( electron_version() );
++        /* Electron N has Chromium 2N + 66 (every other release since Electron 20) */
++        swprintf( version, ARRAY_SIZE(version), L"%d.0.0.0", major ? major * 2 + 66 : 156 );
++    }
++    return version;
++}
++
++void WINAPI webengine_set_profile( const WCHAR *folder )
++{
++    EnterCriticalSection( &cs );
++    lstrcpynW( profile, folder ? folder : L"", ARRAY_SIZE(profile) );
++    LeaveCriticalSection( &cs );
++}
++
++struct webengine_page *WINAPI webengine_open( UINT32 kind, webengine_callback callback, void *context )
++{
++    struct webengine_writer w = { 0 };
++    struct shared_params shared = { -1 };
++    struct webengine_page *page;
++
++    BOOL started = start_engine();
++
++    if (!(page = calloc( 1, sizeof(*page) ))) return NULL;
++    if (!(page->owner = get_owner())) { free( page ); return NULL; }
++    if (started) WINE_UNIX_CALL( unix_shared_create, &shared );
++    InitializeCriticalSectionEx( &page->direct_cs, 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO );
++    page->direct_cs.DebugInfo->Spare[0] = (DWORD_PTR)(__FILE__ ": webengine_page.direct_cs");
++    page->ref = 1;
++    page->shared = shared.fd;
++    page->callback = callback;
++    page->context = context;
++    EnterCriticalSection( &cs );
++    page->id = ++last_page;
++    list_add_tail( &pages, &page->entry );
++    LeaveCriticalSection( &cs );
++    webengine_put_u32( &w, kind );
++    webengine_put_u32( &w, shared.fd );
++    if (!started)
++    {
++        page->dead = TRUE;
++        webengine_queue( page, WEBENGINE_DIED, NULL, 0 );
++    }
++    else webengine_post( page, WEBENGINE_OPEN, w.data, w.size );
++    free( w.data );
++    TRACE( "page %u, kind %u.\n", page->id, kind );
++    return page;
++}
++
++void WINAPI webengine_close( struct webengine_page *page )
++{
++    struct queued *msg, *next;
++    struct list drop = LIST_INIT( drop );
++
++    if (!page) return;
++    TRACE( "page %u.\n", page->id );
++    EnterCriticalSection( &cs );
++    page->closed = TRUE;
++    list_remove( &page->entry );
++    LIST_FOR_EACH_ENTRY_SAFE( msg, next, &page->owner->queue, struct queued, entry )
++    {
++        if (msg->page != page) continue;
++        list_remove( &msg->entry );
++        list_add_tail( &drop, &msg->entry );
++    }
++    LeaveCriticalSection( &cs );
++    LIST_FOR_EACH_ENTRY_SAFE( msg, next, &drop, struct queued, entry )
++    {
++        if (msg->header.flags & WEBENGINE_CALL) webengine_reply( page, msg->header.id, E_ABORT, NULL, 0 );
++        list_remove( &msg->entry );
++        page_release( page );
++        free( msg );
++    }
++    /* one on the engine's thread is waited for */
++    EnterCriticalSection( &page->direct_cs );
++    LeaveCriticalSection( &page->direct_cs );
++    webengine_post( page, WEBENGINE_CLOSE, NULL, 0 );
++    page_release( page );
++}
++
++void WINAPI webengine_addref( struct webengine_page *page )
++{
++    InterlockedIncrement( &page->ref );
++}
++
++void WINAPI webengine_release( struct webengine_page *page )
++{
++    page_release( page );
++}
++
++void WINAPI webengine_set_direct( struct webengine_page *page, webengine_direct direct )
++{
++    page->direct = direct;
++}
++
++HRESULT WINAPI webengine_queue( struct webengine_page *page, UINT32 type, const void *data, UINT32 size )
++{
++    struct queued *msg;
++
++    if (!(msg = calloc( 1, offsetof( struct queued, data[size + 1] ) ))) return E_OUTOFMEMORY;
++    msg->header.size = size;
++    msg->header.type = type;
++    msg->header.page = page->id;
++    if (size) memcpy( msg->data, data, size );
++    EnterCriticalSection( &cs );
++    if (page->closed) free( msg );
++    else queue_message( page, msg );
++    LeaveCriticalSection( &cs );
++    return S_OK;
++}
++
++UINT32 WINAPI webengine_page_id( struct webengine_page *page )
++{
++    return page->id;
++}
++
++HRESULT WINAPI webengine_post( struct webengine_page *page, UINT32 type, const void *data, UINT32 size )
++{
++    if (page->dead) return RPC_E_DISCONNECTED;
++    return send_message( type, page->id, 0, 0, S_OK, data, size );
++}
++
++HRESULT WINAPI webengine_reply( struct webengine_page *page, UINT32 id, HRESULT status, const void *data, UINT32 size )
++{
++    if (page->dead) return RPC_E_DISCONNECTED;
++    return send_message( 0, page->id, id, WEBENGINE_REPLY, status, data, size );
++}
++
++HRESULT WINAPI webengine_call( struct webengine_page *page, UINT32 type, const void *data, UINT32 size, DWORD timeout,
++                               void **reply, UINT32 *reply_size )
++{
++    struct waiter waiter = { { 0 } };
++    DWORD start = GetTickCount(), left = timeout, elapsed;
++    struct owner *owner;
++    HANDLE handles[2];
++    HRESULT hr;
++    MSG msg;
++
++    if (reply) *reply = NULL;
++    if (reply_size) *reply_size = 0;
++    if (page->dead) return RPC_E_DISCONNECTED;
++    if (fetching) return HRESULT_FROM_WIN32( ERROR_NOT_READY );
++    if (!(waiter.event = CreateEventW( NULL, FALSE, FALSE, NULL ))) return E_OUTOFMEMORY;
++    EnterCriticalSection( &cs );
++    owner = find_owner( GetCurrentThreadId() );
++    waiter.id = ++last_call;
++    list_add_tail( &waiters, &waiter.entry );
++    LeaveCriticalSection( &cs );
++
++    if (SUCCEEDED(hr = send_message( type, page->id, waiter.id, WEBENGINE_CALL, S_OK, data, size )))
++    {
++        handles[0] = waiter.event;
++        handles[1] = owner ? owner->event : NULL;
++        while (!waiter.done)
++        {
++            /* answers messages sent to this thread's windows, which another thread may wait on */
++            PeekMessageW( &msg, NULL, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE );
++            if (owner) dispatch( owner, TRUE );
++            if (waiter.done) break;
++            if (timeout != INFINITE)
++            {
++                elapsed = GetTickCount() - start;
++                if (elapsed >= timeout) break;
++                left = timeout - elapsed;
++            }
++            MsgWaitForMultipleObjects( owner ? 2 : 1, handles, FALSE, left, QS_SENDMESSAGE );
++        }
++    }
++    EnterCriticalSection( &cs );
++    list_remove( &waiter.entry );
++    /* what was left for the message loop: its message may have been taken by a loop inside a callback */
++    if (owner && !list_empty( &owner->queue ) && !owner->posted) owner->posted = PostMessageW( owner->hwnd, WM_WEBENGINE, 0, 0 );
++    LeaveCriticalSection( &cs );
++    if (owner) owner_release( owner );
++    CloseHandle( waiter.event );
++    if (FAILED(hr)) return hr;
++    if (!waiter.done)
++    {
++        WARN( "page %u: no answer to %u in %lu ms.\n", page->id, type, timeout );
++        return HRESULT_FROM_WIN32( ERROR_TIMEOUT );
++    }
++    if (reply && reply_size)
++    {
++        *reply = waiter.data;
++        *reply_size = waiter.size;
++    }
++    else free( waiter.data );
++    return waiter.status;
++}
++
++void WINAPI webengine_free( void *data )
++{
++    free( data );
++}
++
++BOOL WINAPI webengine_read_shared( struct webengine_page *page, UINT64 offset, void *data, UINT32 size )
++{
++    struct shared_params params = { page->shared, size, offset, (ULONG_PTR)data };
++
++    WINE_UNIX_CALL( unix_shared_read, &params );
++    return !params.result;
++}
++
++BOOL WINAPI DllMain( HINSTANCE inst, DWORD reason, void *reserved )
++{
++    if (reason == DLL_PROCESS_ATTACH)
++    {
++        instance = inst;
++        DisableThreadLibraryCalls( inst );
++    }
++    return TRUE;
++}
+diff --git a/dlls/pogueweb/pogueweb.spec b/dlls/pogueweb/pogueweb.spec
+new file mode 100644
+--- /dev/null
++++ b/dlls/pogueweb/pogueweb.spec
+@@ -0,0 +1,16 @@
++@ stdcall webengine_addref(ptr)
++@ stdcall webengine_available()
++@ stdcall webengine_call(ptr long ptr long long ptr ptr)
++@ stdcall webengine_close(ptr)
++@ stdcall webengine_free(ptr)
++@ stdcall webengine_is_blocked(wstr)
++@ stdcall webengine_open(long ptr ptr)
++@ stdcall webengine_page_id(ptr)
++@ stdcall webengine_post(ptr long ptr long)
++@ stdcall webengine_queue(ptr long ptr long)
++@ stdcall webengine_read_shared(ptr int64 ptr long)
++@ stdcall webengine_release(ptr)
++@ stdcall webengine_reply(ptr long long ptr long)
++@ stdcall webengine_set_direct(ptr ptr)
++@ stdcall webengine_set_profile(wstr)
++@ stdcall webengine_version()
+diff --git a/dlls/pogueweb/private.h b/dlls/pogueweb/private.h
+new file mode 100644
+--- /dev/null
++++ b/dlls/pogueweb/private.h
+@@ -0,0 +1,22 @@
++/*
++ * Copyright 2026 wine-uwp contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include "wine/webengine.h"
++
++/* hosts.c */
++void put_blocked_hosts( struct webengine_writer *w );
+diff --git a/dlls/pogueweb/unixlib.c b/dlls/pogueweb/unixlib.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/pogueweb/unixlib.c
+@@ -0,0 +1,577 @@
++#if 0
++#pragma makedep unix
++#endif
++
++/*
++ * pogueweb's Unix side: finds an Electron, starts it as a hidden helper and moves bytes to and from it
++ *
++ * Copyright 2026 wine-uwp contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include "config.h"
++
++#include <dirent.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <signal.h>
++#include <spawn.h>
++#include <stdarg.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/file.h>
++#include <sys/mman.h>
++#include <sys/resource.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/syscall.h>
++#include <sys/time.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
++#include "windef.h"
++#include "winbase.h"
++#include "winternl.h"
++#include "wine/debug.h"
++#include "wine/webengine.h"
++#include "unixlib.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(webengine);
++
++extern char **environ;
++
++static int engine_fd = -1;
++static pid_t engine_pid;
++
++/* ---- finding Electron ---- */
++
++/* the version of a whole copy in dir (its "version" file is the archive's own, and an executable "electron") */
++static BOOL read_version( const char *dir, char *version, size_t size )
++{
++    char path[1200];
++    FILE *file;
++    size_t len;
++
++    version[0] = 0;
++    snprintf( path, sizeof(path), "%s/electron", dir );
++    if (access( path, X_OK )) return FALSE;
++    snprintf( path, sizeof(path), "%s/version", dir );
++    if (!(file = fopen( path, "re" ))) return FALSE;
++    len = fread( version, 1, size - 1, file );
++    fclose( file );
++    version[len] = 0;
++    version[strcspn( version, "\r\n \t" )] = 0;
++    if (version[0] == 'v') memmove( version, version + 1, strlen( version ) );
++    return version[0] != 0;
++}
++
++static int compare_versions( const char *a, const char *b )
++{
++    while (*a || *b)
++    {
++        unsigned long x = strtoul( a, (char **)&a, 10 ), y = strtoul( b, (char **)&b, 10 );
++        if (x != y) return x < y ? -1 : 1;
++        while (*a && (*a < '0' || *a > '9')) a++;
++        while (*b && (*b < '0' || *b > '9')) b++;
++    }
++    return 0;
++}
++
++static void data_folder( char *path, size_t size )
++{
++    const char *data = getenv( "XDG_DATA_HOME" ), *home = getenv( "HOME" );
++
++    if (data && *data) snprintf( path, size, "%s/wine-pogue/electron", data );
++    else snprintf( path, size, "%s/.local/share/wine-pogue/electron", home ? home : "" );
++}
++
++/* WINE_UWP_ELECTRON (tests), else the newest of the fetched ones and the runner's own; the runner's wins a tie */
++static BOOL find_electron( const char *bundled, char *dir, size_t dir_size, char *version, size_t version_size, BOOL *fixed )
++{
++#ifdef __aarch64__
++    static const char arch[] = "-arm64";
++#else
++    static const char arch[] = "-x64";
++#endif
++    const char *env = getenv( "WINE_UWP_ELECTRON" );
++    char base[1024], path[1300], found[64];
++    struct dirent *entry;
++    DIR *d;
++
++    *fixed = FALSE;
++    dir[0] = version[0] = 0;
++    if (env && *env)
++    {
++        *fixed = TRUE;
++        snprintf( dir, dir_size, "%s", env );
++        return read_version( dir, version, version_size );
++    }
++    if (bundled[0] && read_version( bundled, version, version_size )) snprintf( dir, dir_size, "%s", bundled );
++    data_folder( base, sizeof(base) );
++    if ((d = opendir( base )))
++    {
++        while ((entry = readdir( d )))
++        {
++            size_t len = strlen( entry->d_name );
++            if (entry->d_name[0] == '.' || len < sizeof(arch) || strcmp( entry->d_name + len - (sizeof(arch) - 1), arch )) continue;
++            snprintf( path, sizeof(path), "%s/%s", base, entry->d_name );
++            if (!read_version( path, found, sizeof(found) )) continue;
++            if (version[0] && compare_versions( found, version ) <= 0) continue;
++            snprintf( version, version_size, "%s", found );
++            snprintf( dir, dir_size, "%s", path );
++        }
++        closedir( d );
++    }
++    return version[0] != 0;
++}
++
++/* ---- starting programs ---- */
++
++/* our environment without what Wine or a launcher put there for Wine itself, and with extra settings */
++static char **make_environment( const char *const *extra, unsigned int extra_count )
++{
++    static const char *const dropped[] =
++    {
++        "LD_PRELOAD=", "WINELOADERNOEXEC=", "WINESERVERSOCKET=", "WINEPRELOADRESERVE=", "ELECTRON_RUN_AS_NODE=",
++        "NODE_OPTIONS=", "GTK_MODULES=", "DBUS_SESSION_BUS_ADDRESS=", "ELECTRON_ENABLE_LOGGING=", "CHROME_DESKTOP=",
++        "GTK_IM_MODULE=", "NODE_PATH=",
++    };
++    unsigned int i, j, count = 0;
++    char **env;
++
++    for (i = 0; environ[i]; i++) ;
++    if (!(env = malloc( (i + extra_count + 1) * sizeof(*env) ))) return NULL;
++    for (i = 0; environ[i]; i++)
++    {
++        for (j = 0; j < ARRAY_SIZE(dropped); j++)
++            if (!strncmp( environ[i], dropped[j], strlen( dropped[j] ) )) break;
++        if (j == ARRAY_SIZE(dropped)) env[count++] = environ[i];
++    }
++    for (i = 0; i < extra_count; i++) env[count++] = (char *)extra[i];
++    env[count] = NULL;
++    return env;
++}
++
++/* fds: pairs of ours and the child's, ended by -1 */
++static pid_t start_program( const char *const *argv, char **env, const int *fds )
++{
++    posix_spawn_file_actions_t actions;
++    posix_spawnattr_t attr;
++    sigset_t none, all;
++    pid_t pid = -1;
++    int err;
++
++    posix_spawn_file_actions_init( &actions );
++    posix_spawn_file_actions_addopen( &actions, 0, "/dev/null", O_RDONLY, 0 );
++    for (; *fds != -1; fds += 2) posix_spawn_file_actions_adddup2( &actions, fds[0], fds[1] );
++    posix_spawnattr_init( &attr );
++    sigemptyset( &none );
++    sigfillset( &all );
++    /* Wine blocks and handles signals of its own */
++    posix_spawnattr_setsigmask( &attr, &none );
++    posix_spawnattr_setsigdefault( &attr, &all );
++    posix_spawnattr_setpgroup( &attr, 0 );
++    posix_spawnattr_setflags( &attr, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETPGROUP );
++    if ((err = posix_spawn( &pid, argv[0], &actions, &attr, (char **)argv, env )))
++    {
++        errno = err;
++        pid = -1;
++    }
++    posix_spawnattr_destroy( &attr );
++    posix_spawn_file_actions_destroy( &actions );
++    return pid;
++}
++
++/* a descriptor out of the way of those start_program() gives the child */
++static int move_up( int fd )
++{
++    int ret;
++
++    if (fd == -1 || fd >= 32) return fd;
++    if ((ret = fcntl( fd, F_DUPFD_CLOEXEC, 32 )) == -1) return fd;
++    close( fd );
++    return ret;
++}
++
++static const char *find_python(void)
++{
++    static const char *const paths[] = { "/usr/bin/python3", "/usr/local/bin/python3", "/bin/python3", "/run/host/usr/bin/python3" };
++    unsigned int i;
++
++    for (i = 0; i < ARRAY_SIZE(paths); i++) if (!access( paths[i], X_OK )) return paths[i];
++    return NULL;
++}
++
++/* uwptool.py fetch-electron: waits for it (none is there), or leaves it to bring the copy up to date meanwhile */
++static BOOL fetch_electron( const char *tool, BOOL wait )
++{
++    const char *argv[] = { find_python(), "-I", tool, "fetch-electron", NULL };
++    int null_fd, fds[] = { -1, 1, -1, 2, -1 }, status = -1;
++    char **env;
++    pid_t pid;
++
++    if (!argv[0] || !tool[0] || access( tool, R_OK ))
++    {
++        WARN( "nothing to fetch Electron with (%s, %s).\n", debugstr_a(argv[0]), debugstr_a(tool) );
++        return FALSE;
++    }
++    if ((null_fd = open( "/dev/null", O_WRONLY | O_CLOEXEC )) == -1) return FALSE;
++    null_fd = move_up( null_fd );
++    fds[0] = null_fd;
++    fds[2] = wait ? 2 : null_fd;
++    if (!(env = make_environment( NULL, 0 ))) { close( null_fd ); return FALSE; }
++    pid = start_program( argv, env, fds );
++    free( env );
++    close( null_fd );
++    if (pid == -1) return FALSE;
++    TRACE( "fetch-electron is process %d.\n", (int)pid );
++    if (!wait) return TRUE;   /* reaped in engine_stop */
++    while (waitpid( pid, &status, 0 ) == -1 && errno == EINTR) ;
++    return WIFEXITED(status) && !WEXITSTATUS(status);
++}
++
++/* a graphics card other than NVIDIA's: pages are drawn there, rather than waking a laptop's NVIDIA card for them */
++static BOOL has_other_gpu(void)
++{
++    char path[64], vendor[16];
++    int i, fd;
++    ssize_t len;
++
++    for (i = 128; i < 144; i++)
++    {
++        snprintf( path, sizeof(path), "/sys/class/drm/renderD%d/device/vendor", i );
++        if ((fd = open( path, O_RDONLY | O_CLOEXEC )) == -1) continue;
++        len = read( fd, vendor, sizeof(vendor) - 1 );
++        close( fd );
++        if (len <= 0) continue;
++        vendor[len] = 0;
++        if (strtoul( vendor, NULL, 16 ) != 0x10de) return TRUE;
++    }
++    return FALSE;
++}
++
++/* the storage folder, locked: two Chromiums can't share one. The descriptor, or -1 */
++static int lock_profile( const char *wanted, char *profile, size_t size )
++{
++    char path[1200];
++    int i, fd;
++
++    for (i = 1; i < 10; i++)
++    {
++        if (i == 1) snprintf( profile, size, "%s", wanted );
++        else snprintf( profile, size, "%s-%d", wanted, i );
++        mkdir( profile, 0700 );
++        snprintf( path, sizeof(path), "%s/.lock", profile );
++        if ((fd = open( path, O_RDWR | O_CREAT | O_CLOEXEC, 0600 )) == -1) continue;
++        if (!flock( fd, LOCK_EX | LOCK_NB )) return fd;
++        close( fd );
++    }
++    return -1;
++}
++
++static BOOL wait_ready( int fd, pid_t pid )
++{
++    struct webengine_header header;
++    char data[256];
++    struct pollfd pfd = { fd, POLLIN };
++    size_t got = 0, want = sizeof(header);
++    char *p = (char *)&header;
++    int waited = 0, status, ret;
++    ssize_t len;
++
++    for (;;)
++    {
++        if ((ret = poll( &pfd, 1, 250 )) == -1 && errno != EINTR) return FALSE;
++        if (ret > 0)
++        {
++            if ((len = read( fd, p + got, want - got )) <= 0) return FALSE;
++            if ((got += len) < want) continue;
++            if (p == data) break;
++            if (header.type != WEBENGINE_READY || header.size < 4 || header.size > sizeof(data)) return FALSE;
++            p = data;
++            got = 0;
++            want = header.size;
++            continue;
++        }
++        if (waitpid( pid, &status, WNOHANG ) == pid) return FALSE;
++        if ((waited += 250) > 60000) return FALSE;
++    }
++    return *(UINT32 *)data == WEBENGINE_PROTOCOL;
++}
++
++static void end_helper( pid_t pid )
++{
++    int i, status;
++
++    for (i = 0; i < 40; i++)
++    {
++        if (waitpid( pid, &status, WNOHANG ) != 0) return;
++        usleep( 25000 );
++    }
++    kill( -pid, SIGKILL );   /* its whole group */
++    waitpid( pid, &status, 0 );
++}
++
++static NTSTATUS engine_find( void *args )
++{
++    struct find_params *params = args;
++    char dir[1300];
++    BOOL fixed;
++
++    find_electron( params->bundled, dir, sizeof(dir), params->version, sizeof(params->version), &fixed );
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS engine_start( void *args )
++{
++    struct start_params *params = args;
++    char dir[1300], version[64], exe[1400], lock_path[1400], profile[1100], user_data[1200], screen[64];
++    int attempt, lock_fd, profile_fd, null_fd, pair[2], i;
++    const char *extra[4], *argv[40];
++    unsigned int extra_count = 0;
++    const char *angle;
++    BOOL found, fixed;
++    char **env;
++    pid_t pid;
++
++    params->result = ENOENT;
++    if (!params->script[0] || access( params->script, R_OK ))
++    {
++        ERR( "the helper's script is missing (%s).\n", debugstr_a(params->script) );
++        return STATUS_SUCCESS;
++    }
++    found = find_electron( params->bundled, dir, sizeof(dir), version, sizeof(version), &fixed );
++    if (!found && !fixed && fetch_electron( params->tool, TRUE ))
++        found = find_electron( params->bundled, dir, sizeof(dir), version, sizeof(version), &fixed );
++    else if (found && !fixed) fetch_electron( params->tool, FALSE );
++    if (!found) return STATUS_SUCCESS;
++    TRACE( "Electron %s in %s.\n", version, debugstr_a(dir) );
++
++    snprintf( exe, sizeof(exe), "%s/electron", dir );
++    /* held for as long as it runs, so that nothing removes it meanwhile */
++    snprintf( lock_path, sizeof(lock_path), "%s/.pogue-lock", dir );
++    if ((lock_fd = open( lock_path, O_RDONLY | O_CLOEXEC )) != -1) flock( lock_fd, LOCK_SH | LOCK_NB );
++    if ((profile_fd = lock_profile( params->profile, profile, sizeof(profile) )) == -1)
++        WARN( "no storage folder at %s: pages remember nothing.\n", debugstr_a(params->profile) );
++    snprintf( user_data, sizeof(user_data), "--user-data-dir=%s", profile );
++    snprintf( screen, sizeof(screen), "--screen-info={%ux%u}", params->screen_width ? params->screen_width : 1280,
++              params->screen_height ? params->screen_height : 720 );
++    null_fd = move_up( open( "/dev/null", O_WRONLY | O_CLOEXEC ) );
++    lock_fd = move_up( lock_fd );
++    profile_fd = move_up( profile_fd );
++
++    extra[extra_count++] = "DBUS_SESSION_BUS_ADDRESS=disabled:";   /* no desktop services: accessibility, keyrings ... */
++    if (has_other_gpu() && !getenv( "WINE_UWP_WEBENGINE_ANY_GPU" )) extra[extra_count++] = "__VK_LAYER_NV_optimus=non_NVIDIA_only";
++    env = make_environment( extra, extra_count );
++    if (!(angle = getenv( "WINE_UWP_WEBENGINE_ANGLE" ))) angle = "vulkan";
++
++    for (attempt = 0; env && attempt < 3; attempt++)
++    {
++        int fds[] = { -1, 3, -1, 1, -1, 2, -1, 4, -1, 5, -1 }, n = 0;
++        char angle_arg[64];
++
++        i = 0;
++        argv[i++] = exe;
++        argv[i++] = params->script;
++        argv[i++] = "--ozone-platform=headless";
++        argv[i++] = screen;
++        argv[i++] = profile_fd != -1 ? user_data : "--incognito";
++        argv[i++] = "--password-store=basic";
++        argv[i++] = "--no-first-run";
++        argv[i++] = "--enable-unsafe-swiftshader";
++        argv[i++] = "--force-device-scale-factor=1";
++        if (attempt < 2 && strcmp( angle, "none" ))
++        {
++            snprintf( angle_arg, sizeof(angle_arg), "--use-angle=%s", angle );
++            argv[i++] = angle_arg;
++        }
++        else argv[i++] = "--disable-gpu";
++        /* Chromium's sandbox needs user namespaces, which some systems keep from programs (Ubuntu 23.10 and newer) */
++        if (attempt || getenv( "WINE_UWP_WEBENGINE_NO_SANDBOX" )) argv[i++] = "--no-sandbox";
++        argv[i] = NULL;
++
++        if (socketpair( AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair )) { params->result = errno; break; }
++        pair[0] = move_up( pair[0] );
++        pair[1] = move_up( pair[1] );
++        fds[n++] = pair[1]; n++;
++        fds[n++] = params->trace ? 2 : null_fd; n++;
++        fds[n++] = params->trace ? 2 : null_fd; n++;
++        fds[n] = lock_fd;
++        if (lock_fd != -1) n += 2;
++        fds[n] = profile_fd;
++        if (profile_fd != -1) { fds[n + 1] = 5; n += 2; }
++        fds[n] = -1;
++        pid = start_program( argv, env, fds );
++        params->result = pid == -1 ? errno : 0;
++        close( pair[1] );
++        if (pid == -1) { close( pair[0] ); break; }
++        TRACE( "helper process %d, attempt %d.\n", (int)pid, attempt );
++#ifdef __linux__
++        {
++            /* no core dumps, which would hold a crashed page's process (and the news of it) while they are written; 1, as
++             * the kernel starts a core_pattern program even for 0 */
++            struct rlimit limit;
++            if (!prlimit( pid, RLIMIT_CORE, NULL, &limit ) && limit.rlim_max)
++            {
++                limit.rlim_cur = 1;
++                prlimit( pid, RLIMIT_CORE, &limit, NULL );
++            }
++        }
++#endif
++        if (wait_ready( pair[0], pid ))
++        {
++            if (attempt) MESSAGE( "wine: the web engine runs without Chromium's sandbox: this system doesn't let it start.\n" );
++            engine_pid = pid;
++            engine_fd = pair[0];
++            break;
++        }
++        params->result = EIO;
++        close( pair[0] );
++        end_helper( pid );
++        if (attempt == 0 && getenv( "WINE_UWP_WEBENGINE_NO_SANDBOX" )) attempt++;
++    }
++    free( env );
++    if (null_fd != -1) close( null_fd );
++    if (lock_fd != -1) close( lock_fd );      /* the helper has its own */
++    if (profile_fd != -1) close( profile_fd );
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS engine_stop( void *args )
++{
++    int fd = engine_fd;
++
++    engine_fd = -1;
++    if (fd != -1) close( fd );
++    if (engine_pid) end_helper( engine_pid );
++    engine_pid = 0;
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS engine_read( void *args )
++{
++    struct io_params *params = args;
++    char *p = (char *)(ULONG_PTR)params->buffer;
++    size_t left = params->size;
++    ssize_t len;
++
++    params->result = -1;
++    while (left)
++    {
++        if ((len = read( engine_fd, p, left )) == -1 && errno == EINTR) continue;
++        if (len <= 0) return STATUS_SUCCESS;
++        p += len;
++        left -= len;
++    }
++    params->result = 0;
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS engine_write( void *args )
++{
++    struct io_params *params = args;
++    const char *p = (const char *)(ULONG_PTR)params->buffer;
++    size_t left = params->size;
++    ssize_t len;
++
++    params->result = -1;
++    if (engine_fd == -1) return STATUS_SUCCESS;
++    while (left)
++    {
++        if ((len = send( engine_fd, p, left, MSG_NOSIGNAL )) == -1 && errno == EINTR) continue;
++        if (len <= 0) return STATUS_SUCCESS;
++        p += len;
++        left -= len;
++    }
++    params->result = 0;
++    return STATUS_SUCCESS;
++}
++
++/* memory in a file without a name: the helper opens it as /proc/<our process>/fd/<fd> and makes it as large as it needs */
++static NTSTATUS shared_create( void *args )
++{
++    struct shared_params *params = args;
++
++    params->fd = syscall( SYS_memfd_create, "pogueweb", 1 /* MFD_CLOEXEC */ );
++    params->result = params->fd == -1 ? -1 : 0;
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS shared_read( void *args )
++{
++    struct shared_params *params = args;
++    char *p = (char *)(ULONG_PTR)params->buffer;
++    size_t left = params->size;
++    off_t offset = params->offset;
++    ssize_t len;
++
++    params->result = -1;
++    if (params->fd == -1) return STATUS_SUCCESS;
++    while (left)
++    {
++        if ((len = pread( params->fd, p, left, offset )) == -1 && errno == EINTR) continue;
++        if (len <= 0) return STATUS_SUCCESS;
++        p += len;
++        left -= len;
++        offset += len;
++    }
++    params->result = 0;
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS shared_close( void *args )
++{
++    struct shared_params *params = args;
++
++    if (params->fd != -1) close( params->fd );
++    return STATUS_SUCCESS;
++}
++
++const unixlib_entry_t __wine_unix_call_funcs[] =
++{
++    engine_find,
++    engine_start,
++    engine_read,
++    engine_write,
++    engine_stop,
++    shared_create,
++    shared_read,
++    shared_close,
++};
++
++C_ASSERT( ARRAYSIZE(__wine_unix_call_funcs) == unix_funcs_count );
++
++#ifdef _WIN64
++
++const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
++{
++    engine_find,
++    engine_start,
++    engine_read,
++    engine_write,
++    engine_stop,
++    shared_create,
++    shared_read,
++    shared_close,
++};
++
++C_ASSERT( ARRAYSIZE(__wine_unix_call_wow64_funcs) == unix_funcs_count );
++
++#endif
+diff --git a/dlls/pogueweb/unixlib.h b/dlls/pogueweb/unixlib.h
+new file mode 100644
+--- /dev/null
++++ b/dlls/pogueweb/unixlib.h
+@@ -0,0 +1,67 @@
++/*
++ * Copyright 2026 wine-uwp contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include "wine/unixlib.h"
++
++/* The same layout for 32-bit and 64-bit callers: pointers are UINT64 */
++
++struct start_params
++{
++    char script[1024];      /* the helper's main.js */
++    char bundled[1024];     /* the runner's own Electron */
++    char tool[1024];        /* uwptool.py, which fetches one */
++    char profile[1024];     /* where pages' storage goes; -2, -3 ... when another process uses it */
++    UINT32 screen_width, screen_height;
++    UINT32 trace;           /* the helper's own output goes to stderr */
++    INT32 result;           /* 0, or an errno */
++};
++
++struct find_params
++{
++    char bundled[1024];
++    char version[64];       /* Electron's; empty when there is none */
++};
++
++struct io_params
++{
++    UINT64 buffer;
++    UINT32 size;
++    INT32 result;           /* 0, or -1: the helper is gone */
++};
++
++struct shared_params
++{
++    INT32 fd;               /* create: out */
++    UINT32 size;
++    UINT64 offset;
++    UINT64 buffer;
++    INT32 result;
++};
++
++enum webengine_funcs
++{
++    unix_find,
++    unix_start,
++    unix_read,
++    unix_write,
++    unix_stop,
++    unix_shared_create,
++    unix_shared_read,
++    unix_shared_close,
++    unix_funcs_count,
++};

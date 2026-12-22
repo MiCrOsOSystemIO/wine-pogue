@@ -1,0 +1,3856 @@
+Subject: uwpweb: Web views in Electron
+
+engine.c shows a page of pogueweb's web engine in a child window and gives it the mouse, touch, pens, keys, input
+methods, controllers and the clipboard; downloads, dialogs, file choosers, permissions, sign-in prompts, cookies and
+answered requests go through it as well. Requests to Xbox Live are made by winhttp, whose own console answers them.
+WINE_UWP_WEB_ENGINE=gecko keeps the old engine (host.c) for comparisons. The resource callback is given the whole
+request, with its headers and body, and can answer with a reason and headers.
+
+diff --git a/include/wine/uwpweb.h b/include/wine/uwpweb.h
+--- a/include/wine/uwpweb.h
++++ b/include/wine/uwpweb.h
+@@ -24,10 +24,11 @@
+ #include <windef.h>
+ #include <objidl.h>
+ 
+-/* A web view is Wine's WebBrowser control (mshtml, with Wine Gecko) in a child window of the app's window. It loads
+- * web sites (through urlmon and wininet, so with the network), the app's own pages (ms-appx-web:, ms-appx:,
+- * ms-appdata:, ms-local-stream:, strings), runs their scripts and passes messages both ways. Requests to known
+- * telemetry and analytics servers fail as if offline; nothing else is blocked. */
++/* A web view is a page of the web engine (Electron, off-screen in a process of its own: pogueweb.dll) shown in a child
++ * window of the app's window. It loads web sites, the app's own pages (ms-appx-web:, ms-appx:, ms-appdata:,
++ * ms-local-stream:, strings), runs their scripts and passes messages both ways. Requests to known telemetry and
++ * analytics servers fail as if offline; nothing else is blocked. Callbacks come on the thread that made the web view,
++ * which must run a message loop; other calls can be made from any thread. */
+ 
+ struct uwpweb;
+ 
+@@ -45,8 +46,30 @@
+     UWPWEB_CLOSE_REQUESTED,       /* window.close() */
+     UWPWEB_SOURCE_CHANGED,        /* url */
+     UWPWEB_UNSUPPORTED_SCHEME,    /* url; handled (else the system opens it, as mailto:) */
++    UWPWEB_DIALOG,                /* url, kind (enum uwpweb_dialog), message, message_string (a prompt's text); handled (else a
++                                   * message box shows it), success (OK), result (a prompt's) */
++    UWPWEB_DOWNLOAD_STARTING,     /* url, id, message (file name), message_string (MIME type), total; cancel, result (a path;
++                                   * else the Downloads folder) */
++    UWPWEB_DOWNLOAD_CHANGED,      /* id, received, total, kind (0 goes on, 1 done, 2 failed), message (the path) */
++    UWPWEB_FULL_SCREEN,           /* success: an element fills the page, or no longer does */
++    UWPWEB_PROCESS_FAILED,        /* message: why; handled (else the page is loaded again) */
++    UWPWEB_PERMISSION,            /* url, message: what for ("geolocation", "media", ...); success allows it */
++    UWPWEB_AUTHENTICATION,        /* url, message: realm; handled, result (user), result2 (password) */
++    UWPWEB_CONTEXT_MENU,          /* x, y, kind (UWPWEB_MENU_*), message (selected text), url (a link's); handled (else
++                                   * the usual menu, when it is turned on) */
++    UWPWEB_AUDIO_CHANGED,         /* success: the page makes sound */
+ };
+ 
++enum uwpweb_dialog { UWPWEB_ALERT, UWPWEB_CONFIRM, UWPWEB_PROMPT };
++
++#define UWPWEB_MENU_EDITABLE    1
++#define UWPWEB_MENU_CUT         2
++#define UWPWEB_MENU_COPY        4
++#define UWPWEB_MENU_PASTE       8
++#define UWPWEB_MENU_SELECT_ALL  16
++#define UWPWEB_MENU_PASSWORD    32
++#define UWPWEB_MENU_TOUCH       64
++
+ struct uwpweb_event_args
+ {
+     const WCHAR *url;
+@@ -60,19 +83,57 @@
+     int status;
+     BOOL cancel;      /* set by the callback */
+     BOOL handled;     /* set by the callback */
++    BOOL redirected;  /* UWPWEB_NAVIGATION_STARTING: asked again, for where a server sent it */
++    UINT32 kind, id;
++    INT32 x, y;       /* in the web view's pixels */
++    UINT32 width, height;   /* UWPWEB_NEW_WINDOW: asked for, or 0 */
++    double received, total;
++    WCHAR *result, *result2;   /* set by the callback, CoTaskMemAlloc'ed */
+ };
+ 
+ typedef void (*uwpweb_callback)( void *context, enum uwpweb_event event, struct uwpweb_event_args *args );
+ 
+-/* A request the app answers itself (WebResourceRequested, NavigateToLocalStreamUri): return S_OK with the body
+- * (referenced), its MIME type (CoTaskMemAlloc'ed, or NULL to guess) and HTTP status, or S_FALSE to load it normally. */
+-typedef HRESULT (*uwpweb_resource_callback)( void *context, const WCHAR *url, const WCHAR *method,
+-                                             IStream **body, WCHAR **content_type, int *status );
++/* A request the app may answer itself (WebResourceRequested, NavigateToLocalStreamUri): S_OK with the answer set, or
++ * S_FALSE to load it normally. */
++struct uwpweb_request
++{
++    const WCHAR *url, *method;
++    const WCHAR *headers;     /* lines */
++    const BYTE *body;
++    DWORD body_size;
++    const WCHAR *resource;    /* what for: Document, Script, Image, XHR, Fetch ..., or "stream" (ms-local-stream) */
++    /* the answer */
++    IStream *stream;          /* referenced */
++    WCHAR *content_type;      /* CoTaskMemAlloc'ed, or NULL to guess */
++    WCHAR *response_headers;  /* lines, CoTaskMemAlloc'ed, or NULL */
++    WCHAR *reason;            /* CoTaskMemAlloc'ed, or NULL */
++    int status;               /* 200 when left 0 */
++};
++
++typedef HRESULT (*uwpweb_resource_callback)( void *context, struct uwpweb_request *request );
++
++/* what a web view is made with, all optional */
++struct uwpweb_options
++{
++    const WCHAR *profile;     /* the folder of its cookies and storage; NULL for the app's */
++    BOOL in_private;          /* nothing is kept; profile is then only a name */
++    BOOL phone;               /* laid out as on a phone: the viewport tag, pinch zoom, MSPointer events */
++};
++
++struct uwpweb_cookie
++{
++    WCHAR *name, *value, *domain, *path;
++    double expires;           /* seconds since 1970, or -1 for one of the session */
++    BOOL secure, http_only;
++    int same_site;            /* 0 none, 1 lax, 2 strict */
++};
+ 
+ /* Address used for content loaded with uwpweb_navigate_to_string; reported to apps as about:blank */
+ #define UWPWEB_STRING_URL_PREFIX L"uwpweb-string:"
+ 
+ struct uwpweb *WINAPI uwpweb_create( HWND parent, uwpweb_callback callback, void *context );
++struct uwpweb *WINAPI uwpweb_create_ex( HWND parent, uwpweb_callback callback, void *context,
++                                        const struct uwpweb_options *options );
+ void WINAPI uwpweb_destroy( struct uwpweb *web );   /* no callbacks after it returns */
+ void WINAPI uwpweb_set_bounds( struct uwpweb *web, const RECT *rect, BOOL visible );   /* in the parent's client pixels */
+ HWND WINAPI uwpweb_get_window( struct uwpweb *web );
+@@ -111,6 +172,36 @@
+ void WINAPI uwpweb_set_resource_callback( struct uwpweb *web, uwpweb_resource_callback callback, void *context );
+ /* WebView2's SetVirtualHostNameToFolderMapping: https://host/... (and http) served from folder; NULL removes it */
+ HRESULT WINAPI uwpweb_map_host_to_folder( struct uwpweb *web, const WCHAR *host, const WCHAR *folder );
++/* whether pages may read the files of a mapped folder from other origins (the mapping's access kind) is allow_cors */
++HRESULT WINAPI uwpweb_map_host( struct uwpweb *web, const WCHAR *host, const WCHAR *folder, BOOL allow_cors );
++/* whether the resource callback is asked for web addresses too (else only for ms-local-stream) */
++void WINAPI uwpweb_intercept( struct uwpweb *web, BOOL all );
++/* cookies: those a url would be sent, or all with NULL; free with uwpweb_free_cookies */
++HRESULT WINAPI uwpweb_get_cookies( struct uwpweb *web, const WCHAR *url, struct uwpweb_cookie **cookies, UINT32 *count );
++void WINAPI uwpweb_free_cookies( struct uwpweb_cookie *cookies, UINT32 count );
++HRESULT WINAPI uwpweb_set_cookie( struct uwpweb *web, const struct uwpweb_cookie *cookie );
++/* removes those that match what isn't NULL */
++HRESULT WINAPI uwpweb_delete_cookies( struct uwpweb *web, const WCHAR *name, const WCHAR *url, const WCHAR *domain, const WCHAR *path );
++#define UWPWEB_DATA_COOKIES   0x001
++#define UWPWEB_DATA_STORAGE   0x0fe   /* local storage, IndexedDB, service workers, cache storage ... */
++#define UWPWEB_DATA_CACHE     0x100
++#define UWPWEB_DATA_PASSWORDS 0x200
++HRESULT WINAPI uwpweb_clear_data( struct uwpweb *web, UINT32 kinds );
++/* the usual menu on a right click (cut, copy, paste ...), which web views have off unless asked for */
++void WINAPI uwpweb_set_menus( struct uwpweb *web, BOOL enabled );
++/* cut, copy, paste, selectAll, undo, redo, delete */
++void WINAPI uwpweb_edit( struct uwpweb *web, const WCHAR *command );
++/* a method of Chromium's developer tools protocol, with its parameters and result as JSON */
++HRESULT WINAPI uwpweb_devtools( struct uwpweb *web, const WCHAR *method, const WCHAR *params, BSTR *result );
++HRESULT WINAPI uwpweb_print_to_pdf( struct uwpweb *web, IStream *stream );
++void WINAPI uwpweb_set_muted( struct uwpweb *web, BOOL muted );
++void WINAPI uwpweb_exit_full_screen( struct uwpweb *web );
++/* input given by the app, for web views in a window no input reaches (Windows Phone's) or drawn elsewhere (WebView2's
++ * composition controller): touches in the web view's pixels; every contact still down each time */
++struct uwpweb_touch { UINT32 id; double x, y, width, height, pressure; };
++void WINAPI uwpweb_send_touch( struct uwpweb *web, const struct uwpweb_touch *touches, UINT32 count );
++/* a mouse or key message as a window gets it, its position in the web view's pixels */
++void WINAPI uwpweb_send_input( struct uwpweb *web, UINT msg, WPARAM wparam, LPARAM lparam );
+ /* the user agent every web view sends (and navigator.userAgent); NULL for the default (Edge's) */
+ void WINAPI uwpweb_set_user_agent( const WCHAR *agent );
+ const WCHAR *WINAPI uwpweb_get_user_agent(void);
+diff --git a/dlls/uwpweb/Makefile.in b/dlls/uwpweb/Makefile.in
+--- a/dlls/uwpweb/Makefile.in
++++ b/dlls/uwpweb/Makefile.in
+@@ -1,12 +1,15 @@
+ MODULE    = uwpweb.dll
+ UNIXLIB   = uwpweb.so
+ IMPORTLIB = uwpweb
+-IMPORTS   = uuid ole32 oleaut32 urlmon wininet shell32 shlwapi user32 gdi32 advapi32 kernelbase
++IMPORTS   = uuid pogueweb ole32 oleaut32 urlmon wininet shell32 shlwapi user32 gdi32 imm32 advapi32 kernelbase
++DELAYIMPORTS = comdlg32 credui winhttp
+ UNIX_CFLAGS = $(QUICKJS_CFLAGS)
+ UNIX_LIBS   = $(QUICKJS_LIBS) -lm $(PTHREAD_LIBS)
+ 
+ SOURCES = \
++	engine.c \
+ 	host.c \
++	main.c \
+ 	protocol.c \
+ 	script.c \
+ 	telemetry.c \
+diff --git a/dlls/uwpweb/engine.c b/dlls/uwpweb/engine.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/uwpweb/engine.c
+@@ -0,0 +1,3012 @@
++/*
++ * The web view: a page of the web engine (Electron, pogueweb.dll) in a child window of the app's
++ *
++ * Copyright 2026 wine-uwp contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdarg.h>
++
++/* The other end is webengine/uwpweb.js. A web view belongs to the thread that made it: its events come there. Its window
++ * belongs to a thread of ours, so the page is drawn, and takes input, whatever the app's thread does. */
++
++#include <stdarg.h>
++#include <stdlib.h>
++#include <math.h>
++
++#define COBJMACROS
++#include "windef.h"
++#include "winbase.h"
++#include "wingdi.h"
++#include "winuser.h"
++#include "winnls.h"
++#include "winreg.h"
++#include "objbase.h"
++#include "ole2.h"
++#include "shlobj.h"
++#include "shellapi.h"
++#include "commdlg.h"
++#include "wincred.h"
++#include "winhttp.h"
++#include "imm.h"
++#include "appmodel.h"
++#include "activscp.h"
++#include "wine/list.h"
++#include "wine/debug.h"
++#include "wine/webengine.h"
++#include "wine/uwpweb.h"
++#include "engine.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(uwpweb);
++
++enum   /* to the page */
++{
++    M_CREATE = 100, M_SIZE, M_NAVIGATE, M_NAVIGATE_STRING, M_EVAL, M_INVOKE, M_ADD_SCRIPT, M_REMOVE_SCRIPT, M_POST_MESSAGE,
++    M_ADD_HOST, M_REMOVE_HOST, M_HISTORY, M_RELOAD, M_STOP, M_BACKGROUND, M_SCRIPT_ENABLED, M_ZOOM, M_FOCUS, M_CAPTURE,
++    M_MOUSE, M_TOUCH, M_KEY, M_IME, M_FRAME_DONE, M_MAP_HOST, M_INTERCEPT, M_COOKIES, M_CLIPBOARD, M_PAD, M_SETTINGS,
++    M_CLEAR_DATA, M_JS_OBJECT, M_EXIT_FULLSCREEN, M_USER_AGENT, M_EDIT, M_DEVTOOLS, M_PRINT_PDF, M_MUTE,
++};
++
++enum   /* from the page */
++{
++    E_NAV_STARTING = 200, E_CONTENT_LOADING, E_DOM_LOADED, E_COMPLETED, E_NOTIFY, E_WEB_MESSAGE, E_NEW_WINDOW, E_TITLE,
++    E_HISTORY, E_CLOSE, E_SOURCE, E_SCHEME, E_FRAME, E_CURSOR, E_RESOURCE, E_HOST, E_DIALOG, E_FILES, E_DOWNLOAD,
++    E_DOWNLOAD_STATE, E_MENU, E_CARET, E_CLIPBOARD, E_CRASHED, E_FULLSCREEN, E_AUTH, E_GAMEPAD, E_COOKIE, E_PERMISSION, E_AUDIO,
++};
++
++#define CREATE_SCRIPT   1
++#define CREATE_VISIBLE  2
++#define CREATE_PHONE    4
++#define CREATE_TOUCH    8
++#define CREATE_PRIVATE  16
++
++enum { V_UNDEFINED, V_NULL, V_BOOLEAN, V_NUMBER, V_STRING, V_DATETIME, V_HOST, V_JS, V_LIST, V_INTEGER };
++enum { OP_GET = 1, OP_SET, OP_CALL, OP_RELEASE, OP_ROOT };
++
++#define CALL_TIMEOUT 20000
++
++struct document_script { struct list entry; UINT32 id; WCHAR *script; };
++struct host_name { struct list entry; WCHAR *name; IDispatch *object; BOOL on_window; };
++struct host_ref { struct list entry; UINT32 id; IDispatch *object; };
++struct folder_map { struct list entry; WCHAR *host; WCHAR *folder; BOOL cors; };
++
++struct uwpweb
++{
++    LONG ref;
++    CRITICAL_SECTION cs;            /* page, the picture, the cursor and the lists; nothing is called or sent within it
++                                     * that could wait for another thread */
++    struct webengine_page *page;    /* NULL without an engine, or destroyed */
++    BOOL destroyed;
++    HWND hwnd, parent;
++    RECT rect;
++    BOOL visible;
++    double scale;
++    uwpweb_callback callback;
++    void *context;
++    uwpweb_resource_callback resource;
++    void *resource_context;
++
++    /* what the page is made with, again when its process is gone */
++    WCHAR *profile, *agent;
++    BOOL in_private, phone;
++    struct list scripts, hosts, maps;
++    UINT32 next_script;
++    BOOL script_enabled, intercept, menus, muted;
++    BOOL has_background;
++    COLORREF background;
++    BYTE background_alpha;
++    double zoom;
++    int deaths;
++    BOOL dead;                      /* no engine, until revive() */
++    DWORD tid;
++    DWORD last_death;
++
++    /* the page */
++    WCHAR *url, *title, *last_url, *last_html;
++    BOOL can_back, can_forward, loading;
++    UINT64 navigation;
++    struct list refs;               /* host objects its scripts hold */
++    UINT32 next_ref;
++
++    /* its picture */
++    HDC dc;
++    HBITMAP bitmap, old_bitmap;
++    BYTE *bits;
++    int width, height;
++
++    /* input */
++    HCURSOR cursor;
++    BOOL own_cursor;
++    BOOL tracking;
++    BOOL own_pads;                  /* the page reads the controllers itself */
++    WORD pad_buttons;
++    DWORD pad_repeat;
++    UINT buttons;                   /* held in the page */
++    int clicks;
++    UINT click_button;
++    POINT click_pos;
++    DWORD click_time;
++    WCHAR lead;                     /* first half of a character */
++    struct { BOOL down; UINT32 id; double x, y, rx, ry, force; } touches[10];
++    RECT caret;
++    BOOL editing;
++    BOOL composing;
++    UINT menu_flags;
++    DWORD clipboard_seen;
++};
++
++static HINSTANCE instance;
++static HWND window_host;            /* a message window of the windows' thread */
++static WCHAR user_agent[512];
++
++#define WM_WEB_CREATE   (WM_USER + 0x100)
++#define WM_WEB_DESTROY  (WM_USER + 0x101)
++#define WM_WEB_BOUNDS   (WM_USER + 0x102)
++#define WM_WEB_FOCUS    (WM_USER + 0x103)
++#define WM_WEB_CURSOR   (WM_USER + 0x104)
++#define WM_WEB_MENU     (WM_USER + 0x105)
++#define WM_WEB_CARET    (WM_USER + 0x106)
++#define WM_WEB_COPIED   (WM_USER + 0x107)
++
++struct bounds_message { struct uwpweb *web; RECT rect; BOOL visible; };
++struct copied_message { WCHAR *text; };
++
++static void web_message( void *context, const struct webengine_msg *msg );
++static BOOL web_direct( void *context, const struct webengine_msg *msg );
++static void attach( struct uwpweb *web );
++
++static WCHAR *dup( const WCHAR *str ) { return wcsdup( str ? str : L"" ); }
++static void set_string( WCHAR **var, const WCHAR *value ) { free( *var ); *var = dup( value ); }
++
++static void web_addref( struct uwpweb *web ) { InterlockedIncrement( &web->ref ); }
++
++static void web_release( struct uwpweb *web )
++{
++    struct document_script *script, *script2;
++    struct host_name *host, *host2;
++    struct host_ref *ref, *ref2;
++    struct folder_map *map, *map2;
++
++    if (InterlockedDecrement( &web->ref )) return;
++    LIST_FOR_EACH_ENTRY_SAFE( script, script2, &web->scripts, struct document_script, entry ) { free( script->script ); free( script ); }
++    LIST_FOR_EACH_ENTRY_SAFE( host, host2, &web->hosts, struct host_name, entry )
++    {
++        IDispatch_Release( host->object );
++        free( host->name );
++        free( host );
++    }
++    LIST_FOR_EACH_ENTRY_SAFE( ref, ref2, &web->refs, struct host_ref, entry ) { IDispatch_Release( ref->object ); free( ref ); }
++    LIST_FOR_EACH_ENTRY_SAFE( map, map2, &web->maps, struct folder_map, entry ) { free( map->host ); free( map->folder ); free( map ); }
++    if (web->dc)
++    {
++        SelectObject( web->dc, web->old_bitmap );
++        DeleteDC( web->dc );
++        DeleteObject( web->bitmap );
++    }
++    if (web->own_cursor) DestroyCursor( web->cursor );
++    free( web->profile );
++    free( web->agent );
++    free( web->url );
++    free( web->title );
++    free( web->last_url );
++    free( web->last_html );
++    DeleteCriticalSection( &web->cs );
++    free( web );
++}
++
++/* the message's data is freed */
++static HRESULT post( struct uwpweb *web, UINT32 type, struct webengine_writer *w )
++{
++    HRESULT hr = RPC_E_DISCONNECTED;
++
++    EnterCriticalSection( &web->cs );
++    if (w && w->failed) hr = E_OUTOFMEMORY;
++    else if (web->page) hr = webengine_post( web->page, type, w ? w->data : NULL, w ? w->size : 0 );
++    LeaveCriticalSection( &web->cs );
++    if (w) free( w->data );
++    return hr;
++}
++
++static void post_u32( struct uwpweb *web, UINT32 type, UINT32 value )
++{
++    struct webengine_writer w = { 0 };
++    webengine_put_u32( &w, value );
++    post( web, type, &w );
++}
++
++static HRESULT reply( struct uwpweb *web, UINT32 id, HRESULT status, struct webengine_writer *w )
++{
++    HRESULT hr = S_OK;
++
++    EnterCriticalSection( &web->cs );
++    if (web->page) hr = webengine_reply( web->page, id, status, w ? w->data : NULL, w ? w->size : 0 );
++    LeaveCriticalSection( &web->cs );
++    if (w) free( w->data );
++    return hr;
++}
++
++/* the reply is in *r, whose data the caller frees with webengine_free( *data ) */
++static HRESULT call( struct uwpweb *web, UINT32 type, struct webengine_writer *w, DWORD timeout, void **data, struct webengine_reader *r )
++{
++    struct webengine_page *page;
++    UINT32 size = 0;
++    HRESULT hr;
++
++    *data = NULL;
++    EnterCriticalSection( &web->cs );
++    page = web->page;
++    if (page) webengine_addref( page );
++    LeaveCriticalSection( &web->cs );
++    if (!page) hr = RPC_E_DISCONNECTED;
++    else if (w && w->failed) hr = E_OUTOFMEMORY;
++    else hr = webengine_call( page, type, w ? w->data : NULL, w ? w->size : 0, timeout, data, &size );
++    if (page) webengine_release( page );
++    if (w) free( w->data );
++    webengine_read_msg( r, *data, size );
++    return hr;
++}
++
++/* an event for the app; on the thread that made the web view */
++static void raise( struct uwpweb *web, enum uwpweb_event event, struct uwpweb_event_args *args )
++{
++    if (web->destroyed || !web->callback) return;
++    args->navigation_id = args->navigation_id ? args->navigation_id : web->navigation;
++    web->callback( web->context, event, args );
++}
++
++static void open_externally( const WCHAR *url )
++{
++    TRACE( "opening %s outside the app.\n", debugstr_w(url) );
++    ShellExecuteW( NULL, L"open", url, NULL, NULL, SW_SHOWNORMAL );
++}
++
++static BOOL unix_name( const WCHAR *path, struct webengine_writer *w )
++{
++    char *(CDECL *get)( const WCHAR * ) = (void *)GetProcAddress( GetModuleHandleW( L"kernel32.dll" ), "wine_get_unix_file_name" );
++    char *name = NULL;
++    WCHAR *wide;
++    int len;
++
++    if (path && *path && get) name = get( path );
++    if (!name)
++    {
++        webengine_put_str( w, L"" );
++        return FALSE;
++    }
++    len = MultiByteToWideChar( CP_UNIXCP, 0, name, -1, NULL, 0 );
++    if ((wide = malloc( len * sizeof(WCHAR) ))) MultiByteToWideChar( CP_UNIXCP, 0, name, -1, wide, len );
++    webengine_put_str( w, wide );
++    free( wide );
++    HeapFree( GetProcessHeap(), 0, name );
++    return TRUE;
++}
++
++/* ---- values of host objects and of pages' objects ---- */
++
++struct js_object
++{
++    IDispatch IDispatch_iface;
++    LONG ref;
++    UINT32 id;
++    struct uwpweb *web;
++    UINT32 count;
++    WCHAR **names;                  /* DISPID n + 1 */
++};
++
++static const IDispatchVtbl js_vtbl;
++
++static UINT32 host_id( struct uwpweb *web, IDispatch *object )
++{
++    struct host_ref *ref;
++
++    LIST_FOR_EACH_ENTRY( ref, &web->refs, struct host_ref, entry ) if (ref->object == object) return ref->id;
++    if (!(ref = malloc( sizeof(*ref) ))) return 0;
++    IDispatch_AddRef( (ref->object = object) );
++    ref->id = ++web->next_ref;
++    list_add_tail( &web->refs, &ref->entry );
++    return ref->id;
++}
++
++static IDispatch *host_object( struct uwpweb *web, UINT32 id )
++{
++    struct host_ref *ref;
++
++    LIST_FOR_EACH_ENTRY( ref, &web->refs, struct host_ref, entry ) if (ref->id == id) return ref->object;
++    return NULL;
++}
++
++static void put_variant( struct uwpweb *web, struct webengine_writer *w, const VARIANT *value )
++{
++    IDispatch *object = NULL;
++    SYSTEMTIME st;
++    VARIANT v;
++    LONG low, high, i;
++
++    VariantInit( &v );
++    if (value && FAILED(VariantCopyInd( &v, value ))) value = NULL;
++    if (!value) { webengine_put_u32( w, V_UNDEFINED ); return; }
++
++    if (V_VT(&v) & VT_ARRAY)
++    {
++        VARTYPE type = V_VT(&v) & VT_TYPEMASK;
++        SAFEARRAY *array = V_ARRAY(&v);
++        if (array && SafeArrayGetDim( array ) == 1 && SUCCEEDED(SafeArrayGetLBound( array, 1, &low )) &&
++            SUCCEEDED(SafeArrayGetUBound( array, 1, &high )))
++        {
++            webengine_put_u32( w, V_LIST );
++            webengine_put_u32( w, high - low + 1 );
++            for (i = low; i <= high; i++)
++            {
++                VARIANT item;
++                VariantInit( &item );
++                if (type == VT_VARIANT) SafeArrayGetElement( array, &i, &item );
++                else if (SUCCEEDED(SafeArrayGetElement( array, &i, &V_I8(&item) ))) V_VT(&item) = type;
++                put_variant( web, w, &item );
++                VariantClear( &item );
++            }
++        }
++        else webengine_put_u32( w, V_NULL );
++        VariantClear( &v );
++        return;
++    }
++    switch (V_VT(&v))
++    {
++    case VT_EMPTY: webengine_put_u32( w, V_UNDEFINED ); break;
++    case VT_NULL: webengine_put_u32( w, V_NULL ); break;
++    case VT_BOOL: webengine_put_u32( w, V_BOOLEAN ); webengine_put_u32( w, V_BOOL(&v) != VARIANT_FALSE ); break;
++    case VT_BSTR:
++        webengine_put_u32( w, V_STRING );
++        webengine_put_strn( w, V_BSTR(&v), SysStringLen( V_BSTR(&v) ) );
++        break;
++    case VT_DATE:
++        if (VariantTimeToSystemTime( V_DATE(&v), &st ))
++        {
++            FILETIME ft;
++            ULARGE_INTEGER t;
++            SystemTimeToFileTime( &st, &ft );
++            t.LowPart = ft.dwLowDateTime;
++            t.HighPart = ft.dwHighDateTime;
++            webengine_put_u32( w, V_DATETIME );
++            webengine_put_f64( w, (double)(t.QuadPart / 10000) - 11644473600000.0 );
++        }
++        else webengine_put_u32( w, V_NULL );
++        break;
++    case VT_DISPATCH:
++    case VT_UNKNOWN:
++        if (V_UNKNOWN(&v)) IUnknown_QueryInterface( V_UNKNOWN(&v), &IID_IDispatch, (void **)&object );
++        if (object && object->lpVtbl == &js_vtbl && CONTAINING_RECORD( object, struct js_object, IDispatch_iface )->web == web)
++        {
++            webengine_put_u32( w, V_JS );
++            webengine_put_u32( w, CONTAINING_RECORD( object, struct js_object, IDispatch_iface )->id );
++        }
++        else if (object)
++        {
++            webengine_put_u32( w, V_HOST );
++            webengine_put_u32( w, host_id( web, object ) );
++        }
++        else webengine_put_u32( w, V_NULL );
++        if (object) IDispatch_Release( object );
++        break;
++    case VT_I1: case VT_I2: case VT_I4: case VT_INT: case VT_UI1: case VT_UI2:
++        VariantChangeType( &v, &v, 0, VT_I4 );
++        webengine_put_u32( w, V_INTEGER );
++        webengine_put_u32( w, V_I4(&v) );
++        break;
++    default:
++        if (SUCCEEDED(VariantChangeTypeEx( &v, &v, LOCALE_INVARIANT, 0, VT_R8 )))
++        {
++            webengine_put_u32( w, V_NUMBER );
++            webengine_put_f64( w, V_R8(&v) );
++        }
++        else webengine_put_u32( w, V_NULL );
++        break;
++    }
++    VariantClear( &v );
++}
++
++static void get_variant( struct uwpweb *web, struct webengine_reader *r, VARIANT *v )
++{
++    struct js_object *js;
++    ULARGE_INTEGER t;
++    SYSTEMTIME st;
++    FILETIME ft;
++    UINT32 count, i;
++    WCHAR *str;
++    double d;
++
++    VariantInit( v );
++    switch (webengine_get_u32( r ))
++    {
++    case V_NULL: V_VT(v) = VT_NULL; break;
++    case V_BOOLEAN: V_VT(v) = VT_BOOL; V_BOOL(v) = webengine_get_u32( r ) ? VARIANT_TRUE : VARIANT_FALSE; break;
++    case V_INTEGER: V_VT(v) = VT_I4; V_I4(v) = webengine_get_u32( r ); break;
++    case V_NUMBER:
++        d = webengine_get_f64( r );
++        if (d == (double)(LONG)d) { V_VT(v) = VT_I4; V_I4(v) = (LONG)d; }   /* as script engines give them */
++        else { V_VT(v) = VT_R8; V_R8(v) = d; }
++        break;
++    case V_STRING:
++        str = webengine_get_str( r );
++        V_VT(v) = VT_BSTR;
++        V_BSTR(v) = SysAllocString( str );
++        free( str );
++        break;
++    case V_DATETIME:
++        t.QuadPart = (ULONGLONG)((webengine_get_f64( r ) + 11644473600000.0) * 10000.0);
++        ft.dwLowDateTime = t.LowPart;
++        ft.dwHighDateTime = t.HighPart;
++        if (FileTimeToSystemTime( &ft, &st ) && SystemTimeToVariantTime( &st, &V_DATE(v) )) V_VT(v) = VT_DATE;
++        break;
++    case V_HOST:
++        V_VT(v) = VT_DISPATCH;
++        if ((V_DISPATCH(v) = host_object( web, webengine_get_u32( r ) ))) IDispatch_AddRef( V_DISPATCH(v) );
++        break;
++    case V_JS:
++        i = webengine_get_u32( r );
++        if (!(js = calloc( 1, sizeof(*js) ))) break;
++        js->IDispatch_iface.lpVtbl = &js_vtbl;
++        js->ref = 1;
++        js->id = i;
++        web_addref( (js->web = web) );
++        V_VT(v) = VT_DISPATCH;
++        V_DISPATCH(v) = &js->IDispatch_iface;
++        break;
++    case V_LIST:
++        count = webengine_get_u32( r );
++        if (count > (UINT32)(r->end - r->p)) break;
++        V_VT(v) = VT_ARRAY | VT_VARIANT;
++        V_ARRAY(v) = SafeArrayCreateVector( VT_VARIANT, 0, count );
++        for (i = 0; i < count; i++)
++        {
++            LONG index = i;
++            VARIANT item;
++            get_variant( web, r, &item );
++            if (V_ARRAY(v)) SafeArrayPutElement( V_ARRAY(v), &index, &item );
++            VariantClear( &item );
++        }
++        break;
++    }
++}
++
++/* an object of a page's scripts, for the app */
++
++static inline struct js_object *impl_from_js( IDispatch *iface ) { return CONTAINING_RECORD( iface, struct js_object, IDispatch_iface ); }
++
++static HRESULT WINAPI js_QueryInterface( IDispatch *iface, REFIID iid, void **out )
++{
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IDispatch ))
++    {
++        IDispatch_AddRef( (*out = iface) );
++        return S_OK;
++    }
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI js_AddRef( IDispatch *iface ) { return InterlockedIncrement( &impl_from_js( iface )->ref ); }
++
++static HRESULT js_request( struct js_object *js, UINT32 op, const WCHAR *name, DISPPARAMS *params, VARIANT *result )
++{
++    struct webengine_writer w = { 0 };
++    struct webengine_reader r;
++    UINT32 i, count = params ? params->cArgs : 0;
++    HRESULT hr;
++    void *data;
++
++    webengine_put_u32( &w, op );
++    webengine_put_u32( &w, js->id );
++    webengine_put_str( &w, name );
++    webengine_put_u32( &w, count );
++    for (i = 0; i < count; i++) put_variant( js->web, &w, &params->rgvarg[count - 1 - i] );
++    if (op == OP_RELEASE) return post( js->web, M_JS_OBJECT, &w );
++    hr = call( js->web, M_JS_OBJECT, &w, CALL_TIMEOUT, &data, &r );
++    if (hr == S_OK && result) get_variant( js->web, &r, result );
++    else if (hr == E_FAIL) hr = DISP_E_EXCEPTION;
++    webengine_free( data );
++    return hr;
++}
++
++static ULONG WINAPI js_Release( IDispatch *iface )
++{
++    struct js_object *js = impl_from_js( iface );
++    ULONG ref = InterlockedDecrement( &js->ref );
++
++    if (!ref)
++    {
++        js_request( js, OP_RELEASE, L"", NULL, NULL );
++        while (js->count) free( js->names[--js->count] );
++        free( js->names );
++        web_release( js->web );
++        free( js );
++    }
++    return ref;
++}
++
++static HRESULT WINAPI js_GetTypeInfoCount( IDispatch *iface, UINT *count ) { *count = 0; return S_OK; }
++static HRESULT WINAPI js_GetTypeInfo( IDispatch *iface, UINT index, LCID lcid, ITypeInfo **info ) { *info = NULL; return DISP_E_BADINDEX; }
++
++static HRESULT WINAPI js_GetIDsOfNames( IDispatch *iface, REFIID iid, LPOLESTR *names, UINT count, LCID lcid, DISPID *ids )
++{
++    struct js_object *js = impl_from_js( iface );
++    WCHAR **list;
++    UINT32 i;
++
++    if (!count) return E_INVALIDARG;
++    for (i = 1; i < count; i++) ids[i] = DISPID_UNKNOWN;
++    for (i = 0; i < js->count; i++) if (!wcscmp( js->names[i], names[0] )) break;
++    if (i == js->count)
++    {
++        if (!(list = realloc( js->names, (i + 1) * sizeof(*list) ))) return E_OUTOFMEMORY;
++        js->names = list;
++        js->names[js->count++] = dup( names[0] );
++    }
++    ids[0] = i + 1;
++    return count > 1 ? DISP_E_UNKNOWNNAME : S_OK;
++}
++
++static HRESULT WINAPI js_Invoke( IDispatch *iface, DISPID id, REFIID iid, LCID lcid, WORD flags, DISPPARAMS *params,
++                                 VARIANT *result, EXCEPINFO *excep, UINT *arg_err )
++{
++    struct js_object *js = impl_from_js( iface );
++    const WCHAR *name = L"";
++
++    if (id != DISPID_VALUE && (id < 1 || (UINT32)id > js->count)) return DISP_E_MEMBERNOTFOUND;
++    if (id != DISPID_VALUE) name = js->names[id - 1];
++    if (excep) memset( excep, 0, sizeof(*excep) );
++    if (flags & (DISPATCH_PROPERTYPUT | DISPATCH_PROPERTYPUTREF)) return js_request( js, OP_SET, name, params, NULL );
++    if (flags & DISPATCH_METHOD) return js_request( js, OP_CALL, name, params, result );
++    return js_request( js, OP_GET, name, NULL, result );
++}
++
++static const IDispatchVtbl js_vtbl =
++{
++    js_QueryInterface, js_AddRef, js_Release, js_GetTypeInfoCount, js_GetTypeInfo, js_GetIDsOfNames, js_Invoke
++};
++
++/* a script uses a host object: get, set, call, release, or the object of a name */
++static HRESULT host_request( struct uwpweb *web, struct webengine_reader *r, struct webengine_writer *w )
++{
++    static DISPID put_id = DISPID_PROPERTYPUT;
++    UINT32 op = webengine_get_u32( r ), id = webengine_get_u32( r ), count, i;
++    WCHAR *name = webengine_get_str( r );
++    DISPPARAMS params = { 0 };
++    struct host_ref *ref;
++    struct host_name *host;
++    EXCEPINFO excep = { 0 };
++    IDispatch *object;
++    DISPID dispid = DISPID_VALUE;
++    HRESULT hr = S_OK;
++    VARIANT result, *args = NULL;
++
++    VariantInit( &result );
++    count = webengine_get_u32( r );
++    if (op == OP_ROOT)
++    {
++        hr = E_FAIL;
++        EnterCriticalSection( &web->cs );
++        LIST_FOR_EACH_ENTRY( host, &web->hosts, struct host_name, entry )
++        {
++            if (wcscmp( host->name, name )) continue;
++            webengine_put_u32( w, V_HOST );
++            webengine_put_u32( w, host_id( web, host->object ) );
++            hr = S_OK;
++            break;
++        }
++        LeaveCriticalSection( &web->cs );
++        free( name );
++        return hr;
++    }
++    if (op == OP_RELEASE)
++    {
++        LIST_FOR_EACH_ENTRY( ref, &web->refs, struct host_ref, entry )
++        {
++            if (ref->id != id) continue;
++            list_remove( &ref->entry );
++            IDispatch_Release( ref->object );
++            free( ref );
++            break;
++        }
++        free( name );
++        return S_OK;
++    }
++    if (!(object = host_object( web, id ))) { free( name ); return E_FAIL; }
++    IDispatch_AddRef( object );
++    if (count && count < 256 && (args = calloc( count, sizeof(*args) )))
++    {
++        for (i = 0; i < count; i++) get_variant( web, r, &args[count - 1 - i] );
++        params.rgvarg = args;
++        params.cArgs = count;
++    }
++    if (name[0]) hr = IDispatch_GetIDsOfNames( object, &IID_NULL, &name, 1, LOCALE_USER_DEFAULT, &dispid );
++    if (FAILED(hr))
++    {
++        TRACE( "no member %s.\n", debugstr_w(name) );
++        if (op == OP_GET) hr = S_OK;    /* undefined, as of any object */
++    }
++    else if (op == OP_GET)
++    {
++        hr = IDispatch_Invoke( object, dispid, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYGET, &params, &result, &excep, NULL );
++        if (hr == DISP_E_MEMBERNOTFOUND || hr == DISP_E_BADPARAMCOUNT || hr == DISP_E_PARAMNOTOPTIONAL || hr == DISP_E_TYPEMISMATCH)
++            hr = S_FALSE;               /* a method */
++    }
++    else if (op == OP_SET)
++    {
++        params.rgdispidNamedArgs = &put_id;
++        params.cNamedArgs = 1;
++        hr = IDispatch_Invoke( object, dispid, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYPUT, &params, NULL, &excep, NULL );
++    }
++    else hr = IDispatch_Invoke( object, dispid, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD, &params, &result, &excep, NULL );
++    TRACE( "%u %s: %#lx.\n", op, debugstr_w(name), hr );
++    if (hr == S_OK) put_variant( web, w, &result );
++    else if (FAILED(hr))
++    {
++        webengine_put_str( w, excep.bstrDescription );
++        if (hr == DISP_E_EXCEPTION && FAILED(excep.scode)) hr = excep.scode;
++    }
++    SysFreeString( excep.bstrSource );
++    SysFreeString( excep.bstrDescription );
++    SysFreeString( excep.bstrHelpFile );
++    for (i = 0; args && i < count; i++) VariantClear( &args[i] );
++    free( args );
++    VariantClear( &result );
++    IDispatch_Release( object );
++    free( name );
++    return hr;
++}
++
++/* ---- requests the app answers ---- */
++
++static void put_answer( struct webengine_writer *w, int status, const WCHAR *reason, const WCHAR *headers, const WCHAR *type,
++                        const void *body, UINT32 size )
++{
++    WCHAR *all;
++    size_t len = (headers ? wcslen( headers ) : 0) + (type ? wcslen( type ) : 0) + 32;
++
++    webengine_put_u32( w, status ? status : 200 );
++    webengine_put_str( w, reason );
++    if ((all = malloc( len * sizeof(WCHAR) )))
++    {
++        all[0] = 0;
++        if (type && *type) swprintf( all, len, L"Content-Type: %s\r\n", type );
++        if (headers) wcscat( all, headers );
++    }
++    webengine_put_str( w, all );
++    webengine_put_bytes( w, body, size );
++    free( all );
++}
++
++/* a request to Xbox Live: made here, as winhttp has the console that answers it without a network */
++struct local_request
++{
++    struct uwpweb *web;
++    UINT32 id;
++    WCHAR *url, *method, *headers;
++    UINT32 size;
++    BYTE body[1];
++};
++
++static BYTE *read_response( HINTERNET request, DWORD *size )
++{
++    BYTE *data = NULL, *p;
++    DWORD read;
++
++    *size = 0;
++    for (;;)
++    {
++        if (!(p = realloc( data, *size + 65536 ))) break;
++        data = p;
++        if (!WinHttpReadData( request, data + *size, 65536, &read ) || !read) break;
++        *size += read;
++    }
++    return data;
++}
++
++static WCHAR *response_header( HINTERNET request, DWORD what )
++{
++    DWORD size = 0;
++    WCHAR *ret;
++
++    WinHttpQueryHeaders( request, what, WINHTTP_HEADER_NAME_BY_INDEX, NULL, &size, WINHTTP_NO_HEADER_INDEX );
++    if (!size || !(ret = calloc( 1, size + sizeof(WCHAR) ))) return NULL;
++    WinHttpQueryHeaders( request, what, WINHTTP_HEADER_NAME_BY_INDEX, ret, &size, WINHTTP_NO_HEADER_INDEX );
++    return ret;
++}
++
++static DWORD WINAPI local_request_proc( void *arg )
++{
++    struct local_request *l = arg;
++    HINTERNET session = NULL, connect = NULL, request = NULL;
++    struct webengine_writer w = { 0 };
++    WCHAR host[256], *headers = NULL, *reason = NULL, *first;
++    URL_COMPONENTS url = { sizeof(url) };
++    DWORD status = 503, len = sizeof(status), size = 0;
++    BYTE *data = NULL;
++
++    url.lpszHostName = host;
++    url.dwHostNameLength = ARRAY_SIZE(host);
++    url.dwUrlPathLength = url.dwExtraInfoLength = 1;
++    if (WinHttpCrackUrl( l->url, 0, 0, &url ) &&
++        (session = WinHttpOpen( engine_user_agent(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, NULL, NULL, 0 )) &&
++        (connect = WinHttpConnect( session, host, url.nPort, 0 )) &&
++        (request = WinHttpOpenRequest( connect, l->method, url.dwUrlPathLength ? url.lpszUrlPath : L"/", NULL, NULL, NULL,
++                                       url.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0 )) &&
++        WinHttpSendRequest( request, l->headers[0] ? l->headers : NULL, l->headers[0] ? -1 : 0, l->size ? l->body : NULL, l->size, l->size, 0 ) &&
++        WinHttpReceiveResponse( request, NULL ))
++    {
++        WinHttpQueryHeaders( request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &status, &len, NULL );
++        headers = response_header( request, WINHTTP_QUERY_RAW_HEADERS_CRLF );
++        reason = response_header( request, WINHTTP_QUERY_STATUS_TEXT );
++        data = read_response( request, &size );
++    }
++    TRACE( "%s: %lu, %lu bytes.\n", debugstr_w(l->url), status, size );
++    first = headers ? wcsstr( headers, L"\r\n" ) : NULL;     /* after the status line */
++    put_answer( &w, status, reason, first ? first + 2 : NULL, NULL, data, size );
++    reply( l->web, l->id, S_OK, &w );
++    free( data );
++    free( headers );
++    free( reason );
++    if (request) WinHttpCloseHandle( request );
++    if (connect) WinHttpCloseHandle( connect );
++    if (session) WinHttpCloseHandle( session );
++    web_release( l->web );
++    free( l->url );
++    free( l->method );
++    free( l->headers );
++    free( l );
++    return 0;
++}
++
++static void resource_request( struct uwpweb *web, UINT32 id, struct webengine_reader *r )
++{
++    struct uwpweb_request req = { 0 };
++    struct webengine_writer w = { 0 };
++    WCHAR *url = webengine_get_str( r ), *method = webengine_get_str( r ), *headers = webengine_get_str( r ), *how = webengine_get_str( r );
++    UINT32 size;
++    const BYTE *body = webengine_get_bytes( r, &size );
++    HRESULT hr = S_FALSE;
++
++    if (web->resource && !web->destroyed)
++    {
++        req.url = url;
++        req.method = method;
++        req.headers = headers;
++        req.body = body;
++        req.body_size = size;
++        req.resource = how;
++        hr = web->resource( web->resource_context, &req );
++    }
++    TRACE( "%s %s (%s): %#lx, status %d.\n", debugstr_w(method), debugstr_w(url), debugstr_w(how), hr, req.status );
++    if (hr == S_FALSE && !wcscmp( how, L"local" ))
++    {
++        struct local_request *l = malloc( offsetof( struct local_request, body[size + 1] ) );
++        if (l)
++        {
++            web_addref( (l->web = web) );
++            l->id = id;
++            l->url = url;
++            l->method = method;
++            l->headers = headers;
++            l->size = size;
++            if (size) memcpy( l->body, body, size );
++            free( how );
++            if (QueueUserWorkItem( local_request_proc, l, WT_EXECUTELONGFUNCTION )) return;
++            local_request_proc( l );
++            return;
++        }
++    }
++    if (hr == S_OK)
++    {
++        BYTE *data = NULL, *p;
++        ULONG total = 0, read;
++        LARGE_INTEGER zero = { { 0 } };
++
++        if (req.stream)
++        {
++            IStream_Seek( req.stream, zero, STREAM_SEEK_SET, NULL );
++            for (;;)
++            {
++                if (!(p = realloc( data, total + 65536 ))) break;
++                data = p;
++                read = 0;
++                if (FAILED(IStream_Read( req.stream, data + total, 65536, &read )) || !read) break;
++                total += read;
++            }
++        }
++        put_answer( &w, req.status, req.reason, req.response_headers, req.content_type, data, total );
++        free( data );
++    }
++    else if (FAILED(hr))
++    {
++        put_answer( &w, req.status >= 400 ? req.status : 404, NULL, NULL, NULL, NULL, 0 );
++        hr = S_OK;
++    }
++    reply( web, id, hr, &w );
++    if (req.stream) IStream_Release( req.stream );
++    CoTaskMemFree( req.content_type );
++    CoTaskMemFree( req.response_headers );
++    CoTaskMemFree( req.reason );
++    free( url );
++    free( method );
++    free( headers );
++    free( how );
++}
++
++/* ---- what the page asks the player ---- */
++
++static HWND dialog_owner( struct uwpweb *web )
++{
++    HWND root = web->parent ? GetAncestor( web->parent, GA_ROOT ) : NULL;
++    return root ? root : web->parent;
++}
++
++struct prompt_text { const WCHAR *title, *text; WCHAR *value; };
++
++static INT_PTR CALLBACK prompt_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
++{
++    struct prompt_text *p = (struct prompt_text *)GetWindowLongPtrW( hwnd, DWLP_USER );
++    int len;
++
++    switch (msg)
++    {
++    case WM_INITDIALOG:
++        p = (struct prompt_text *)lparam;
++        SetWindowLongPtrW( hwnd, DWLP_USER, lparam );
++        SetWindowTextW( hwnd, p->title );
++        SetDlgItemTextW( hwnd, 100, p->text );
++        SetDlgItemTextW( hwnd, 101, p->value );
++        SendDlgItemMessageW( hwnd, 101, EM_SETSEL, 0, -1 );
++        SetFocus( GetDlgItem( hwnd, 101 ) );
++        return FALSE;
++    case WM_COMMAND:
++        if (LOWORD(wparam) == IDOK)
++        {
++            len = GetWindowTextLengthW( GetDlgItem( hwnd, 101 ) ) + 1;
++            free( p->value );
++            if ((p->value = calloc( len, sizeof(WCHAR) ))) GetDlgItemTextW( hwnd, 101, p->value, len );
++        }
++        if (LOWORD(wparam) == IDOK || LOWORD(wparam) == IDCANCEL) EndDialog( hwnd, LOWORD(wparam) );
++        return TRUE;
++    }
++    return FALSE;
++}
++
++static WORD *add_item( WORD *p, DWORD style, int x, int y, int cx, int cy, WORD id, WORD cls, const WCHAR *text )
++{
++    DLGITEMTEMPLATE *item = (DLGITEMTEMPLATE *)(((ULONG_PTR)p + 3) & ~(ULONG_PTR)3);
++
++    item->style = style | WS_CHILD | WS_VISIBLE;
++    item->dwExtendedStyle = 0;
++    item->x = x;
++    item->y = y;
++    item->cx = cx;
++    item->cy = cy;
++    item->id = id;
++    p = (WORD *)(item + 1);
++    *p++ = 0xffff;
++    *p++ = cls;
++    wcscpy( (WCHAR *)p, text );
++    p += wcslen( text ) + 1;
++    *p++ = 0;
++    return p;
++}
++
++/* window.prompt()'s dialog; the text is freed, and replaced when OK is chosen */
++static BOOL prompt_dialog( HWND owner, struct prompt_text *text )
++{
++    DWORD buffer[256] = { 0 };
++    DLGTEMPLATE *dlg = (DLGTEMPLATE *)buffer;
++    WORD *p;
++
++    dlg->style = WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_CENTER | DS_SETFONT;
++    dlg->cdit = 4;
++    dlg->cx = 220;
++    dlg->cy = 84;
++    p = (WORD *)(dlg + 1);
++    *p++ = 0;
++    *p++ = 0;
++    *p++ = 0;
++    *p++ = 9;
++    wcscpy( (WCHAR *)p, L"MS Shell Dlg" );
++    p += 13;
++    p = add_item( p, SS_LEFT | SS_NOPREFIX, 8, 8, 204, 30, 100, 0x82, L"" );
++    p = add_item( p, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 8, 40, 204, 14, 101, 0x81, L"" );
++    p = add_item( p, BS_DEFPUSHBUTTON | WS_TABSTOP, 106, 62, 50, 14, IDOK, 0x80, L"OK" );
++    add_item( p, BS_PUSHBUTTON | WS_TABSTOP, 162, 62, 50, 14, IDCANCEL, 0x80, L"Cancel" );
++    return DialogBoxIndirectParamW( instance, dlg, owner, prompt_proc, (LPARAM)text ) == IDOK;
++}
++
++static void dialog_request( struct uwpweb *web, UINT32 id, struct webengine_reader *r )
++{
++    struct uwpweb_event_args args = { 0 };
++    struct webengine_writer w = { 0 };
++    WCHAR *url, *text, *value, title[128];
++
++    args.kind = webengine_get_u32( r );
++    args.url = url = webengine_get_str( r );
++    args.message = text = webengine_get_str( r );
++    args.message_string = value = webengine_get_str( r );
++    raise( web, UWPWEB_DIALOG, &args );
++    if (!args.handled && !web->destroyed)
++    {
++        GetWindowTextW( dialog_owner( web ), title, ARRAY_SIZE(title) );
++        if (args.kind == UWPWEB_PROMPT)
++        {
++            struct prompt_text p = { title, text, value };
++            args.success = prompt_dialog( dialog_owner( web ), &p );
++            value = p.value;
++        }
++        else if (args.kind == UWPWEB_CONFIRM) args.success = MessageBoxW( dialog_owner( web ), text, title, MB_OKCANCEL ) == IDOK;
++        else MessageBoxW( dialog_owner( web ), text, title, MB_OK );
++    }
++    webengine_put_str( &w, args.handled ? args.result : value );
++    reply( web, id, args.success ? S_OK : S_FALSE, &w );
++    CoTaskMemFree( args.result );
++    CoTaskMemFree( args.result2 );
++    free( url );
++    free( text );
++    free( value );
++}
++
++static void files_request( struct uwpweb *web, UINT32 id, struct webengine_reader *r )
++{
++    struct webengine_writer w = { 0 };
++    BOOL multiple = webengine_get_u32( r );
++    OPENFILENAMEW ofn = { sizeof(ofn) };
++    WCHAR *files = calloc( 32768, sizeof(WCHAR) ), *p, path[MAX_PATH * 2];
++    UINT32 count = 0, at;
++
++    ofn.hwndOwner = dialog_owner( web );
++    ofn.lpstrFilter = L"*.*\0*.*\0";
++    ofn.lpstrFile = files;
++    ofn.nMaxFile = 32768;
++    ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR | (multiple ? OFN_ALLOWMULTISELECT : 0);
++    at = 0;
++    webengine_put_u32( &w, 0 );
++    if (files && GetOpenFileNameW( &ofn ))
++    {
++        p = files + wcslen( files ) + 1;
++        if (!*p) count += unix_name( files, &w );
++        for (; *p; p += wcslen( p ) + 1)
++        {
++            swprintf( path, ARRAY_SIZE(path), L"%s\\%s", files, p );
++            count += unix_name( path, &w );
++        }
++    }
++    if (w.data) memcpy( w.data + at, &count, sizeof(count) );
++    reply( web, id, count ? S_OK : S_FALSE, &w );
++    free( files );
++}
++
++/* a name no file has yet: name, name (1), ... */
++static void unique_path( const WCHAR *folder, const WCHAR *name, WCHAR *path, DWORD size )
++{
++    const WCHAR *ext = wcsrchr( name, '.' );
++    int i, len = ext ? ext - name : wcslen( name );
++
++    swprintf( path, size, L"%s\\%s", folder, name );
++    for (i = 1; i < 1000 && GetFileAttributesW( path ) != INVALID_FILE_ATTRIBUTES; i++)
++        swprintf( path, size, L"%s\\%.*s (%d)%s", folder, len, name, i, ext ? ext : L"" );
++}
++
++static void download_request( struct uwpweb *web, UINT32 id, struct webengine_reader *r )
++{
++    struct uwpweb_event_args args = { 0 };
++    struct webengine_writer w = { 0 };
++    WCHAR *url, *name, *type, *folder = NULL, *p, path[MAX_PATH * 2] = L"";
++    HANDLE file;
++
++    args.id = webengine_get_u32( r );
++    args.url = url = webengine_get_str( r );
++    args.message = name = webengine_get_str( r );
++    args.message_string = type = webengine_get_str( r );
++    args.total = webengine_get_f64( r );
++    for (p = name; *p; p++) if (*p < 32 || wcschr( L"\\/:*?\"<>|", *p )) *p = '_';
++    raise( web, UWPWEB_DOWNLOAD_STARTING, &args );
++    if (args.result) lstrcpynW( path, args.result, ARRAY_SIZE(path) );
++    else if (!args.cancel && SUCCEEDED(SHGetKnownFolderPath( &FOLDERID_Downloads, KF_FLAG_CREATE, NULL, &folder )))
++    {
++        unique_path( folder, name[0] ? name : L"download", path, ARRAY_SIZE(path) );
++        CoTaskMemFree( folder );
++    }
++    /* made now: a Unix name exists for files only */
++    if (!args.cancel && path[0] && (file = CreateFileW( path, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_ALWAYS, 0, NULL )) != INVALID_HANDLE_VALUE)
++        CloseHandle( file );
++    else args.cancel = TRUE;
++    TRACE( "%s to %s%s.\n", debugstr_w(url), debugstr_w(path), args.cancel ? ": refused" : "" );
++    if (!args.cancel)
++    {
++        unix_name( path, &w );
++        webengine_put_str( &w, path );
++    }
++    reply( web, id, args.cancel ? S_FALSE : S_OK, &w );
++    CoTaskMemFree( args.result );
++    free( url );
++    free( name );
++    free( type );
++}
++
++static void auth_request( struct uwpweb *web, UINT32 id, struct webengine_reader *r )
++{
++    struct uwpweb_event_args args = { 0 };
++    struct webengine_writer w = { 0 };
++    WCHAR *url, *host, *realm, user[256] = L"", password[256] = L"";
++
++    args.url = url = webengine_get_str( r );
++    host = webengine_get_str( r );
++    args.message = realm = webengine_get_str( r );
++    raise( web, UWPWEB_AUTHENTICATION, &args );
++    if (args.handled)
++    {
++        lstrcpynW( user, args.result ? args.result : L"", ARRAY_SIZE(user) );
++        lstrcpynW( password, args.result2 ? args.result2 : L"", ARRAY_SIZE(password) );
++    }
++    else if (!web->destroyed)
++    {
++        CREDUI_INFOW info = { sizeof(info), dialog_owner( web ), realm[0] ? realm : host, host };
++        if (CredUIPromptForCredentialsW( &info, host, NULL, 0, user, ARRAY_SIZE(user), password, ARRAY_SIZE(password), NULL,
++                                         CREDUI_FLAGS_GENERIC_CREDENTIALS | CREDUI_FLAGS_ALWAYS_SHOW_UI | CREDUI_FLAGS_DO_NOT_PERSIST ))
++            user[0] = 0;
++    }
++    if (user[0])
++    {
++        webengine_put_str( &w, user );
++        webengine_put_str( &w, password );
++    }
++    reply( web, id, user[0] ? S_OK : S_FALSE, &w );
++    SecureZeroMemory( password, sizeof(password) );
++    CoTaskMemFree( args.result );
++    CoTaskMemFree( args.result2 );
++    free( url );
++    free( host );
++    free( realm );
++}
++
++/* ---- the clipboard, which the page has a copy of ---- */
++
++static void put_clipboard( struct webengine_writer *w )
++{
++    WCHAR *text = NULL, *html = NULL, *data;
++    HANDLE handle;
++    char *p, *start, *end;
++    int len, i;
++
++    for (i = 0; i < 5 && !OpenClipboard( NULL ); i++) Sleep( 10 );
++    if (i < 5)
++    {
++        if ((handle = GetClipboardData( CF_UNICODETEXT )) && (data = GlobalLock( handle )))
++        {
++            text = wcsdup( data );
++            GlobalUnlock( handle );
++        }
++        if ((handle = GetClipboardData( RegisterClipboardFormatW( L"HTML Format" ) )) && (p = GlobalLock( handle )))
++        {
++            if ((start = strstr( p, "<!--StartFragment-->" )) && (end = strstr( start, "<!--EndFragment-->" )))
++            {
++                start += 20;
++                len = MultiByteToWideChar( CP_UTF8, 0, start, end - start, NULL, 0 );
++                if ((html = calloc( len + 1, sizeof(WCHAR) ))) MultiByteToWideChar( CP_UTF8, 0, start, end - start, html, len );
++            }
++            GlobalUnlock( handle );
++        }
++        CloseClipboard();
++    }
++    webengine_put_str( w, text );
++    webengine_put_str( w, html );
++    free( text );
++    free( html );
++}
++
++static HGLOBAL global_copy( const void *data, SIZE_T size )
++{
++    HGLOBAL handle = GlobalAlloc( GMEM_MOVEABLE, size );
++    void *p;
++
++    if (handle && (p = GlobalLock( handle )))
++    {
++        memcpy( p, data, size );
++        GlobalUnlock( handle );
++    }
++    return handle;
++}
++
++/* the page copied: on the windows' thread */
++static void set_clipboard( struct uwpweb *web, const WCHAR *text, const WCHAR *html )
++{
++    static const char head[] = "Version:0.9\r\nStartHTML:%010d\r\nEndHTML:%010d\r\nStartFragment:%010d\r\nEndFragment:%010d\r\n";
++    static const char before[] = "<html><body>\r\n<!--StartFragment-->", after[] = "<!--EndFragment-->\r\n</body></html>";
++    int i, len;
++    char *buffer;
++
++    for (i = 0; i < 5 && !OpenClipboard( web->hwnd ); i++) Sleep( 10 );
++    if (i == 5) return;
++    EmptyClipboard();
++    if (text[0]) SetClipboardData( CF_UNICODETEXT, global_copy( text, (wcslen( text ) + 1) * sizeof(WCHAR) ) );
++    if (html[0])
++    {
++        len = WideCharToMultiByte( CP_UTF8, 0, html, -1, NULL, 0, NULL, NULL ) - 1;
++        if ((buffer = malloc( 200 + sizeof(before) + sizeof(after) + len )))
++        {
++            const int h = 105;   /* head's length with its numbers */
++            sprintf( buffer, head, h, (int)(h + sizeof(before) - 1 + len + sizeof(after) - 1), (int)(h + sizeof(before) - 1),
++                     (int)(h + sizeof(before) - 1 + len) );
++            strcat( buffer, before );
++            WideCharToMultiByte( CP_UTF8, 0, html, -1, buffer + strlen( buffer ), len + 1, NULL, NULL );
++            strcat( buffer, after );
++            SetClipboardData( RegisterClipboardFormatW( L"HTML Format" ), global_copy( buffer, strlen( buffer ) + 1 ) );
++            free( buffer );
++        }
++    }
++    CloseClipboard();
++    web->clipboard_seen = GetClipboardSequenceNumber();
++}
++
++/* gives the page what other programs copied since */
++static void send_clipboard( struct uwpweb *web )
++{
++    struct webengine_writer w = { 0 };
++    DWORD now = GetClipboardSequenceNumber();
++
++    if (now == web->clipboard_seen) return;
++    web->clipboard_seen = now;
++    put_clipboard( &w );
++    post( web, M_CLIPBOARD, &w );
++}
++
++/* ---- the page's events, on the thread that made the web view ---- */
++
++static void nav_args( struct webengine_reader *r, struct uwpweb_event_args *args, WCHAR **url )
++{
++    args->url = *url = webengine_get_str( r );
++    args->is_frame = webengine_get_u32( r );
++    args->navigation_id = webengine_get_u32( r );
++}
++
++static void page_gone( struct uwpweb *web, const WCHAR *why )
++{
++    struct uwpweb_event_args args = { 0 };
++    DWORD now = GetTickCount();
++    WCHAR *url;
++
++    WARN( "%p: %s.\n", web, debugstr_w(why) );
++    if (now - web->last_death > 60000) web->deaths = 0;
++    web->last_death = now;
++    web->deaths++;
++    args.message = why;
++    raise( web, UWPWEB_PROCESS_FAILED, &args );
++    if (web->destroyed) return;
++    if (web->deaths <= 2 && !args.handled)
++    {
++        struct webengine_writer w = { 0 };
++        if (web->last_html) { webengine_put_str( &w, web->last_html ); post( web, M_NAVIGATE_STRING, &w ); }
++        else if (web->url && web->url[0]) engine_navigate( web, web->url, NULL, NULL, NULL, 0 );
++        return;
++    }
++    if (web->loading)
++    {
++        web->loading = FALSE;
++        memset( &args, 0, sizeof(args) );
++        args.url = url = dup( web->last_html ? L"about:blank" : web->last_url );
++        args.status = INET_E_CONNECTION_TIMEOUT;
++        raise( web, UWPWEB_NAVIGATION_COMPLETED, &args );
++        free( url );
++    }
++}
++
++static void web_message( void *context, const struct webengine_msg *msg )
++{
++    struct uwpweb *web = context;
++    struct uwpweb_event_args args = { 0 };
++    struct webengine_writer w = { 0 };
++    struct webengine_reader r;
++    UINT32 id = msg->header.id;
++    WCHAR *s1 = NULL, *s2 = NULL, *s3 = NULL;
++    HRESULT hr;
++
++    web_addref( web );
++    webengine_read_msg( &r, msg->data, msg->header.size );
++    TRACE( "%p: message %u, %u bytes.\n", web, msg->header.type, msg->header.size );
++    switch (msg->header.type)
++    {
++    case WEBENGINE_DIED:
++        if (GetTickCount() - web->last_death > 60000) web->deaths = 0;
++        if (web->deaths < 2 && webengine_available())
++        {
++            struct webengine_page *page;
++            EnterCriticalSection( &web->cs );
++            page = web->page;
++            web->page = NULL;
++            LeaveCriticalSection( &web->cs );
++            webengine_close( page );
++            attach( web );
++        }
++        else
++        {
++            web->dead = TRUE;
++            web->deaths = 3;
++            web->last_death = GetTickCount();
++        }
++        page_gone( web, L"browser" );
++        break;
++
++    case E_CRASHED:
++        s1 = webengine_get_str( &r );
++        page_gone( web, s1 );
++        break;
++
++    case E_NAV_STARTING:
++        nav_args( &r, &args, &s1 );
++        args.user_initiated = webengine_get_u32( &r );
++        args.redirected = webengine_get_u32( &r );
++        if (!args.is_frame) { web->navigation = args.navigation_id; web->loading = TRUE; }
++        raise( web, UWPWEB_NAVIGATION_STARTING, &args );
++        if (args.cancel && !args.is_frame) web->loading = FALSE;
++        if (id) reply( web, id, args.cancel ? S_FALSE : S_OK, NULL );
++        break;
++
++    case E_CONTENT_LOADING:
++        nav_args( &r, &args, &s1 );
++        raise( web, UWPWEB_CONTENT_LOADING, &args );
++        break;
++
++    case E_DOM_LOADED:
++        nav_args( &r, &args, &s1 );
++        raise( web, UWPWEB_DOM_CONTENT_LOADED, &args );
++        break;
++
++    case E_COMPLETED:
++        nav_args( &r, &args, &s1 );
++        args.success = webengine_get_u32( &r );
++        args.status = webengine_get_u32( &r );
++        TRACE( "%s %s, %#x.\n", debugstr_w(s1), args.success ? "loaded" : "failed", args.status );
++        if (!args.is_frame) web->loading = FALSE;
++        raise( web, UWPWEB_NAVIGATION_COMPLETED, &args );
++        break;
++
++    case E_SOURCE:
++        nav_args( &r, &args, &s1 );
++        EnterCriticalSection( &web->cs );
++        set_string( &web->url, s1 );
++        LeaveCriticalSection( &web->cs );
++        raise( web, UWPWEB_SOURCE_CHANGED, &args );
++        break;
++
++    case E_NOTIFY:
++        args.url = s1 = webengine_get_str( &r );
++        args.message = s2 = webengine_get_str( &r );
++        raise( web, UWPWEB_SCRIPT_NOTIFY, &args );
++        break;
++
++    case E_WEB_MESSAGE:
++        args.url = s1 = webengine_get_str( &r );
++        args.message = s2 = webengine_get_str( &r );
++        if (webengine_get_u32( &r )) args.message_string = s3 = webengine_get_str( &r );
++        raise( web, UWPWEB_WEB_MESSAGE, &args );
++        break;
++
++    case E_NEW_WINDOW:
++        args.url = s1 = webengine_get_str( &r );
++        args.referrer = s2 = webengine_get_str( &r );
++        args.user_initiated = webengine_get_u32( &r );
++        args.message = s3 = webengine_get_str( &r );
++        args.width = webengine_get_u32( &r );
++        args.height = webengine_get_u32( &r );
++        raise( web, UWPWEB_NEW_WINDOW, &args );
++        if (!args.handled && s1[0] && wcsnicmp( s1, L"about:", 6 )) open_externally( s1 );
++        break;
++
++    case E_TITLE:
++        args.message = s1 = webengine_get_str( &r );
++        EnterCriticalSection( &web->cs );
++        set_string( &web->title, s1 );
++        LeaveCriticalSection( &web->cs );
++        raise( web, UWPWEB_TITLE_CHANGED, &args );
++        break;
++
++    case E_HISTORY:
++        web->can_back = webengine_get_u32( &r );
++        web->can_forward = webengine_get_u32( &r );
++        raise( web, UWPWEB_HISTORY_CHANGED, &args );
++        break;
++
++    case E_CLOSE:
++        raise( web, UWPWEB_CLOSE_REQUESTED, &args );
++        break;
++
++    case E_SCHEME:
++        args.url = s1 = webengine_get_str( &r );
++        args.is_frame = webengine_get_u32( &r );
++        raise( web, UWPWEB_UNSUPPORTED_SCHEME, &args );
++        if (!args.handled) open_externally( s1 );
++        break;
++
++    case E_RESOURCE:
++        resource_request( web, id, &r );
++        break;
++
++    case E_HOST:
++        hr = host_request( web, &r, &w );
++        if (id) reply( web, id, hr, &w );
++        else free( w.data );
++        break;
++
++    case E_DIALOG:
++        dialog_request( web, id, &r );
++        break;
++
++    case E_FILES:
++        files_request( web, id, &r );
++        break;
++
++    case E_DOWNLOAD:
++        download_request( web, id, &r );
++        break;
++
++    case E_DOWNLOAD_STATE:
++        args.id = webengine_get_u32( &r );
++        args.received = webengine_get_f64( &r );
++        args.total = webengine_get_f64( &r );
++        args.kind = webengine_get_u32( &r );
++        args.message = s1 = webengine_get_str( &r );
++        raise( web, UWPWEB_DOWNLOAD_CHANGED, &args );
++        break;
++
++    case E_MENU:
++        args.x = webengine_get_u32( &r );
++        args.y = webengine_get_u32( &r );
++        args.kind = webengine_get_u32( &r );
++        args.message = s1 = webengine_get_str( &r );
++        args.url = s2 = webengine_get_str( &r );
++        raise( web, UWPWEB_CONTEXT_MENU, &args );
++        if (!args.handled && web->menus && !web->destroyed)
++            PostMessageW( web->hwnd, WM_WEB_MENU, args.kind, MAKELPARAM( args.x, args.y ) );
++        break;
++
++    case E_CLIPBOARD:
++        if (!webengine_get_u32( &r ))    /* a script reads it */
++        {
++            struct webengine_writer clip = { 0 };
++            put_clipboard( &clip );
++            post( web, M_CLIPBOARD, &clip );
++            reply( web, id, S_OK, NULL );
++        }
++        break;
++
++    case E_FULLSCREEN:
++        args.success = webengine_get_u32( &r );
++        raise( web, UWPWEB_FULL_SCREEN, &args );
++        break;
++
++    case E_AUTH:
++        auth_request( web, id, &r );
++        break;
++
++    case E_PERMISSION:
++        args.message = s1 = webengine_get_str( &r );
++        args.url = s2 = webengine_get_str( &r );
++        raise( web, UWPWEB_PERMISSION, &args );
++        TRACE( "%s for %s: %s.\n", debugstr_w(s1), debugstr_w(s2), args.success ? "allowed" : "refused" );
++        reply( web, id, args.success ? S_OK : S_FALSE, NULL );
++        break;
++
++    case E_AUDIO:
++        args.success = webengine_get_u32( &r );
++        raise( web, UWPWEB_AUDIO_CHANGED, &args );
++        break;
++
++    default:
++        FIXME( "message %u.\n", msg->header.type );
++        if (id) reply( web, id, E_NOTIMPL, NULL );
++    }
++    free( s1 );
++    free( s2 );
++    free( s3 );
++    web_release( web );
++}
++
++/* ---- what the engine's thread does at once, whatever the app's thread is busy with ---- */
++
++static void take_frame( struct uwpweb *web, struct webengine_reader *r )
++{
++    UINT32 offset = webengine_get_u32( r ), width = webengine_get_u32( r ), height = webengine_get_u32( r );
++    UINT32 x = webengine_get_u32( r ), y = webengine_get_u32( r ), w = webengine_get_u32( r ), h = webengine_get_u32( r );
++    RECT rect = { x, y, x + w, y + h };
++
++    if (!width || !height || width > 16384 || height > 16384 || x + w > width || y + h > height)
++    {
++        ERR( "%u,%u %ux%u of %ux%u.\n", x, y, w, h, width, height );
++        post( web, M_FRAME_DONE, NULL );
++        return;
++    }
++    TRACE( "%p: %u,%u %ux%u of %ux%u.\n", web, x, y, w, h, width, height );
++    EnterCriticalSection( &web->cs );
++    if (width != web->width || height != web->height || !web->bits)
++    {
++        BITMAPINFO info = { { sizeof(info.bmiHeader), width, -(int)height, 1, 32, BI_RGB } };
++        BYTE *bits = NULL;
++        HBITMAP bitmap = CreateDIBSection( NULL, &info, DIB_RGB_COLORS, (void **)&bits, NULL, 0 );
++        if (bitmap)
++        {
++            HBITMAP old;
++            if (!web->dc) web->dc = CreateCompatibleDC( NULL );
++            old = SelectObject( web->dc, bitmap );
++            if (web->bitmap) DeleteObject( web->bitmap );
++            else web->old_bitmap = old;
++            web->bitmap = bitmap;
++            web->bits = bits;
++            web->width = width;
++            web->height = height;
++        }
++    }
++    if (web->bits && web->page)
++    {
++        GdiFlush();
++        webengine_read_shared( web->page, offset + (UINT64)y * width * 4, web->bits + (SIZE_T)y * width * 4, h * width * 4 );
++    }
++    LeaveCriticalSection( &web->cs );
++    InvalidateRect( web->hwnd, &rect, FALSE );
++    post( web, M_FRAME_DONE, NULL );
++}
++
++static HCURSOR make_cursor( const BYTE *bits, UINT32 size, int width, int height, int hx, int hy )
++{
++    ICONINFO info = { FALSE, hx, hy };
++    BITMAPINFO bmi = { { sizeof(bmi.bmiHeader), width, -height, 1, 32, BI_RGB } };
++    HCURSOR cursor = NULL;
++    void *p;
++
++    if (width <= 0 || height <= 0 || width > 256 || height > 256 || size < width * height * 4) return NULL;
++    info.hbmColor = CreateDIBSection( NULL, &bmi, DIB_RGB_COLORS, &p, NULL, 0 );
++    if (!info.hbmColor) return NULL;
++    memcpy( p, bits, width * height * 4 );
++    info.hbmMask = CreateBitmap( width, height, 1, 1, NULL );
++    cursor = CreateIconIndirect( &info );
++    DeleteObject( info.hbmColor );
++    DeleteObject( info.hbmMask );
++    return cursor;
++}
++
++static void take_cursor( struct uwpweb *web, struct webengine_reader *r )
++{
++    static const struct { const WCHAR *name; const WCHAR *id; } cursors[] =
++    {
++        { L"pointer", (const WCHAR *)IDC_HAND }, { L"text", (const WCHAR *)IDC_IBEAM }, { L"vertical-text", (const WCHAR *)IDC_IBEAM },
++        { L"wait", (const WCHAR *)IDC_WAIT }, { L"progress", (const WCHAR *)IDC_APPSTARTING }, { L"help", (const WCHAR *)IDC_HELP },
++        { L"crosshair", (const WCHAR *)IDC_CROSS }, { L"cell", (const WCHAR *)IDC_CROSS }, { L"move", (const WCHAR *)IDC_SIZEALL },
++        { L"all-scroll", (const WCHAR *)IDC_SIZEALL }, { L"grab", (const WCHAR *)IDC_HAND }, { L"grabbing", (const WCHAR *)IDC_SIZEALL },
++        { L"hand", (const WCHAR *)IDC_HAND }, { L"ibeam", (const WCHAR *)IDC_IBEAM }, { L"i-beam", (const WCHAR *)IDC_IBEAM },
++        { L"not-allowed", (const WCHAR *)IDC_NO }, { L"no-drop", (const WCHAR *)IDC_NO },
++        { L"e-resize", (const WCHAR *)IDC_SIZEWE }, { L"w-resize", (const WCHAR *)IDC_SIZEWE }, { L"ew-resize", (const WCHAR *)IDC_SIZEWE },
++        { L"col-resize", (const WCHAR *)IDC_SIZEWE }, { L"n-resize", (const WCHAR *)IDC_SIZENS }, { L"s-resize", (const WCHAR *)IDC_SIZENS },
++        { L"ns-resize", (const WCHAR *)IDC_SIZENS }, { L"row-resize", (const WCHAR *)IDC_SIZENS },
++        { L"ne-resize", (const WCHAR *)IDC_SIZENESW }, { L"sw-resize", (const WCHAR *)IDC_SIZENESW }, { L"nesw-resize", (const WCHAR *)IDC_SIZENESW },
++        { L"nw-resize", (const WCHAR *)IDC_SIZENWSE }, { L"se-resize", (const WCHAR *)IDC_SIZENWSE }, { L"nwse-resize", (const WCHAR *)IDC_SIZENWSE },
++    };
++    WCHAR *type = webengine_get_str( r );
++    int width = webengine_get_u32( r ), height = webengine_get_u32( r ), hx = webengine_get_u32( r ), hy = webengine_get_u32( r );
++    UINT32 size;
++    const BYTE *bits = webengine_get_bytes( r, &size );
++    HCURSOR cursor = NULL, old = NULL;
++    BOOL own = FALSE;
++    UINT i;
++
++    if (!wcscmp( type, L"custom" )) own = (cursor = make_cursor( bits, size, width, height, hx, hy )) != NULL;
++    if (!own && wcscmp( type, L"none" ))
++    {
++        for (i = 0; i < ARRAY_SIZE(cursors); i++) if (!wcscmp( type, cursors[i].name )) break;
++        cursor = LoadCursorW( NULL, i < ARRAY_SIZE(cursors) ? cursors[i].id : (const WCHAR *)IDC_ARROW );
++    }
++    EnterCriticalSection( &web->cs );
++    if (web->own_cursor) old = web->cursor;
++    web->cursor = cursor;
++    web->own_cursor = own;
++    LeaveCriticalSection( &web->cs );
++    PostMessageW( web->hwnd, WM_WEB_CURSOR, (WPARAM)old, 0 );
++    free( type );
++}
++
++/* on the engine's thread: TRUE when that is all there is to do */
++static BOOL web_direct( void *context, const struct webengine_msg *msg )
++{
++    struct uwpweb *web = context;
++    struct copied_message *copied;
++    struct webengine_reader r;
++    WCHAR *type;
++    RECT rect;
++
++    webengine_read_msg( &r, msg->data, msg->header.size );
++    switch (msg->header.type)
++    {
++    case E_FRAME:
++        take_frame( web, &r );
++        return TRUE;
++    case E_CURSOR:
++        take_cursor( web, &r );
++        return TRUE;
++    case E_CARET:
++        rect.left = webengine_get_u32( &r );
++        rect.top = webengine_get_u32( &r );
++        rect.right = rect.left + (int)webengine_get_u32( &r );
++        rect.bottom = rect.top + (int)webengine_get_u32( &r );
++        type = webengine_get_str( &r );
++        EnterCriticalSection( &web->cs );
++        web->caret = rect;
++        LeaveCriticalSection( &web->cs );
++        PostMessageW( web->hwnd, WM_WEB_CARET, type[0] != 0, !wcscmp( type, L"password" ) );
++        free( type );
++        return TRUE;
++    case E_CLIPBOARD:
++        if (msg->header.id || webengine_get_u32( &r ) != 1) return FALSE;
++        if ((copied = calloc( 2, sizeof(*copied) )))
++        {
++            copied[0].text = webengine_get_str( &r );
++            copied[1].text = webengine_get_str( &r );
++            PostMessageW( web->hwnd, WM_WEB_COPIED, 0, (LPARAM)copied );
++        }
++        return TRUE;
++    case E_GAMEPAD:
++        web->own_pads = TRUE;
++        return TRUE;
++    }
++    return FALSE;
++}
++
++/* ---- the window: its thread ---- */
++
++static UINT key_flags(void)
++{
++    UINT flags = 0;
++
++    if (GetKeyState( VK_CONTROL ) < 0) flags |= 1;
++    if (GetKeyState( VK_MENU ) < 0) flags |= 2;
++    if (GetKeyState( VK_SHIFT ) < 0) flags |= 4;
++    if (GetKeyState( VK_LWIN ) < 0 || GetKeyState( VK_RWIN ) < 0) flags |= 8;
++    if (GetKeyState( VK_CAPITAL ) & 1) flags |= 16;
++    if (GetKeyState( VK_NUMLOCK ) & 1) flags |= 32;
++    return flags;
++}
++
++enum { MOUSE_MOVE, MOUSE_DOWN, MOUSE_UP, MOUSE_WHEEL, MOUSE_LEAVE };
++enum { BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_BACK, BUTTON_FORWARD };
++static const UINT button_bits[] = { 0x100, 0x400, 0x200, 0x800, 0x1000 };
++
++static void send_mouse( struct uwpweb *web, UINT kind, UINT button, int x, int y, int dx, int dy, const POINTER_PEN_INFO *pen )
++{
++    struct webengine_writer w = { 0 };
++    int clicks = 0;
++
++    if (kind == MOUSE_DOWN)
++    {
++        DWORD now = GetTickCount();
++        /* a second click soon, near and of the same button makes a double click, a third selects a paragraph */
++        if (web->clicks && web->click_button == button && now - web->click_time <= GetDoubleClickTime() &&
++            abs( x - web->click_pos.x ) <= GetSystemMetrics( SM_CXDOUBLECLK ) && abs( y - web->click_pos.y ) <= GetSystemMetrics( SM_CYDOUBLECLK ))
++            web->clicks = web->clicks % 3 + 1;
++        else web->clicks = 1;
++        web->click_button = button;
++        web->click_time = now;
++        web->click_pos.x = x;
++        web->click_pos.y = y;
++        web->buttons |= button_bits[button];
++    }
++    if (kind == MOUSE_UP) web->buttons &= ~button_bits[button];
++    if (kind == MOUSE_DOWN || kind == MOUSE_UP) clicks = web->clicks;
++    webengine_put_u32( &w, kind );
++    webengine_put_u32( &w, button );
++    webengine_put_u32( &w, x );
++    webengine_put_u32( &w, y );
++    webengine_put_u32( &w, key_flags() | (web->buttons & 0x700) );
++    webengine_put_u32( &w, clicks );
++    webengine_put_u32( &w, dx );
++    webengine_put_u32( &w, dy );
++    webengine_put_u32( &w, pen != NULL );
++    webengine_put_f64( &w, pen ? ((pen->penMask & PEN_MASK_PRESSURE) ? pen->pressure / 1024.0 : kind == MOUSE_UP ? 0.0 : 0.5) : 0.0 );
++    webengine_put_u32( &w, pen && (pen->penMask & PEN_MASK_TILT_X) ? pen->tiltX : 0 );
++    webengine_put_u32( &w, pen && (pen->penMask & PEN_MASK_TILT_Y) ? pen->tiltY : 0 );
++    post( web, M_MOUSE, &w );
++}
++
++enum { TOUCH_START, TOUCH_MOVE, TOUCH_END, TOUCH_CANCEL };
++
++/* the contacts there are now: the page works out what changed */
++static void send_touches( struct uwpweb *web, UINT type )
++{
++    struct webengine_writer w = { 0 };
++    UINT i, count = 0;
++
++    for (i = 0; i < ARRAY_SIZE(web->touches); i++) if (web->touches[i].down) count++;
++    if (type == TOUCH_END && count) type = TOUCH_MOVE;
++    if (type == TOUCH_CANCEL) count = 0;
++    webengine_put_u32( &w, type );
++    webengine_put_u32( &w, key_flags() );
++    webengine_put_u32( &w, count );
++    for (i = 0; count && i < ARRAY_SIZE(web->touches); i++)
++    {
++        if (!web->touches[i].down) continue;
++        webengine_put_u32( &w, i );
++        webengine_put_f64( &w, web->touches[i].x );
++        webengine_put_f64( &w, web->touches[i].y );
++        webengine_put_f64( &w, web->touches[i].rx );
++        webengine_put_f64( &w, web->touches[i].ry );
++        webengine_put_f64( &w, web->touches[i].force );
++    }
++    post( web, M_TOUCH, &w );
++}
++
++static void touch_contact( struct uwpweb *web, UINT32 id, UINT type, double x, double y, double rx, double ry, double force )
++{
++    UINT i, slot = ARRAY_SIZE(web->touches);
++
++    for (i = 0; i < ARRAY_SIZE(web->touches); i++)
++    {
++        if (web->touches[i].down && web->touches[i].id == id) { slot = i; break; }
++        if (!web->touches[i].down && slot == ARRAY_SIZE(web->touches) && type == TOUCH_START) slot = i;
++    }
++    if (slot == ARRAY_SIZE(web->touches)) return;
++    if (type == TOUCH_MOVE && web->touches[slot].x == x && web->touches[slot].y == y) return;
++    web->touches[slot].id = id;
++    web->touches[slot].down = type != TOUCH_END && type != TOUCH_CANCEL;
++    web->touches[slot].x = x;
++    web->touches[slot].y = y;
++    web->touches[slot].rx = rx;
++    web->touches[slot].ry = ry;
++    web->touches[slot].force = force;
++    send_touches( web, type );
++    if (type == TOUCH_CANCEL) memset( web->touches, 0, sizeof(web->touches) );
++}
++
++static BOOL pointer_message( struct uwpweb *web, UINT msg, WPARAM wparam, LPARAM lparam )
++{
++    UINT32 id = GET_POINTERID_WPARAM( wparam );
++    POINT pt = { (short)LOWORD(lparam), (short)HIWORD(lparam) };
++    POINTER_INPUT_TYPE type = PT_POINTER;
++    POINTER_TOUCH_INFO touch;
++    POINTER_PEN_INFO pen;
++    POINTER_INFO info;
++
++    if (!GetPointerType( id, &type )) return FALSE;
++    ScreenToClient( web->hwnd, &pt );
++    if (type == PT_TOUCH)
++    {
++        double rx = 1, ry = 1, force = 1;
++        if (GetPointerTouchInfo( id, &touch ))
++        {
++            if (touch.touchMask & TOUCH_MASK_CONTACTAREA)
++            {
++                rx = max( 1, (touch.rcContact.right - touch.rcContact.left) / 2.0 );
++                ry = max( 1, (touch.rcContact.bottom - touch.rcContact.top) / 2.0 );
++            }
++            if ((touch.touchMask & TOUCH_MASK_PRESSURE) && touch.pressure) force = min( 1.0, touch.pressure / 1024.0 );
++        }
++        if (msg == WM_POINTERDOWN && GetFocus() != web->hwnd) SetFocus( web->hwnd );
++        touch_contact( web, id, IS_POINTER_CANCELED_WPARAM( wparam ) ? TOUCH_CANCEL : msg == WM_POINTERDOWN ? TOUCH_START :
++                       msg == WM_POINTERUP ? TOUCH_END : TOUCH_MOVE, pt.x, pt.y, rx, ry, force );
++        return TRUE;
++    }
++    if (type == PT_PEN)
++    {
++        if (!GetPointerPenInfo( id, &pen )) memset( &pen, 0, sizeof(pen) );
++        if (msg == WM_POINTERDOWN && GetFocus() != web->hwnd) SetFocus( web->hwnd );
++        send_mouse( web, msg == WM_POINTERDOWN ? MOUSE_DOWN : msg == WM_POINTERUP ? MOUSE_UP : MOUSE_MOVE,
++                    IS_POINTER_SECONDBUTTON_WPARAM( wparam ) || (pen.penFlags & PEN_FLAG_BARREL) ? BUTTON_RIGHT : BUTTON_LEFT,
++                    pt.x, pt.y, 0, 0, &pen );
++        return TRUE;
++    }
++    if (type == PT_MOUSE && GetPointerInfo( id, &info ))    /* a program that asked for the mouse this way too */
++    {
++        static const struct { UINT kind, button; } changes[] =
++        {
++            { MOUSE_MOVE, 0 }, { MOUSE_DOWN, BUTTON_LEFT }, { MOUSE_UP, BUTTON_LEFT }, { MOUSE_DOWN, BUTTON_RIGHT }, { MOUSE_UP, BUTTON_RIGHT },
++            { MOUSE_DOWN, BUTTON_MIDDLE }, { MOUSE_UP, BUTTON_MIDDLE }, { MOUSE_DOWN, BUTTON_BACK }, { MOUSE_UP, BUTTON_BACK },
++            { MOUSE_DOWN, BUTTON_FORWARD }, { MOUSE_UP, BUTTON_FORWARD },
++        };
++        UINT change = info.ButtonChangeType < ARRAY_SIZE(changes) ? info.ButtonChangeType : 0;
++        if (msg == WM_POINTERUPDATE && !change) send_mouse( web, MOUSE_MOVE, 0, pt.x, pt.y, 0, 0, NULL );
++        else if (change) send_mouse( web, changes[change].kind, changes[change].button, pt.x, pt.y, 0, 0, NULL );
++        if (msg == WM_POINTERDOWN && GetFocus() != web->hwnd) SetFocus( web->hwnd );
++        return TRUE;
++    }
++    return FALSE;
++}
++
++static void mouse_message( struct uwpweb *web, UINT msg, WPARAM wparam, LPARAM lparam )
++{
++    int x = (short)LOWORD(lparam), y = (short)HIWORD(lparam);
++    UINT button = BUTTON_LEFT;
++
++    switch (msg)
++    {
++    case WM_MOUSEMOVE:
++        send_mouse( web, MOUSE_MOVE, BUTTON_LEFT, x, y, 0, 0, NULL );
++        return;
++    case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_RBUTTONDBLCLK: button = BUTTON_RIGHT; break;
++    case WM_MBUTTONDOWN: case WM_MBUTTONUP: case WM_MBUTTONDBLCLK: button = BUTTON_MIDDLE; break;
++    case WM_XBUTTONDOWN: case WM_XBUTTONUP: case WM_XBUTTONDBLCLK:
++        button = GET_XBUTTON_WPARAM( wparam ) == XBUTTON1 ? BUTTON_BACK : BUTTON_FORWARD;
++        break;
++    }
++    if (msg == WM_LBUTTONUP || msg == WM_RBUTTONUP || msg == WM_MBUTTONUP || msg == WM_XBUTTONUP)
++    {
++        send_mouse( web, MOUSE_UP, button, x, y, 0, 0, NULL );
++        if (button == BUTTON_BACK) engine_go_back( web );
++        if (button == BUTTON_FORWARD) engine_go_forward( web );
++    }
++    else send_mouse( web, MOUSE_DOWN, button, x, y, 0, 0, NULL );
++}
++
++static void key_message( struct uwpweb *web, UINT msg, WPARAM wparam, LPARAM lparam )
++{
++    struct webengine_writer w = { 0 };
++    BYTE state[256];
++    WCHAR text[8] = L"";
++    int len;
++
++    webengine_put_u32( &w, msg == WM_KEYUP || msg == WM_SYSKEYUP );
++    webengine_put_u32( &w, wparam );
++    webengine_put_u32( &w, HIWORD(lparam) & 0x1ff );
++    webengine_put_u32( &w, key_flags() );
++    webengine_put_u32( &w, msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN ? (lparam >> 30) & 1 : 0 );
++    /* what the key is called: its character, control or not; the keyboard's state (dead keys) stays as it is */
++    GetKeyboardState( state );
++    if (!(state[VK_RMENU] & 0x80)) state[VK_CONTROL] = state[VK_LCONTROL] = state[VK_RCONTROL] = state[VK_MENU] = state[VK_LMENU] = 0;
++    len = ToUnicodeEx( wparam, HIWORD(lparam) & 0xff, state, text, ARRAY_SIZE(text) - 1, 4, GetKeyboardLayout( 0 ) );
++    if (len < 0) lstrcpyW( text, L"Dead" );
++    else text[len] = 0;
++    if (len == 1 && text[0] < 32) text[0] = 0;
++    webengine_put_str( &w, text );
++    post( web, M_KEY, &w );
++}
++
++static void send_char( struct uwpweb *web, const WCHAR *text )
++{
++    struct webengine_writer w = { 0 };
++
++    webengine_put_u32( &w, 2 );
++    webengine_put_u32( &w, 0 );
++    webengine_put_u32( &w, 0 );
++    webengine_put_u32( &w, key_flags() & ~3 );
++    webengine_put_u32( &w, 0 );
++    webengine_put_str( &w, text );
++    post( web, M_KEY, &w );
++}
++
++static void char_message( struct uwpweb *web, WCHAR c )
++{
++    WCHAR text[3] = { c };
++
++    if (c < 32 && c != '\r') return;     /* Ctrl+letter: the key down did it */
++    if (c == 127) return;
++    if (IS_HIGH_SURROGATE( c )) { web->lead = c; return; }
++    if (IS_LOW_SURROGATE( c ))
++    {
++        if (!web->lead) return;
++        text[0] = web->lead;
++        text[1] = c;
++    }
++    web->lead = 0;
++    send_char( web, text );
++}
++
++static void send_ime( struct uwpweb *web, UINT kind, const WCHAR *text, UINT start, UINT end )
++{
++    struct webengine_writer w = { 0 };
++
++    webengine_put_u32( &w, kind );
++    webengine_put_str( &w, text );
++    webengine_put_u32( &w, start );
++    webengine_put_u32( &w, end );
++    post( web, M_IME, &w );
++}
++
++static WCHAR *composition_string( HIMC himc, DWORD what )
++{
++    LONG size = ImmGetCompositionStringW( himc, what, NULL, 0 );
++    WCHAR *str;
++
++    if (size < 0 || !(str = calloc( 1, size + sizeof(WCHAR) ))) return NULL;
++    if (size) ImmGetCompositionStringW( himc, what, str, size );
++    return str;
++}
++
++/* the input method's window goes under the text */
++static void place_ime( struct uwpweb *web )
++{
++    COMPOSITIONFORM form = { CFS_POINT };
++    CANDIDATEFORM candidate = { 0, CFS_EXCLUDE };
++    HIMC himc = ImmGetContext( web->hwnd );
++    RECT rect;
++
++    if (!himc) return;
++    EnterCriticalSection( &web->cs );
++    rect = web->caret;
++    LeaveCriticalSection( &web->cs );
++    form.ptCurrentPos.x = rect.left;
++    form.ptCurrentPos.y = rect.top;
++    ImmSetCompositionWindow( himc, &form );
++    candidate.ptCurrentPos.x = rect.left;
++    candidate.ptCurrentPos.y = rect.bottom;
++    candidate.rcArea = rect;
++    ImmSetCandidateWindow( himc, &candidate );
++    ImmReleaseContext( web->hwnd, himc );
++}
++
++static void ime_message( struct uwpweb *web, LPARAM flags )
++{
++    HIMC himc = ImmGetContext( web->hwnd );
++    WCHAR *str;
++    LONG pos;
++
++    if (!himc) return;
++    if ((flags & GCS_RESULTSTR) && (str = composition_string( himc, GCS_RESULTSTR )))
++    {
++        send_ime( web, 1, str, 0, 0 );
++        web->composing = FALSE;
++        free( str );
++    }
++    if ((flags & GCS_COMPSTR) && (str = composition_string( himc, GCS_COMPSTR )))
++    {
++        pos = ImmGetCompositionStringW( himc, GCS_CURSORPOS, NULL, 0 );
++        if (pos < 0 || pos > (LONG)wcslen( str )) pos = wcslen( str );
++        if (str[0] || web->composing) send_ime( web, 0, str, pos, pos );
++        web->composing = str[0] != 0;
++        free( str );
++    }
++    ImmReleaseContext( web->hwnd, himc );
++}
++
++static void paint( struct uwpweb *web )
++{
++    HDC hdc;
++    PAINTSTRUCT ps;
++    RECT rect, rest;
++    HBRUSH brush;
++    int width = 0, height = 0;
++    COLORREF color = web->has_background && web->background_alpha ? web->background : RGB( 255, 255, 255 );
++
++    if (!(hdc = BeginPaint( web->hwnd, &ps ))) return;
++    GetClientRect( web->hwnd, &rect );
++    EnterCriticalSection( &web->cs );
++    if (web->bits)
++    {
++        width = min( web->width, rect.right );
++        height = min( web->height, rect.bottom );
++        BitBlt( hdc, ps.rcPaint.left, ps.rcPaint.top, min( width, ps.rcPaint.right ) - ps.rcPaint.left,
++                min( height, ps.rcPaint.bottom ) - ps.rcPaint.top, web->dc, ps.rcPaint.left, ps.rcPaint.top, SRCCOPY );
++    }
++    LeaveCriticalSection( &web->cs );
++    /* what no picture covers yet */
++    if (width < rect.right || height < rect.bottom)
++    {
++        brush = CreateSolidBrush( color );
++        SetRect( &rest, width, 0, rect.right, rect.bottom );
++        FillRect( hdc, &rest, brush );
++        SetRect( &rest, 0, height, width, rect.bottom );
++        FillRect( hdc, &rest, brush );
++        DeleteObject( brush );
++    }
++    EndPaint( web->hwnd, &ps );
++}
++
++static void post_size( struct uwpweb *web )
++{
++    struct webengine_writer w = { 0 };
++
++    webengine_put_u32( &w, max( 1, web->rect.right - web->rect.left ) );
++    webengine_put_u32( &w, max( 1, web->rect.bottom - web->rect.top ) );
++    webengine_put_u32( &w, web->visible );
++    webengine_put_f64( &w, web->scale );
++    post( web, M_SIZE, &w );
++}
++
++static double window_scale( HWND hwnd )
++{
++    UINT dpi = hwnd ? GetDpiForWindow( hwnd ) : 0;
++    return dpi ? dpi / 96.0 : 1.0;
++}
++
++static void set_bounds( struct uwpweb *web, const RECT *rect, BOOL visible )
++{
++    double scale = window_scale( web->parent );
++    BOOL moved = !EqualRect( rect, &web->rect ), sized, shown;
++
++    if (rect->right <= rect->left || rect->bottom <= rect->top) visible = FALSE;
++    shown = visible != web->visible;
++    if (!moved && !shown && scale == web->scale) return;
++    sized = rect->right - rect->left != web->rect.right - web->rect.left || rect->bottom - rect->top != web->rect.bottom - web->rect.top ||
++            scale != web->scale;
++    if (moved)
++    {
++        EnterCriticalSection( &web->cs );
++        web->rect = *rect;
++        LeaveCriticalSection( &web->cs );
++        SetWindowPos( web->hwnd, HWND_TOP, rect->left, rect->top, max( 1, rect->right - rect->left ), max( 1, rect->bottom - rect->top ),
++                      SWP_NOACTIVATE | SWP_NOZORDER );
++    }
++    web->visible = visible;
++    web->scale = scale;
++    if (sized || shown) post_size( web );
++    if (shown) ShowWindow( web->hwnd, visible ? SW_SHOWNA : SW_HIDE );
++}
++
++static void show_menu( struct uwpweb *web, UINT flags, int x, int y )
++{
++    static const struct { UINT flag; const WCHAR *text; const WCHAR *command; } items[] =
++    {
++        { UWPWEB_MENU_CUT, L"Cu&t", L"cut" }, { UWPWEB_MENU_COPY, L"&Copy", L"copy" }, { UWPWEB_MENU_PASTE, L"&Paste", L"paste" },
++        { UWPWEB_MENU_SELECT_ALL, L"Select &all", L"selectAll" },
++    };
++    HMENU menu = CreatePopupMenu();
++    POINT pt = { x, y };
++    UINT i, choice;
++
++    AppendMenuW( menu, web->can_back ? MF_STRING : MF_GRAYED, 10, L"&Back" );
++    AppendMenuW( menu, web->can_forward ? MF_STRING : MF_GRAYED, 11, L"&Forward" );
++    AppendMenuW( menu, MF_STRING, 12, L"&Refresh" );
++    AppendMenuW( menu, MF_SEPARATOR, 0, NULL );
++    for (i = 0; i < ARRAY_SIZE(items); i++) AppendMenuW( menu, flags & items[i].flag ? MF_STRING : MF_GRAYED, i + 1, items[i].text );
++    ClientToScreen( web->hwnd, &pt );
++    choice = TrackPopupMenu( menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, pt.x, pt.y, 0, web->hwnd, NULL );
++    DestroyMenu( menu );
++    if (choice == 10) engine_go_back( web );
++    else if (choice == 11) engine_go_forward( web );
++    else if (choice == 12) engine_reload( web );
++    else if (choice)
++    {
++        send_clipboard( web );
++        engine_edit( web, items[choice - 1].command );
++    }
++}
++
++static LRESULT CALLBACK web_wndproc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
++{
++    struct uwpweb *web = (struct uwpweb *)GetWindowLongPtrW( hwnd, GWLP_USERDATA );
++    HCURSOR cursor;
++    POINT pt;
++    UINT i;
++
++    if (!web) return DefWindowProcW( hwnd, msg, wparam, lparam );
++    switch (msg)
++    {
++    case WM_PAINT:
++        paint( web );
++        return 0;
++    case WM_PRINTCLIENT:
++        EnterCriticalSection( &web->cs );
++        if (web->bits) BitBlt( (HDC)wparam, 0, 0, web->width, web->height, web->dc, 0, 0, SRCCOPY );
++        LeaveCriticalSection( &web->cs );
++        return 0;
++    case WM_ERASEBKGND:
++        return 1;
++    case WM_MOUSEACTIVATE:
++        return MA_ACTIVATE;
++    case WM_GETDLGCODE:
++        return DLGC_WANTALLKEYS | DLGC_WANTCHARS | DLGC_WANTARROWS | DLGC_WANTTAB;
++
++    case WM_WEB_CURSOR:
++        GetCursorPos( &pt );
++        if (WindowFromPoint( pt ) == hwnd) SetCursor( web->cursor );
++        if (wparam) DestroyCursor( (HCURSOR)wparam );
++        return 0;
++    case WM_SETCURSOR:
++        if (LOWORD(lparam) != HTCLIENT) break;
++        EnterCriticalSection( &web->cs );
++        cursor = web->cursor;
++        LeaveCriticalSection( &web->cs );
++        SetCursor( cursor );
++        return TRUE;
++
++    case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN: case WM_XBUTTONDOWN:
++        if (GetFocus() != hwnd) SetFocus( hwnd );
++        send_clipboard( web );
++        SetCapture( hwnd );
++        mouse_message( web, msg, wparam, lparam );
++        return msg == WM_XBUTTONDOWN;
++    case WM_LBUTTONUP: case WM_RBUTTONUP: case WM_MBUTTONUP: case WM_XBUTTONUP:
++        mouse_message( web, msg, wparam, lparam );
++        if (!web->buttons && GetCapture() == hwnd) ReleaseCapture();
++        return msg == WM_XBUTTONUP;
++    case WM_MOUSEMOVE:
++        if (!web->tracking)
++        {
++            TRACKMOUSEEVENT track = { sizeof(track), TME_LEAVE, hwnd };
++            web->tracking = TrackMouseEvent( &track );
++        }
++        mouse_message( web, msg, wparam, lparam );
++        return 0;
++    case WM_MOUSELEAVE:
++        web->tracking = FALSE;
++        send_mouse( web, MOUSE_LEAVE, 0, -1, -1, 0, 0, NULL );
++        return 0;
++    case WM_CAPTURECHANGED:
++        if (web->buttons)    /* taken away in a drag */
++        {
++            GetCursorPos( &pt );
++            ScreenToClient( hwnd, &pt );
++            for (i = 0; i < ARRAY_SIZE(button_bits); i++)
++                if (web->buttons & button_bits[i]) send_mouse( web, MOUSE_UP, i, pt.x, pt.y, 0, 0, NULL );
++        }
++        return 0;
++    case WM_MOUSEWHEEL:
++    case WM_MOUSEHWHEEL:
++        pt.x = (short)LOWORD(lparam);
++        pt.y = (short)HIWORD(lparam);
++        ScreenToClient( hwnd, &pt );
++        i = (short)HIWORD(wparam);
++        if (msg == WM_MOUSEWHEEL) send_mouse( web, MOUSE_WHEEL, 0, pt.x, pt.y, 0, i, NULL );
++        else send_mouse( web, MOUSE_WHEEL, 0, pt.x, pt.y, -(int)i, 0, NULL );
++        return 0;
++
++    case WM_POINTERDOWN: case WM_POINTERUP: case WM_POINTERUPDATE:
++        if (pointer_message( web, msg, wparam, lparam )) return 0;
++        break;
++    case WM_POINTERCAPTURECHANGED:
++        for (i = 0; i < ARRAY_SIZE(web->touches); i++) if (web->touches[i].down) break;
++        if (i < ARRAY_SIZE(web->touches)) touch_contact( web, web->touches[i].id, TOUCH_CANCEL, 0, 0, 0, 0, 0 );
++        return 0;
++
++    case WM_KEYDOWN: case WM_KEYUP:
++        if (wparam == VK_PROCESSKEY) return 0;     /* the input method's */
++        if (msg == WM_KEYDOWN && GetKeyState( VK_CONTROL ) < 0) send_clipboard( web );
++        key_message( web, msg, wparam, lparam );
++        return 0;
++    case WM_SYSKEYDOWN: case WM_SYSKEYUP:
++        key_message( web, msg, wparam, lparam );
++        break;                                     /* Alt+F4 ... are the system's too */
++    case WM_CHAR:
++        char_message( web, wparam );
++        return 0;
++
++    case WM_IME_SETCONTEXT:
++        return DefWindowProcW( hwnd, msg, wparam, lparam & ~ISC_SHOWUICOMPOSITIONWINDOW );
++    case WM_IME_STARTCOMPOSITION:
++        place_ime( web );
++        return 0;
++    case WM_IME_COMPOSITION:
++        ime_message( web, lparam );
++        return 0;
++    case WM_IME_ENDCOMPOSITION:
++        if (web->composing) send_ime( web, 2, L"", 0, 0 );
++        web->composing = FALSE;
++        return 0;
++    case WM_WEB_CARET:
++        if (web->editing != (wparam && !lparam))
++        {
++            web->editing = wparam && !lparam;
++            ImmAssociateContextEx( hwnd, NULL, web->editing ? IACE_DEFAULT : 0 );
++        }
++        if (web->editing) place_ime( web );
++        return 0;
++
++    case WM_SETFOCUS:
++        send_clipboard( web );
++        post_u32( web, M_FOCUS, 1 );
++        return 0;
++    case WM_KILLFOCUS:
++        if (web->composing) send_ime( web, 2, L"", 0, 0 );
++        web->composing = FALSE;
++        post_u32( web, M_FOCUS, 0 );
++        return 0;
++
++    case WM_WEB_COPIED:
++    {
++        struct copied_message *copied = (struct copied_message *)lparam;
++        set_clipboard( web, copied[0].text, copied[1].text );
++        free( copied[0].text );
++        free( copied[1].text );
++        free( copied );
++        return 0;
++    }
++    case WM_WEB_MENU:
++        web_addref( web );
++        show_menu( web, wparam, (short)LOWORD(lparam), (short)HIWORD(lparam) );
++        web_release( web );
++        return 0;
++    case WM_CONTEXTMENU:
++        return 0;                                  /* the page's */
++    case WM_NCDESTROY:
++        SetWindowLongPtrW( hwnd, GWLP_USERDATA, 0 );
++        if (web->hwnd == hwnd) web->hwnd = NULL;   /* the app destroyed its window first */
++        web_release( web );
++        break;
++    }
++    return DefWindowProcW( hwnd, msg, wparam, lparam );
++}
++
++static LRESULT CALLBACK host_wndproc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
++{
++    struct uwpweb *web = (struct uwpweb *)lparam;
++
++    switch (msg)
++    {
++    case WM_WEB_CREATE:
++        /* the app's window draws around its child windows, not over them */
++        if (web->parent) SetWindowLongW( web->parent, GWL_STYLE, GetWindowLongW( web->parent, GWL_STYLE ) | WS_CLIPCHILDREN );
++        web->hwnd = CreateWindowExW( 0, L"UWPWebView", L"", (web->parent ? WS_CHILD : WS_POPUP) | WS_CLIPSIBLINGS, 0, 0, 1, 1,
++                                     web->parent, NULL, instance, NULL );
++        if (!web->hwnd) return FALSE;
++        web_addref( web );                         /* the window's */
++        SetWindowLongPtrW( web->hwnd, GWLP_USERDATA, (LONG_PTR)web );
++        return TRUE;
++    case WM_WEB_DESTROY:
++        if (web->hwnd) DestroyWindow( web->hwnd );
++        web_release( web );
++        return 0;
++    case WM_WEB_BOUNDS:
++    {
++        struct bounds_message *m = (struct bounds_message *)lparam;
++        if (!m->web->destroyed && m->web->hwnd) set_bounds( m->web, &m->rect, m->visible );
++        web_release( m->web );
++        free( m );
++        return 0;
++    }
++    case WM_WEB_FOCUS:
++        if (!web->destroyed && web->hwnd) SetFocus( web->hwnd );
++        web_release( web );
++        return 0;
++    }
++    return DefWindowProcW( hwnd, msg, wparam, lparam );
++}
++
++static DWORD WINAPI window_thread( void *ready )
++{
++    WNDCLASSW cls = { 0 };
++    MSG msg;
++
++    SetThreadDescription( GetCurrentThread(), L"uwpweb windows" );
++    cls.hInstance = instance;
++    cls.lpfnWndProc = web_wndproc;
++    cls.lpszClassName = L"UWPWebView";
++    RegisterClassW( &cls );
++    cls.lpfnWndProc = host_wndproc;
++    cls.lpszClassName = L"UWPWebViewThread";
++    RegisterClassW( &cls );
++    window_host = CreateWindowW( L"UWPWebViewThread", NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, instance, NULL );
++    SetEvent( ready );
++    while (window_host && GetMessageW( &msg, NULL, 0, 0 ) > 0)
++    {
++        TranslateMessage( &msg );
++        DispatchMessageW( &msg );
++    }
++    return 0;
++}
++
++static BOOL CALLBACK start_window_thread( INIT_ONCE *once, void *param, void **context )
++{
++    HANDLE ready = CreateEventW( NULL, TRUE, FALSE, NULL ), thread;
++    HMODULE module;
++    WCHAR agent[512];
++    DWORD len;
++
++    /* the thread lives as long as the process */
++    GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, (const WCHAR *)window_thread, &module );
++    if (ready && (thread = CreateThread( NULL, 0, window_thread, ready, 0, NULL )))
++    {
++        /* messages are still answered: this thread may own windows its new one is attached to */
++        while (MsgWaitForMultipleObjects( 1, &ready, FALSE, 10000, QS_SENDMESSAGE ) == WAIT_OBJECT_0 + 1)
++        {
++            MSG msg;
++            PeekMessageW( &msg, NULL, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE );
++        }
++        CloseHandle( thread );
++    }
++    if (ready) CloseHandle( ready );
++    len = GetEnvironmentVariableW( L"WINE_UWP_WEB_USER_AGENT", agent, ARRAY_SIZE(agent) );
++    if (len && len < ARRAY_SIZE(agent)) engine_set_user_agent( agent );
++    return window_host != NULL;
++}
++
++/* ---- the page's process, and all it is told when it is made (again) ---- */
++
++static void put_folder( struct webengine_writer *w, const KNOWNFOLDERID *id, const WCHAR *family, const WCHAR *name )
++{
++    WCHAR *base, path[MAX_PATH * 2];
++
++    if (FAILED(SHGetKnownFolderPath( id, 0, NULL, &base ))) { webengine_put_str( w, L"" ); return; }
++    swprintf( path, ARRAY_SIZE(path), L"%s\\Packages\\%s\\%s", base, family, name );
++    CoTaskMemFree( base );
++    unix_name( path, w );
++}
++
++static void attach( struct uwpweb *web )
++{
++    struct webengine_writer w = { 0 };
++    struct webengine_page *page;
++    struct document_script *script;
++    struct host_name *host;
++    struct folder_map *map;
++    WCHAR family[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1], path[MAX_PATH], *p;
++    UINT32 len = ARRAY_SIZE(family), size = ARRAY_SIZE(path);
++
++    if (!(page = webengine_open( WEBENGINE_KIND_UWPWEB, web_message, web ))) return;
++    webengine_set_direct( page, web_direct );
++    EnterCriticalSection( &web->cs );
++    web->page = page;
++    LeaveCriticalSection( &web->cs );
++    web->own_pads = FALSE;
++    web->can_back = web->can_forward = FALSE;
++
++    webengine_put_u32( &w, max( 1, web->rect.right - web->rect.left ) );
++    webengine_put_u32( &w, max( 1, web->rect.bottom - web->rect.top ) );
++    webengine_put_u32( &w, (web->script_enabled ? CREATE_SCRIPT : 0) | (web->visible ? CREATE_VISIBLE : 0) | (web->phone ? CREATE_PHONE : 0) |
++                           (GetSystemMetrics( SM_MAXIMUMTOUCHES ) > 0 ? CREATE_TOUCH : 0) | (web->in_private ? CREATE_PRIVATE : 0) );
++    webengine_put_f64( &w, web->scale );
++    webengine_put_str( &w, web->agent ? web->agent : engine_user_agent() );
++    if (!GetCurrentPackageFamilyName( &len, family ))
++    {
++        /* the package's name is the host of its addresses */
++        if ((p = wcsrchr( family, '_' ))) *p = 0;
++        webengine_put_str( &w, family );
++        if (p) *p = '_';
++        if (!GetCurrentPackagePath( &size, path )) unix_name( path, &w );
++        else webengine_put_str( &w, L"" );
++        put_folder( &w, &FOLDERID_LocalAppData, family, L"LocalState" );
++        put_folder( &w, &FOLDERID_LocalAppData, family, L"RoamingState" );
++        put_folder( &w, &FOLDERID_LocalAppData, family, L"TempState" );
++    }
++    else for (len = 0; len < 5; len++) webengine_put_str( &w, L"" );
++    if (web->in_private || !web->profile[0]) webengine_put_str( &w, web->profile );
++    else
++    {
++        SHCreateDirectoryExW( NULL, web->profile, NULL );
++        unix_name( web->profile, &w );
++    }
++    webengine_post( page, M_CREATE, w.data, w.size );
++    free( w.data );
++
++    EnterCriticalSection( &web->cs );
++    LIST_FOR_EACH_ENTRY( script, &web->scripts, struct document_script, entry )
++    {
++        struct webengine_writer m = { 0 };
++        webengine_put_u32( &m, script->id );
++        webengine_put_str( &m, script->script );
++        post( web, M_ADD_SCRIPT, &m );
++    }
++    LIST_FOR_EACH_ENTRY( host, &web->hosts, struct host_name, entry )
++    {
++        struct webengine_writer m = { 0 };
++        webengine_put_str( &m, host->name );
++        webengine_put_u32( &m, host->on_window );
++        post( web, M_ADD_HOST, &m );
++    }
++    LIST_FOR_EACH_ENTRY( map, &web->maps, struct folder_map, entry )
++    {
++        struct webengine_writer m = { 0 };
++        webengine_put_str( &m, map->host );
++        unix_name( map->folder, &m );
++        webengine_put_u32( &m, map->cors );
++        post( web, M_MAP_HOST, &m );
++    }
++    LeaveCriticalSection( &web->cs );
++    if (web->intercept) post_u32( web, M_INTERCEPT, TRUE );
++    if (web->menus) post_u32( web, M_SETTINGS, 3 );
++    if (web->muted) post_u32( web, M_MUTE, TRUE );
++    if (web->has_background) engine_set_background( web, web->background, web->background_alpha );
++    if (web->zoom != 1.0) engine_set_zoom( web, web->zoom );
++}
++
++/* ---- the interface ---- */
++
++const WCHAR *engine_user_agent(void)
++{
++    if (!user_agent[0])
++    {
++        int major = wcstol( webengine_version(), NULL, 10 );
++        swprintf( user_agent, ARRAY_SIZE(user_agent), L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
++                  L"Chrome/%d.0.0.0 Safari/537.36 Edg/%d.0.0.0", major, major );
++    }
++    return user_agent;
++}
++
++void engine_set_user_agent( const WCHAR *agent )
++{
++    if (agent && *agent) lstrcpynW( user_agent, agent, ARRAY_SIZE(user_agent) );
++}
++
++struct uwpweb *engine_create( HWND parent, uwpweb_callback callback, void *context, const struct uwpweb_options *options )
++{
++    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
++    struct uwpweb *web;
++
++    TRACE( "parent %p.\n", parent );
++    if (!InitOnceExecuteOnce( &once, start_window_thread, NULL, NULL )) return NULL;
++    if (!(web = calloc( 1, sizeof(*web) ))) return NULL;
++    InitializeCriticalSectionEx( &web->cs, 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO );
++    web->cs.DebugInfo->Spare[0] = (DWORD_PTR)(__FILE__ ": uwpweb.cs");
++    web->ref = 1;
++    web->callback = callback;
++    web->context = context;
++    web->parent = parent;
++    web->tid = GetCurrentThreadId();
++    web->scale = window_scale( parent );
++    web->zoom = 1.0;
++    web->script_enabled = TRUE;
++    web->cursor = LoadCursorW( NULL, (const WCHAR *)IDC_ARROW );
++    web->url = dup( L"" );
++    web->title = dup( L"" );
++    web->last_url = dup( L"" );
++    web->profile = dup( options ? options->profile : NULL );
++    web->in_private = options && options->in_private;
++    web->phone = options && options->phone;
++    list_init( &web->scripts );
++    list_init( &web->hosts );
++    list_init( &web->maps );
++    list_init( &web->refs );
++    if (!SendMessageW( window_host, WM_WEB_CREATE, 0, (LPARAM)web ))
++    {
++        WARN( "no window.\n" );
++        web_release( web );
++        return NULL;
++    }
++    attach( web );
++    return web;
++}
++
++void engine_destroy( struct uwpweb *web )
++{
++    struct webengine_page *page;
++
++    if (!web || web->destroyed) return;
++    web->destroyed = TRUE;
++    web->callback = NULL;
++    web->resource = NULL;
++    EnterCriticalSection( &web->cs );
++    page = web->page;
++    web->page = NULL;
++    LeaveCriticalSection( &web->cs );
++    webengine_close( page );
++    if (web->hwnd) ShowWindowAsync( web->hwnd, SW_HIDE );
++    PostMessageW( window_host, WM_WEB_DESTROY, 0, (LPARAM)web );   /* its reference goes with it */
++}
++
++void engine_set_bounds( struct uwpweb *web, const RECT *rect, BOOL visible )
++{
++    struct bounds_message *m;
++
++    /* posted, not sent: the app calls it every frame */
++    if (!web || web->destroyed || !(m = malloc( sizeof(*m) ))) return;
++    web_addref( (m->web = web) );
++    m->rect = *rect;
++    m->visible = visible;
++    if (!PostMessageW( window_host, WM_WEB_BOUNDS, 0, (LPARAM)m )) { web_release( web ); free( m ); }
++}
++
++HWND engine_get_window( struct uwpweb *web ) { return web ? web->hwnd : NULL; }
++
++/* an engine that was missing or kept ending may be there now */
++static void revive( struct uwpweb *web )
++{
++    struct webengine_page *old;
++
++    if (!web->dead || GetCurrentThreadId() != web->tid || GetTickCount() - web->last_death < 5000 || !webengine_available()) return;
++    EnterCriticalSection( &web->cs );
++    old = web->page;
++    web->page = NULL;
++    LeaveCriticalSection( &web->cs );
++    webengine_close( old );
++    web->dead = FALSE;
++    web->deaths = 0;
++    attach( web );
++}
++
++HRESULT engine_navigate( struct uwpweb *web, const WCHAR *url, const WCHAR *method, const WCHAR *headers, const void *body, DWORD size )
++{
++    struct webengine_writer w = { 0 };
++    WCHAR *copy, *p;
++    HRESULT hr;
++
++    if (!web) return E_FAIL;
++    if (!url || !*url) return E_INVALIDARG;
++    revive( web );
++    TRACE( "%p, %s, %s.\n", web, debugstr_w(url), debugstr_w(method) );
++    copy = dup( url );
++    /* a file's path is not an address */
++    if (iswalpha( copy[0] ) && copy[1] == ':' && (copy[2] == '\\' || copy[2] == '/'))
++    {
++        WCHAR *file = NULL;
++        struct webengine_writer u = { 0 };
++        if (unix_name( copy, &u ))
++        {
++            struct webengine_reader r;
++            webengine_read_msg( &r, u.data, u.size );
++            if ((file = webengine_get_str( &r )) && (p = malloc( (wcslen( file ) + 8) * sizeof(WCHAR) )))
++            {
++                swprintf( p, wcslen( file ) + 8, L"file://%s", file );
++                free( copy );
++                copy = p;
++            }
++            free( file );
++        }
++        free( u.data );
++    }
++    if (wcsnicmp( url, L"javascript:", 11 ))
++    {
++        EnterCriticalSection( &web->cs );
++        set_string( &web->last_url, url );
++        free( web->last_html );
++        web->last_html = NULL;
++        LeaveCriticalSection( &web->cs );
++        web->loading = TRUE;
++    }
++    webengine_put_str( &w, copy );
++    webengine_put_str( &w, method );
++    webengine_put_str( &w, headers );
++    webengine_put_bytes( &w, body, body ? size : 0 );
++    free( copy );
++    hr = post( web, M_NAVIGATE, &w );
++    if (FAILED(hr))
++    {
++        /* no engine: the app is told so, as of a site that can't be reached */
++        struct webengine_writer f = { 0 };
++        web->loading = FALSE;
++        webengine_put_str( &f, url );
++        webengine_put_u32( &f, 0 );
++        webengine_put_u32( &f, 0 );
++        webengine_put_u32( &f, 0 );
++        webengine_put_u32( &f, INET_E_CONNECTION_TIMEOUT );
++        EnterCriticalSection( &web->cs );
++        if (web->page) webengine_queue( web->page, E_COMPLETED, f.data, f.size );
++        LeaveCriticalSection( &web->cs );
++        free( f.data );
++    }
++    return hr == E_OUTOFMEMORY ? hr : S_OK;
++}
++
++HRESULT engine_navigate_to_string( struct uwpweb *web, const WCHAR *html )
++{
++    struct webengine_writer w = { 0 };
++
++    if (!web) return E_FAIL;
++    TRACE( "%p, %s.\n", web, debugstr_wn( html, 200 ) );
++    revive( web );
++    EnterCriticalSection( &web->cs );
++    set_string( &web->last_html, html );
++    LeaveCriticalSection( &web->cs );
++    web->loading = TRUE;
++    webengine_put_str( &w, html );
++    if (FAILED(post( web, M_NAVIGATE_STRING, &w ))) return engine_navigate( web, L"about:blank", NULL, NULL, NULL, 0 );
++    return S_OK;
++}
++
++static HRESULT string_result( HRESULT hr, void *data, struct webengine_reader *r, BOOL json, BSTR *result )
++{
++    WCHAR *str = webengine_get_str( r );
++
++    if (hr == E_FAIL)
++    {
++        WARN( "%s.\n", debugstr_w(str) );
++        str[0] = 0;
++        hr = DISP_E_EXCEPTION;
++    }
++    if (result) *result = SysAllocString( json && !str[0] ? L"null" : str );
++    free( str );
++    webengine_free( data );
++    return hr;
++}
++
++HRESULT engine_eval( struct uwpweb *web, const WCHAR *script, BOOL json, BSTR *result )
++{
++    struct webengine_writer w = { 0 };
++    struct webengine_reader r;
++    void *data;
++    HRESULT hr;
++
++    if (result) *result = NULL;
++    if (!web) return E_FAIL;
++    TRACE( "%p, %s, json %d.\n", web, debugstr_w(script), json );
++    webengine_put_str( &w, script );
++    webengine_put_u32( &w, json );
++    hr = call( web, M_EVAL, &w, CALL_TIMEOUT, &data, &r );
++    return string_result( hr, data, &r, json, result );
++}
++
++HRESULT engine_invoke( struct uwpweb *web, const WCHAR *name, UINT32 count, const WCHAR **args, BSTR *result )
++{
++    struct webengine_writer w = { 0 };
++    struct webengine_reader r;
++    UINT32 i;
++    void *data;
++    HRESULT hr;
++
++    if (result) *result = NULL;
++    if (!web) return E_FAIL;
++    TRACE( "%p, %s, %u arguments.\n", web, debugstr_w(name), count );
++    webengine_put_str( &w, name );
++    webengine_put_u32( &w, count );
++    for (i = 0; i < count; i++) webengine_put_str( &w, args[i] );
++    hr = call( web, M_INVOKE, &w, CALL_TIMEOUT, &data, &r );
++    return string_result( hr, data, &r, FALSE, result );
++}
++
++HRESULT engine_add_document_script( struct uwpweb *web, const WCHAR *text, UINT32 *id )
++{
++    struct webengine_writer w = { 0 };
++    struct document_script *script;
++
++    if (!web) return E_FAIL;
++    if (!(script = malloc( sizeof(*script) ))) return E_OUTOFMEMORY;
++    script->script = dup( text );
++    EnterCriticalSection( &web->cs );
++    script->id = ++web->next_script;
++    list_add_tail( &web->scripts, &script->entry );
++    LeaveCriticalSection( &web->cs );
++    if (id) *id = script->id;
++    webengine_put_u32( &w, script->id );
++    webengine_put_str( &w, text );
++    post( web, M_ADD_SCRIPT, &w );
++    return S_OK;
++}
++
++void engine_remove_document_script( struct uwpweb *web, UINT32 id )
++{
++    struct document_script *script;
++
++    if (!web) return;
++    EnterCriticalSection( &web->cs );
++    LIST_FOR_EACH_ENTRY( script, &web->scripts, struct document_script, entry )
++    {
++        if (script->id != id) continue;
++        list_remove( &script->entry );
++        free( script->script );
++        free( script );
++        break;
++    }
++    LeaveCriticalSection( &web->cs );
++    post_u32( web, M_REMOVE_SCRIPT, id );
++}
++
++HRESULT engine_post_message( struct uwpweb *web, const WCHAR *message, BOOL as_string )
++{
++    struct webengine_writer w = { 0 };
++
++    if (!web) return E_FAIL;
++    TRACE( "%p, %s, %d.\n", web, debugstr_w(message), as_string );
++    webengine_put_str( &w, message );
++    webengine_put_u32( &w, as_string );
++    return post( web, M_POST_MESSAGE, &w );
++}
++
++static IDispatch *take_host( struct uwpweb *web, const WCHAR *name )   /* in cs */
++{
++    struct host_name *host;
++    IDispatch *object;
++
++    LIST_FOR_EACH_ENTRY( host, &web->hosts, struct host_name, entry )
++    {
++        if (wcscmp( host->name, name )) continue;
++        list_remove( &host->entry );
++        object = host->object;
++        free( host->name );
++        free( host );
++        return object;
++    }
++    return NULL;
++}
++
++HRESULT engine_add_host_object( struct uwpweb *web, const WCHAR *name, IDispatch *object, BOOL on_window )
++{
++    struct webengine_writer w = { 0 };
++    struct host_name *host;
++    IDispatch *old;
++
++    if (!web || !name || !object) return E_INVALIDARG;
++    if (!(host = malloc( sizeof(*host) ))) return E_OUTOFMEMORY;
++    host->name = dup( name );
++    host->on_window = on_window;
++    IDispatch_AddRef( (host->object = object) );
++    EnterCriticalSection( &web->cs );
++    old = take_host( web, name );
++    list_add_tail( &web->hosts, &host->entry );
++    LeaveCriticalSection( &web->cs );
++    if (old) IDispatch_Release( old );
++    webengine_put_str( &w, name );
++    webengine_put_u32( &w, on_window );
++    post( web, M_ADD_HOST, &w );
++    return S_OK;
++}
++
++void engine_remove_host_object( struct uwpweb *web, const WCHAR *name )
++{
++    struct webengine_writer w = { 0 };
++    IDispatch *old;
++
++    if (!web || !name) return;
++    EnterCriticalSection( &web->cs );
++    old = take_host( web, name );
++    LeaveCriticalSection( &web->cs );
++    if (old) IDispatch_Release( old );
++    webengine_put_str( &w, name );
++    post( web, M_REMOVE_HOST, &w );
++}
++
++void engine_go_back( struct uwpweb *web ) { if (web) post_u32( web, M_HISTORY, -1 ); }
++void engine_go_forward( struct uwpweb *web ) { if (web) post_u32( web, M_HISTORY, 1 ); }
++void engine_reload( struct uwpweb *web ) { if (web) post( web, M_RELOAD, NULL ); }
++void engine_stop( struct uwpweb *web ) { if (web) post( web, M_STOP, NULL ); }
++BOOL engine_can_go_back( struct uwpweb *web ) { return web && web->can_back; }
++BOOL engine_can_go_forward( struct uwpweb *web ) { return web && web->can_forward; }
++BOOL engine_is_loading( struct uwpweb *web ) { return web && web->loading; }
++
++BSTR engine_get_title( struct uwpweb *web )
++{
++    BSTR ret;
++
++    if (!web) return SysAllocString( L"" );
++    EnterCriticalSection( &web->cs );
++    ret = SysAllocString( web->title );
++    LeaveCriticalSection( &web->cs );
++    return ret;
++}
++
++BSTR engine_get_url( struct uwpweb *web )
++{
++    BSTR ret;
++
++    if (!web) return SysAllocString( L"" );
++    EnterCriticalSection( &web->cs );
++    ret = SysAllocString( web->url );
++    LeaveCriticalSection( &web->cs );
++    return ret;
++}
++
++void engine_set_background( struct uwpweb *web, COLORREF color, BYTE alpha )
++{
++    struct webengine_writer w = { 0 };
++
++    if (!web) return;
++    web->has_background = TRUE;
++    web->background = color;
++    web->background_alpha = alpha;
++    /* the page is a window over the app's: nothing shows through it, and one without a colour of its own is white */
++    webengine_put_u32( &w, alpha ? GetRValue( color ) : 255 );
++    webengine_put_u32( &w, alpha ? GetGValue( color ) : 255 );
++    webengine_put_u32( &w, alpha ? GetBValue( color ) : 255 );
++    webengine_put_u32( &w, 255 );
++    post( web, M_BACKGROUND, &w );
++}
++
++void engine_set_script_enabled( struct uwpweb *web, BOOL enabled )
++{
++    if (!web || web->script_enabled == !!enabled) return;
++    web->script_enabled = !!enabled;
++    post_u32( web, M_SCRIPT_ENABLED, !!enabled );
++}
++
++void engine_set_zoom( struct uwpweb *web, double factor )
++{
++    struct webengine_writer w = { 0 };
++
++    if (!web || !(factor > 0)) return;
++    web->zoom = factor;
++    webengine_put_f64( &w, factor );
++    post( web, M_ZOOM, &w );
++}
++
++void engine_focus( struct uwpweb *web )
++{
++    if (!web || web->destroyed) return;
++    web_addref( web );
++    if (!PostMessageW( window_host, WM_WEB_FOCUS, 0, (LPARAM)web )) web_release( web );
++}
++
++static HRESULT stream_result( struct uwpweb *web, UINT32 type, struct webengine_writer *w, IStream *stream )
++{
++    struct webengine_reader r;
++    const BYTE *bytes;
++    UINT32 size;
++    void *data;
++    HRESULT hr;
++
++    if (!web || !stream) { if (w) free( w->data ); return E_INVALIDARG; }
++    hr = call( web, type, w, CALL_TIMEOUT, &data, &r );
++    if (hr == S_OK)
++    {
++        bytes = webengine_get_bytes( &r, &size );
++        hr = size ? IStream_Write( stream, bytes, size, NULL ) : E_FAIL;
++    }
++    webengine_free( data );
++    return hr;
++}
++
++HRESULT engine_capture( struct uwpweb *web, IStream *stream, BOOL jpeg )
++{
++    struct webengine_writer w = { 0 };
++    webengine_put_u32( &w, jpeg );
++    return stream_result( web, M_CAPTURE, &w, stream );
++}
++
++HRESULT engine_print_to_pdf( struct uwpweb *web, IStream *stream ) { return stream_result( web, M_PRINT_PDF, NULL, stream ); }
++
++void engine_set_resource_callback( struct uwpweb *web, uwpweb_resource_callback callback, void *context )
++{
++    if (!web) return;
++    web->resource_context = context;
++    web->resource = callback;
++}
++
++HRESULT engine_map_host( struct uwpweb *web, const WCHAR *host, const WCHAR *folder, BOOL cors )
++{
++    struct webengine_writer w = { 0 };
++    struct folder_map *map;
++
++    if (!web || !host) return E_INVALIDARG;
++    EnterCriticalSection( &web->cs );
++    LIST_FOR_EACH_ENTRY( map, &web->maps, struct folder_map, entry )
++    {
++        if (wcsicmp( map->host, host )) continue;
++        list_remove( &map->entry );
++        free( map->host );
++        free( map->folder );
++        free( map );
++        break;
++    }
++    if (folder && (map = calloc( 1, sizeof(*map) )))
++    {
++        map->host = dup( host );
++        map->folder = dup( folder );
++        map->cors = cors;
++        list_add_tail( &web->maps, &map->entry );
++    }
++    LeaveCriticalSection( &web->cs );
++    webengine_put_str( &w, host );
++    unix_name( folder, &w );
++    webengine_put_u32( &w, cors );
++    return post( web, M_MAP_HOST, &w );
++}
++
++void engine_intercept( struct uwpweb *web, BOOL all )
++{
++    if (!web || web->intercept == !!all) return;
++    web->intercept = !!all;
++    post_u32( web, M_INTERCEPT, !!all );
++}
++
++HRESULT engine_get_cookies( struct uwpweb *web, const WCHAR *url, struct uwpweb_cookie **cookies, UINT32 *count )
++{
++    struct webengine_writer w = { 0 };
++    struct webengine_reader r;
++    struct uwpweb_cookie *list;
++    UINT32 i, n, flags;
++    void *data;
++    HRESULT hr;
++
++    *cookies = NULL;
++    *count = 0;
++    if (!web) return E_FAIL;
++    webengine_put_u32( &w, 0 );
++    webengine_put_str( &w, url );
++    if (SUCCEEDED(hr = call( web, M_COOKIES, &w, CALL_TIMEOUT, &data, &r )))
++    {
++        n = webengine_get_u32( &r );
++        if (n > (UINT32)(r.end - r.p)) n = 0;
++        if ((list = calloc( n + 1, sizeof(*list) )))
++        {
++            for (i = 0; i < n; i++)
++            {
++                list[i].name = webengine_get_str( &r );
++                list[i].value = webengine_get_str( &r );
++                list[i].domain = webengine_get_str( &r );
++                list[i].path = webengine_get_str( &r );
++                list[i].expires = webengine_get_f64( &r );
++                flags = webengine_get_u32( &r );
++                list[i].secure = !!(flags & 1);
++                list[i].http_only = !!(flags & 2);
++                list[i].same_site = flags & 8 ? 2 : flags & 4 ? 1 : 0;
++            }
++            *cookies = list;
++            *count = n;
++        }
++        else hr = E_OUTOFMEMORY;
++    }
++    webengine_free( data );
++    return hr;
++}
++
++void engine_free_cookies( struct uwpweb_cookie *cookies, UINT32 count )
++{
++    UINT32 i;
++
++    for (i = 0; cookies && i < count; i++)
++    {
++        free( cookies[i].name );
++        free( cookies[i].value );
++        free( cookies[i].domain );
++        free( cookies[i].path );
++    }
++    free( cookies );
++}
++
++static HRESULT cookie_request( struct uwpweb *web, UINT32 op, const WCHAR *url, const struct uwpweb_cookie *c )
++{
++    struct webengine_writer w = { 0 };
++    struct webengine_reader r;
++    void *data;
++    HRESULT hr;
++
++    if (!web) return E_FAIL;
++    webengine_put_u32( &w, op );
++    webengine_put_str( &w, url );
++    webengine_put_str( &w, c->name );
++    webengine_put_str( &w, c->value );
++    webengine_put_str( &w, c->domain );
++    webengine_put_str( &w, c->path );
++    webengine_put_f64( &w, c->expires );
++    webengine_put_u32( &w, (c->secure ? 1 : 0) | (c->http_only ? 2 : 0) | (c->same_site == 1 ? 4 : c->same_site == 2 ? 8 : 0) );
++    hr = call( web, M_COOKIES, &w, CALL_TIMEOUT, &data, &r );
++    webengine_free( data );
++    return hr;
++}
++
++HRESULT engine_set_cookie( struct uwpweb *web, const struct uwpweb_cookie *cookie )
++{
++    return cookie_request( web, 1, NULL, cookie );
++}
++
++HRESULT engine_delete_cookies( struct uwpweb *web, const WCHAR *name, const WCHAR *url, const WCHAR *domain, const WCHAR *path )
++{
++    struct uwpweb_cookie cookie = { (WCHAR *)name, NULL, (WCHAR *)domain, (WCHAR *)path };
++    return cookie_request( web, name || url || domain || path ? 2 : 3, url, &cookie );
++}
++
++HRESULT engine_clear_data( struct uwpweb *web, UINT32 kinds )
++{
++    struct webengine_writer w = { 0 };
++    struct webengine_reader r;
++    void *data;
++    HRESULT hr;
++
++    if (!web) return E_FAIL;
++    webengine_put_u32( &w, kinds );
++    hr = call( web, M_CLEAR_DATA, &w, CALL_TIMEOUT, &data, &r );
++    webengine_free( data );
++    return hr;
++}
++
++void engine_set_menus( struct uwpweb *web, BOOL enabled )
++{
++    if (!web) return;
++    web->menus = enabled;
++    post_u32( web, M_SETTINGS, (enabled ? 1 : 0) | 2 );
++}
++
++void engine_edit( struct uwpweb *web, const WCHAR *command )
++{
++    struct webengine_writer w = { 0 };
++
++    if (!web) return;
++    webengine_put_str( &w, command );
++    post( web, M_EDIT, &w );
++}
++
++HRESULT engine_devtools( struct uwpweb *web, const WCHAR *method, const WCHAR *params, BSTR *result )
++{
++    struct webengine_writer w = { 0 };
++    struct webengine_reader r;
++    WCHAR *str;
++    void *data;
++    HRESULT hr;
++
++    if (result) *result = NULL;
++    if (!web) return E_FAIL;
++    webengine_put_str( &w, method );
++    webengine_put_str( &w, params );
++    hr = call( web, M_DEVTOOLS, &w, CALL_TIMEOUT, &data, &r );
++    str = webengine_get_str( &r );
++    if (result) *result = SysAllocString( str );
++    free( str );
++    webengine_free( data );
++    return hr;
++}
++
++void engine_set_muted( struct uwpweb *web, BOOL muted )
++{
++    if (!web) return;
++    web->muted = !!muted;
++    post_u32( web, M_MUTE, !!muted );
++}
++
++void engine_exit_full_screen( struct uwpweb *web ) { if (web) post( web, M_EXIT_FULLSCREEN, NULL ); }
++
++void engine_send_touch( struct uwpweb *web, const struct uwpweb_touch *touches, UINT32 count )
++{
++    struct webengine_writer w = { 0 };
++    UINT32 i, before = 0;
++
++    if (!web) return;
++    for (i = 0; i < ARRAY_SIZE(web->touches); i++) if (web->touches[i].down) before++;
++    memset( web->touches, 0, sizeof(web->touches) );
++    count = min( count, ARRAY_SIZE(web->touches) );
++    webengine_put_u32( &w, !count ? TOUCH_END : count > before ? TOUCH_START : TOUCH_MOVE );
++    webengine_put_u32( &w, 0 );
++    webengine_put_u32( &w, count );
++    for (i = 0; i < count; i++)
++    {
++        web->touches[i].down = TRUE;
++        web->touches[i].id = touches[i].id;
++        webengine_put_u32( &w, touches[i].id );
++        webengine_put_f64( &w, touches[i].x );
++        webengine_put_f64( &w, touches[i].y );
++        webengine_put_f64( &w, max( 1.0, touches[i].width / 2 ) );
++        webengine_put_f64( &w, max( 1.0, touches[i].height / 2 ) );
++        webengine_put_f64( &w, touches[i].pressure > 0 ? touches[i].pressure : 1.0 );
++    }
++    if (count || before) post( web, M_TOUCH, &w );
++    else free( w.data );
++}
++
++void engine_send_input( struct uwpweb *web, UINT msg, WPARAM wparam, LPARAM lparam )
++{
++    if (web && !web->destroyed && web->hwnd) SendMessageW( web->hwnd, msg, wparam, lparam );
++}
++
++/* ---- gamepads ---- */
++
++#define PAD_UP     0x0001
++#define PAD_DOWN   0x0002
++#define PAD_LEFT   0x0004
++#define PAD_RIGHT  0x0008
++#define PAD_A      0x1000
++#define PAD_B      0x2000
++
++static BOOL steer( struct uwpweb *web, const WCHAR *action )
++{
++    struct webengine_writer w = { 0 };
++    struct webengine_reader r;
++    void *data;
++    HRESULT hr;
++
++    webengine_put_str( &w, action );
++    hr = call( web, M_PAD, &w, 1000, &data, &r );
++    webengine_free( data );
++    return hr == S_OK;
++}
++
++/* The d-pad and the left stick move between links and buttons, A clicks one, B goes back, the right stick scrolls: what a
++ * controller does in Windows' WebView on Xbox. A page that reads controllers itself has them to itself. */
++BOOL engine_gamepad( struct uwpweb *web, WORD buttons, short lx, short ly, short rx, short ry )
++{
++    WORD pressed, dirs = 0;
++    DWORD now = GetTickCount();
++    BOOL used = FALSE;
++
++    if (!web || !web->hwnd || !web->visible) return FALSE;
++    if (web->own_pads) return buttons || abs( lx ) > 8000 || abs( ly ) > 8000 || abs( rx ) > 8000 || abs( ry ) > 8000;
++    if (ly > 16000) dirs |= PAD_UP;
++    if (ly < -16000) dirs |= PAD_DOWN;
++    if (lx < -16000) dirs |= PAD_LEFT;
++    if (lx > 16000) dirs |= PAD_RIGHT;
++    buttons |= dirs;
++    pressed = buttons & ~web->pad_buttons;
++    /* a held direction repeats */
++    if ((buttons & 0xf) && (buttons & 0xf) == (web->pad_buttons & 0xf) && now - web->pad_repeat > 250)
++        pressed |= buttons & 0xf;
++    if (pressed & 0xf) web->pad_repeat = now;
++    web->pad_buttons = buttons;
++
++    if (pressed & PAD_DOWN) used |= steer( web, L"down" );
++    if (pressed & PAD_UP) used |= steer( web, L"up" );
++    if (pressed & PAD_LEFT) used |= steer( web, L"left" );
++    if (pressed & PAD_RIGHT) used |= steer( web, L"right" );
++    if (pressed & PAD_A) used |= steer( web, L"press" );
++    if ((pressed & PAD_B) && web->can_back) { engine_go_back( web ); used = TRUE; }
++    if (abs( ry ) > 8000 || abs( rx ) > 8000)
++    {
++        int width = web->rect.right - web->rect.left, height = web->rect.bottom - web->rect.top;
++        send_mouse( web, MOUSE_WHEEL, 0, width / 2, height / 2, abs( rx ) > 8000 ? -rx / 546 : 0, abs( ry ) > 8000 ? ry / 546 : 0, NULL );
++        used = TRUE;
++    }
++    return used;
++}
++
++void engine_init( HINSTANCE inst ) { instance = inst; }
+diff --git a/dlls/uwpweb/engine.h b/dlls/uwpweb/engine.h
+new file mode 100644
+--- /dev/null
++++ b/dlls/uwpweb/engine.h
+@@ -0,0 +1,66 @@
++/*
++ * Copyright 2026 wine-uwp contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++/* engine.c: web views in Electron */
++struct uwpweb *engine_create( HWND parent, uwpweb_callback callback, void *context, const struct uwpweb_options *options );
++const WCHAR *engine_user_agent(void);
++void engine_set_user_agent( const WCHAR *agent );
++void engine_init( HINSTANCE inst );
++void engine_destroy( struct uwpweb *web );
++void engine_set_bounds( struct uwpweb *web, const RECT *rect, BOOL visible );
++HWND engine_get_window( struct uwpweb *web );
++HRESULT engine_navigate( struct uwpweb *web, const WCHAR *url, const WCHAR *method, const WCHAR *headers, const void *body, DWORD body_size );
++HRESULT engine_navigate_to_string( struct uwpweb *web, const WCHAR *html );
++HRESULT engine_eval( struct uwpweb *web, const WCHAR *script, BOOL json, BSTR *result );
++HRESULT engine_invoke( struct uwpweb *web, const WCHAR *name, UINT32 count, const WCHAR **args, BSTR *result );
++HRESULT engine_add_document_script( struct uwpweb *web, const WCHAR *script, UINT32 *id );
++void engine_remove_document_script( struct uwpweb *web, UINT32 id );
++HRESULT engine_post_message( struct uwpweb *web, const WCHAR *message, BOOL as_string );
++HRESULT engine_add_host_object( struct uwpweb *web, const WCHAR *name, IDispatch *object, BOOL on_window );
++void engine_remove_host_object( struct uwpweb *web, const WCHAR *name );
++void engine_go_back( struct uwpweb *web );
++void engine_go_forward( struct uwpweb *web );
++void engine_reload( struct uwpweb *web );
++void engine_stop( struct uwpweb *web );
++BOOL engine_can_go_back( struct uwpweb *web );
++BOOL engine_can_go_forward( struct uwpweb *web );
++BOOL engine_is_loading( struct uwpweb *web );
++BSTR engine_get_title( struct uwpweb *web );
++BSTR engine_get_url( struct uwpweb *web );
++void engine_set_background( struct uwpweb *web, COLORREF color, BYTE alpha );
++void engine_set_script_enabled( struct uwpweb *web, BOOL enabled );
++void engine_set_zoom( struct uwpweb *web, double factor );
++void engine_focus( struct uwpweb *web );
++HRESULT engine_capture( struct uwpweb *web, IStream *stream, BOOL jpeg );
++void engine_set_resource_callback( struct uwpweb *web, uwpweb_resource_callback callback, void *context );
++HRESULT engine_map_host( struct uwpweb *web, const WCHAR *host, const WCHAR *folder, BOOL allow_cors );
++void engine_intercept( struct uwpweb *web, BOOL all );
++HRESULT engine_get_cookies( struct uwpweb *web, const WCHAR *url, struct uwpweb_cookie **cookies, UINT32 *count );
++void engine_free_cookies( struct uwpweb_cookie *cookies, UINT32 count );
++HRESULT engine_set_cookie( struct uwpweb *web, const struct uwpweb_cookie *cookie );
++HRESULT engine_delete_cookies( struct uwpweb *web, const WCHAR *name, const WCHAR *url, const WCHAR *domain, const WCHAR *path );
++HRESULT engine_clear_data( struct uwpweb *web, UINT32 kinds );
++void engine_set_menus( struct uwpweb *web, BOOL enabled );
++void engine_edit( struct uwpweb *web, const WCHAR *command );
++HRESULT engine_devtools( struct uwpweb *web, const WCHAR *method, const WCHAR *params, BSTR *result );
++HRESULT engine_print_to_pdf( struct uwpweb *web, IStream *stream );
++void engine_set_muted( struct uwpweb *web, BOOL muted );
++void engine_exit_full_screen( struct uwpweb *web );
++void engine_send_touch( struct uwpweb *web, const struct uwpweb_touch *touches, UINT32 count );
++void engine_send_input( struct uwpweb *web, UINT msg, WPARAM wparam, LPARAM lparam );
++BOOL engine_gamepad( struct uwpweb *web, WORD buttons, short lx, short ly, short rx, short ry );
+diff --git a/dlls/uwpweb/gecko.h b/dlls/uwpweb/gecko.h
+new file mode 100644
+--- /dev/null
++++ b/dlls/uwpweb/gecko.h
+@@ -0,0 +1,53 @@
++/*
++ * Copyright 2026 wine-uwp contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++/* host.c, web views in Wine Gecko, has the interface under these names while both engines exist */
++#define uwpweb_create gecko_create
++#define uwpweb_create_ex gecko_create_ex
++#define uwpweb_destroy gecko_destroy
++#define uwpweb_set_bounds gecko_set_bounds
++#define uwpweb_get_window gecko_get_window
++#define uwpweb_navigate gecko_navigate
++#define uwpweb_navigate_to_string gecko_navigate_to_string
++#define uwpweb_eval gecko_eval
++#define uwpweb_invoke gecko_invoke
++#define uwpweb_add_document_script gecko_add_document_script
++#define uwpweb_remove_document_script gecko_remove_document_script
++#define uwpweb_post_message gecko_post_message
++#define uwpweb_add_host_object gecko_add_host_object
++#define uwpweb_remove_host_object gecko_remove_host_object
++#define uwpweb_go_back gecko_go_back
++#define uwpweb_go_forward gecko_go_forward
++#define uwpweb_reload gecko_reload
++#define uwpweb_stop gecko_stop
++#define uwpweb_can_go_back gecko_can_go_back
++#define uwpweb_can_go_forward gecko_can_go_forward
++#define uwpweb_is_loading gecko_is_loading
++#define uwpweb_get_title gecko_get_title
++#define uwpweb_get_url gecko_get_url
++#define uwpweb_set_background gecko_set_background
++#define uwpweb_set_script_enabled gecko_set_script_enabled
++#define uwpweb_set_zoom gecko_set_zoom
++#define uwpweb_focus gecko_focus
++#define uwpweb_capture gecko_capture
++#define uwpweb_set_resource_callback gecko_set_resource_callback
++#define uwpweb_map_host_to_folder gecko_map_host_to_folder
++#define uwpweb_set_user_agent gecko_set_user_agent
++#define uwpweb_get_user_agent gecko_get_user_agent
++#define uwpweb_gamepad gecko_gamepad
++#define uwpweb_is_blocked gecko_is_blocked
+diff --git a/dlls/uwpweb/host.c b/dlls/uwpweb/host.c
+--- a/dlls/uwpweb/host.c
++++ b/dlls/uwpweb/host.c
+@@ -18,6 +18,7 @@
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
+ 
++#include "gecko.h"
+ #include "private.h"
+ #include "exdisp.h"
+ #include "exdispid.h"
+@@ -2208,7 +2209,16 @@
+ static HRESULT resource_here( struct uwpweb *web, const WCHAR *url, const WCHAR *method, IStream **body, WCHAR **type, int *status )
+ {
+     if (!web->resource) return S_FALSE;
+-    return web->resource( web->resource_context, url, method, body, type, status );
++    {
++        struct uwpweb_request request = { url, method, L"", NULL, 0, wcsnicmp( url, L"ms-local-stream:", 16 ) ? L"Other" : L"stream" };
++        HRESULT hr = web->resource( web->resource_context, &request );
++        *body = request.stream;
++        *type = request.content_type;
++        *status = request.status ? request.status : 200;
++        CoTaskMemFree( request.response_headers );
++        CoTaskMemFree( request.reason );
++        return hr;
++    }
+ }
+ 
+ HRESULT web_resource( struct uwpweb *web, const WCHAR *url, const WCHAR *method, IStream **body, WCHAR **type, int *status )
+@@ -2326,12 +2336,7 @@
+     return web_gamepad_here( web, buttons, lx, ly, rx, ry );
+ }
+ 
+-BOOL WINAPI DllMain( HINSTANCE inst, DWORD reason, void *reserved )
++void gecko_init( HINSTANCE inst )
+ {
+-    if (reason == DLL_PROCESS_ATTACH)
+-    {
+-        instance = inst;
+-        DisableThreadLibraryCalls( inst );
+-    }
+-    return TRUE;
++    instance = inst;
+ }
+diff --git a/dlls/uwpweb/main.c b/dlls/uwpweb/main.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/uwpweb/main.c
+@@ -0,0 +1,356 @@
++/*
++ * Copyright 2026 wine-uwp contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdarg.h>
++
++#define COBJMACROS
++#include "windef.h"
++#include "winbase.h"
++#include "winuser.h"
++#include "ole2.h"
++#include "wine/webengine.h"
++#include "wine/uwpweb.h"
++#include "engine.h"
++
++
++/* WINE_UWP_WEB_ENGINE=gecko: web views in Wine Gecko, as before, to compare them with Electron's */
++static BOOL gecko;
++
++extern struct uwpweb *WINAPI gecko_create( HWND parent, uwpweb_callback callback, void *context );
++extern struct uwpweb *WINAPI gecko_create_ex( HWND parent, uwpweb_callback callback, void *context, const struct uwpweb_options *options );
++extern void WINAPI gecko_destroy( struct uwpweb *web );
++extern void WINAPI gecko_set_bounds( struct uwpweb *web, const RECT *rect, BOOL visible );
++extern HWND WINAPI gecko_get_window( struct uwpweb *web );
++extern HRESULT WINAPI gecko_navigate( struct uwpweb *web, const WCHAR *url, const WCHAR *method, const WCHAR *headers, const void *body, DWORD body_size );
++extern HRESULT WINAPI gecko_navigate_to_string( struct uwpweb *web, const WCHAR *html );
++extern HRESULT WINAPI gecko_eval( struct uwpweb *web, const WCHAR *script, BOOL json, BSTR *result );
++extern HRESULT WINAPI gecko_invoke( struct uwpweb *web, const WCHAR *name, UINT32 count, const WCHAR **args, BSTR *result );
++extern HRESULT WINAPI gecko_add_document_script( struct uwpweb *web, const WCHAR *script, UINT32 *id );
++extern void WINAPI gecko_remove_document_script( struct uwpweb *web, UINT32 id );
++extern HRESULT WINAPI gecko_post_message( struct uwpweb *web, const WCHAR *message, BOOL as_string );
++extern HRESULT WINAPI gecko_add_host_object( struct uwpweb *web, const WCHAR *name, IDispatch *object, BOOL on_window );
++extern void WINAPI gecko_remove_host_object( struct uwpweb *web, const WCHAR *name );
++extern void WINAPI gecko_go_back( struct uwpweb *web );
++extern void WINAPI gecko_go_forward( struct uwpweb *web );
++extern void WINAPI gecko_reload( struct uwpweb *web );
++extern void WINAPI gecko_stop( struct uwpweb *web );
++extern BOOL WINAPI gecko_can_go_back( struct uwpweb *web );
++extern BOOL WINAPI gecko_can_go_forward( struct uwpweb *web );
++extern BOOL WINAPI gecko_is_loading( struct uwpweb *web );
++extern BSTR WINAPI gecko_get_title( struct uwpweb *web );
++extern BSTR WINAPI gecko_get_url( struct uwpweb *web );
++extern void WINAPI gecko_set_background( struct uwpweb *web, COLORREF color, BYTE alpha );
++extern void WINAPI gecko_set_script_enabled( struct uwpweb *web, BOOL enabled );
++extern void WINAPI gecko_set_zoom( struct uwpweb *web, double factor );
++extern void WINAPI gecko_focus( struct uwpweb *web );
++extern HRESULT WINAPI gecko_capture( struct uwpweb *web, IStream *stream, BOOL jpeg );
++extern void WINAPI gecko_set_resource_callback( struct uwpweb *web, uwpweb_resource_callback callback, void *context );
++extern HRESULT WINAPI gecko_map_host_to_folder( struct uwpweb *web, const WCHAR *host, const WCHAR *folder );
++extern void WINAPI gecko_set_user_agent( const WCHAR *agent );
++extern const WCHAR *WINAPI gecko_get_user_agent(void);
++extern BOOL WINAPI gecko_gamepad( struct uwpweb *web, WORD buttons, short lx, short ly, short rx, short ry );
++extern BOOL WINAPI gecko_is_blocked( const WCHAR *url );
++extern void gecko_init( HINSTANCE inst );
++
++struct uwpweb *WINAPI uwpweb_create_ex( HWND parent, uwpweb_callback callback, void *context, const struct uwpweb_options *options )
++{
++    return gecko ? gecko_create( parent, callback, context ) : engine_create( parent, callback, context, options );
++}
++
++struct uwpweb *WINAPI uwpweb_create( HWND parent, uwpweb_callback callback, void *context )
++{
++    return uwpweb_create_ex( parent, callback, context, NULL );
++}
++
++HRESULT WINAPI uwpweb_map_host_to_folder( struct uwpweb *web, const WCHAR *host, const WCHAR *folder )
++{
++    return gecko ? gecko_map_host_to_folder( web, host, folder ) : engine_map_host( web, host, folder, TRUE );
++}
++
++void WINAPI uwpweb_set_user_agent( const WCHAR *agent )
++{
++    if (gecko) gecko_set_user_agent( agent );
++    else engine_set_user_agent( agent );
++}
++
++const WCHAR *WINAPI uwpweb_get_user_agent(void)
++{
++    return gecko ? gecko_get_user_agent() : engine_user_agent();
++}
++
++BOOL WINAPI uwpweb_is_blocked( const WCHAR *url )
++{
++    return webengine_is_blocked( url );
++}
++
++void WINAPI uwpweb_destroy( struct uwpweb *web )
++{
++    if (gecko) gecko_destroy( web );
++    else engine_destroy( web );
++}
++
++void WINAPI uwpweb_set_bounds( struct uwpweb *web, const RECT *rect, BOOL visible )
++{
++    if (gecko) gecko_set_bounds( web, rect, visible );
++    else engine_set_bounds( web, rect, visible );
++}
++
++HWND WINAPI uwpweb_get_window( struct uwpweb *web )
++{
++    return gecko ? gecko_get_window( web ) : engine_get_window( web );
++}
++
++HRESULT WINAPI uwpweb_navigate( struct uwpweb *web, const WCHAR *url, const WCHAR *method, const WCHAR *headers, const void *body, DWORD body_size )
++{
++    return gecko ? gecko_navigate( web, url, method, headers, body, body_size ) : engine_navigate( web, url, method, headers, body, body_size );
++}
++
++HRESULT WINAPI uwpweb_navigate_to_string( struct uwpweb *web, const WCHAR *html )
++{
++    return gecko ? gecko_navigate_to_string( web, html ) : engine_navigate_to_string( web, html );
++}
++
++HRESULT WINAPI uwpweb_eval( struct uwpweb *web, const WCHAR *script, BOOL json, BSTR *result )
++{
++    return gecko ? gecko_eval( web, script, json, result ) : engine_eval( web, script, json, result );
++}
++
++HRESULT WINAPI uwpweb_invoke( struct uwpweb *web, const WCHAR *name, UINT32 count, const WCHAR **args, BSTR *result )
++{
++    return gecko ? gecko_invoke( web, name, count, args, result ) : engine_invoke( web, name, count, args, result );
++}
++
++HRESULT WINAPI uwpweb_add_document_script( struct uwpweb *web, const WCHAR *script, UINT32 *id )
++{
++    return gecko ? gecko_add_document_script( web, script, id ) : engine_add_document_script( web, script, id );
++}
++
++void WINAPI uwpweb_remove_document_script( struct uwpweb *web, UINT32 id )
++{
++    if (gecko) gecko_remove_document_script( web, id );
++    else engine_remove_document_script( web, id );
++}
++
++HRESULT WINAPI uwpweb_post_message( struct uwpweb *web, const WCHAR *message, BOOL as_string )
++{
++    return gecko ? gecko_post_message( web, message, as_string ) : engine_post_message( web, message, as_string );
++}
++
++HRESULT WINAPI uwpweb_add_host_object( struct uwpweb *web, const WCHAR *name, IDispatch *object, BOOL on_window )
++{
++    return gecko ? gecko_add_host_object( web, name, object, on_window ) : engine_add_host_object( web, name, object, on_window );
++}
++
++void WINAPI uwpweb_remove_host_object( struct uwpweb *web, const WCHAR *name )
++{
++    if (gecko) gecko_remove_host_object( web, name );
++    else engine_remove_host_object( web, name );
++}
++
++void WINAPI uwpweb_go_back( struct uwpweb *web )
++{
++    if (gecko) gecko_go_back( web );
++    else engine_go_back( web );
++}
++
++void WINAPI uwpweb_go_forward( struct uwpweb *web )
++{
++    if (gecko) gecko_go_forward( web );
++    else engine_go_forward( web );
++}
++
++void WINAPI uwpweb_reload( struct uwpweb *web )
++{
++    if (gecko) gecko_reload( web );
++    else engine_reload( web );
++}
++
++void WINAPI uwpweb_stop( struct uwpweb *web )
++{
++    if (gecko) gecko_stop( web );
++    else engine_stop( web );
++}
++
++BOOL WINAPI uwpweb_can_go_back( struct uwpweb *web )
++{
++    return gecko ? gecko_can_go_back( web ) : engine_can_go_back( web );
++}
++
++BOOL WINAPI uwpweb_can_go_forward( struct uwpweb *web )
++{
++    return gecko ? gecko_can_go_forward( web ) : engine_can_go_forward( web );
++}
++
++BOOL WINAPI uwpweb_is_loading( struct uwpweb *web )
++{
++    return gecko ? gecko_is_loading( web ) : engine_is_loading( web );
++}
++
++BSTR WINAPI uwpweb_get_title( struct uwpweb *web )
++{
++    return gecko ? gecko_get_title( web ) : engine_get_title( web );
++}
++
++BSTR WINAPI uwpweb_get_url( struct uwpweb *web )
++{
++    return gecko ? gecko_get_url( web ) : engine_get_url( web );
++}
++
++void WINAPI uwpweb_set_background( struct uwpweb *web, COLORREF color, BYTE alpha )
++{
++    if (gecko) gecko_set_background( web, color, alpha );
++    else engine_set_background( web, color, alpha );
++}
++
++void WINAPI uwpweb_set_script_enabled( struct uwpweb *web, BOOL enabled )
++{
++    if (gecko) gecko_set_script_enabled( web, enabled );
++    else engine_set_script_enabled( web, enabled );
++}
++
++void WINAPI uwpweb_set_zoom( struct uwpweb *web, double factor )
++{
++    if (gecko) gecko_set_zoom( web, factor );
++    else engine_set_zoom( web, factor );
++}
++
++void WINAPI uwpweb_focus( struct uwpweb *web )
++{
++    if (gecko) gecko_focus( web );
++    else engine_focus( web );
++}
++
++HRESULT WINAPI uwpweb_capture( struct uwpweb *web, IStream *stream, BOOL jpeg )
++{
++    return gecko ? gecko_capture( web, stream, jpeg ) : engine_capture( web, stream, jpeg );
++}
++
++void WINAPI uwpweb_set_resource_callback( struct uwpweb *web, uwpweb_resource_callback callback, void *context )
++{
++    if (gecko) gecko_set_resource_callback( web, callback, context );
++    else engine_set_resource_callback( web, callback, context );
++}
++
++HRESULT WINAPI uwpweb_map_host( struct uwpweb *web, const WCHAR *host, const WCHAR *folder, BOOL allow_cors )
++{
++    if (gecko) return E_NOTIMPL;
++    return engine_map_host( web, host, folder, allow_cors );
++}
++
++void WINAPI uwpweb_intercept( struct uwpweb *web, BOOL all )
++{
++    if (gecko) return;
++    engine_intercept( web, all );
++}
++
++HRESULT WINAPI uwpweb_get_cookies( struct uwpweb *web, const WCHAR *url, struct uwpweb_cookie **cookies, UINT32 *count )
++{
++    if (gecko) return E_NOTIMPL;
++    return engine_get_cookies( web, url, cookies, count );
++}
++
++void WINAPI uwpweb_free_cookies( struct uwpweb_cookie *cookies, UINT32 count )
++{
++    if (gecko) return;
++    engine_free_cookies( cookies, count );
++}
++
++HRESULT WINAPI uwpweb_set_cookie( struct uwpweb *web, const struct uwpweb_cookie *cookie )
++{
++    if (gecko) return E_NOTIMPL;
++    return engine_set_cookie( web, cookie );
++}
++
++HRESULT WINAPI uwpweb_delete_cookies( struct uwpweb *web, const WCHAR *name, const WCHAR *url, const WCHAR *domain, const WCHAR *path )
++{
++    if (gecko) return E_NOTIMPL;
++    return engine_delete_cookies( web, name, url, domain, path );
++}
++
++HRESULT WINAPI uwpweb_clear_data( struct uwpweb *web, UINT32 kinds )
++{
++    if (gecko) return E_NOTIMPL;
++    return engine_clear_data( web, kinds );
++}
++
++void WINAPI uwpweb_set_menus( struct uwpweb *web, BOOL enabled )
++{
++    if (gecko) return;
++    engine_set_menus( web, enabled );
++}
++
++void WINAPI uwpweb_edit( struct uwpweb *web, const WCHAR *command )
++{
++    if (gecko) return;
++    engine_edit( web, command );
++}
++
++HRESULT WINAPI uwpweb_devtools( struct uwpweb *web, const WCHAR *method, const WCHAR *params, BSTR *result )
++{
++    if (gecko) return E_NOTIMPL;
++    return engine_devtools( web, method, params, result );
++}
++
++HRESULT WINAPI uwpweb_print_to_pdf( struct uwpweb *web, IStream *stream )
++{
++    if (gecko) return E_NOTIMPL;
++    return engine_print_to_pdf( web, stream );
++}
++
++void WINAPI uwpweb_set_muted( struct uwpweb *web, BOOL muted )
++{
++    if (gecko) return;
++    engine_set_muted( web, muted );
++}
++
++void WINAPI uwpweb_exit_full_screen( struct uwpweb *web )
++{
++    if (gecko) return;
++    engine_exit_full_screen( web );
++}
++
++void WINAPI uwpweb_send_touch( struct uwpweb *web, const struct uwpweb_touch *touches, UINT32 count )
++{
++    if (gecko) return;
++    engine_send_touch( web, touches, count );
++}
++
++void WINAPI uwpweb_send_input( struct uwpweb *web, UINT msg, WPARAM wparam, LPARAM lparam )
++{
++    if (gecko) return;
++    engine_send_input( web, msg, wparam, lparam );
++}
++
++BOOL WINAPI uwpweb_gamepad( struct uwpweb *web, WORD buttons, short lx, short ly, short rx, short ry )
++{
++    return gecko ? gecko_gamepad( web, buttons, lx, ly, rx, ry ) : engine_gamepad( web, buttons, lx, ly, rx, ry );
++}
++
++BOOL WINAPI DllMain( HINSTANCE inst, DWORD reason, void *reserved )
++{
++    WCHAR engine[16];
++
++    if (reason == DLL_PROCESS_ATTACH)
++    {
++        DisableThreadLibraryCalls( inst );
++        gecko = GetEnvironmentVariableW( L"WINE_UWP_WEB_ENGINE", engine, ARRAY_SIZE(engine) ) && !wcsicmp( engine, L"gecko" );
++        engine_init( inst );
++        gecko_init( inst );
++    }
++    return TRUE;
++}
+diff --git a/dlls/uwpweb/protocol.c b/dlls/uwpweb/protocol.c
+--- a/dlls/uwpweb/protocol.c
++++ b/dlls/uwpweb/protocol.c
+@@ -18,6 +18,7 @@
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
+ 
++#include "gecko.h"
+ #include "private.h"
+ #include "shlobj.h"
+ #include "shlwapi.h"
+diff --git a/dlls/uwpweb/script.c b/dlls/uwpweb/script.c
+--- a/dlls/uwpweb/script.c
++++ b/dlls/uwpweb/script.c
+@@ -20,6 +20,7 @@
+ 
+ #include "ntstatus.h"
+ #define WIN32_NO_STATUS
++#include "gecko.h"
+ #include "private.h"
+ #include "winternl.h"
+ #include "unixlib.h"
+diff --git a/dlls/uwpweb/telemetry.c b/dlls/uwpweb/telemetry.c
+--- a/dlls/uwpweb/telemetry.c
++++ b/dlls/uwpweb/telemetry.c
+@@ -18,6 +18,7 @@
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
+ 
++#include "gecko.h"
+ #include "private.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(uwpweb);
+diff --git a/dlls/uwpweb/uwpweb.spec b/dlls/uwpweb/uwpweb.spec
+--- a/dlls/uwpweb/uwpweb.spec
++++ b/dlls/uwpweb/uwpweb.spec
+@@ -1,5 +1,21 @@
+ @ stdcall uwpweb_create(long ptr ptr)
++@ stdcall uwpweb_create_ex(long ptr ptr ptr)
+ @ stdcall uwpweb_destroy(ptr)
++@ stdcall uwpweb_map_host(ptr wstr wstr long)
++@ stdcall uwpweb_intercept(ptr long)
++@ stdcall uwpweb_get_cookies(ptr wstr ptr ptr)
++@ stdcall uwpweb_free_cookies(ptr long)
++@ stdcall uwpweb_set_cookie(ptr ptr)
++@ stdcall uwpweb_delete_cookies(ptr wstr wstr wstr wstr)
++@ stdcall uwpweb_clear_data(ptr long)
++@ stdcall uwpweb_set_menus(ptr long)
++@ stdcall uwpweb_edit(ptr wstr)
++@ stdcall uwpweb_devtools(ptr wstr wstr ptr)
++@ stdcall uwpweb_print_to_pdf(ptr ptr)
++@ stdcall uwpweb_set_muted(ptr long)
++@ stdcall uwpweb_exit_full_screen(ptr)
++@ stdcall uwpweb_send_touch(ptr ptr long)
++@ stdcall uwpweb_send_input(ptr long long long)
+ @ stdcall uwpweb_set_bounds(ptr ptr long)
+ @ stdcall uwpweb_get_window(ptr)
+ @ stdcall uwpweb_navigate(ptr wstr wstr wstr ptr long)
+diff --git a/dlls/windows.ui.xaml/webview.c b/dlls/windows.ui.xaml/webview.c
+--- a/dlls/windows.ui.xaml/webview.c
++++ b/dlls/windows.ui.xaml/webview.c
+@@ -466,12 +466,12 @@
+     return S_OK;
+ }
+ 
+-static HRESULT resource_callback( void *context, const WCHAR *url, const WCHAR *method, IStream **body,
+-                                  WCHAR **content_type, int *status )
++static HRESULT resource_callback( void *context, struct uwpweb_request *request )
+ {
+     typedef HRESULT (WINAPI *uri_to_stream)( IUriToStreamResolver *, IUriRuntimeClass *, IUnknown ** );
+     typedef HRESULT (WINAPI *get_results)( IUnknown *, IUnknown ** );
+     struct webview *impl = context;
++    const WCHAR *url = request->url;
+     IUnknown *operation = NULL, *input = NULL;
+     IRandomAccessStream *stream = NULL;
+     IUriRuntimeClass *uri;
+@@ -489,14 +489,13 @@
+     if (SUCCEEDED(hr)) hr = ((get_results *)*(void ***)operation)[8]( operation, &input );
+     if (SUCCEEDED(hr) && input) hr = IUnknown_QueryInterface( input, &IID_IRandomAccessStream, (void **)&stream );
+     if (SUCCEEDED(hr) && stream) hr = xaml_read_stream( stream, &data, &size );
+-    if (SUCCEEDED(hr) && !(*body = SHCreateMemStream( data, size ))) hr = E_OUTOFMEMORY;
++    if (SUCCEEDED(hr) && !(request->stream = SHCreateMemStream( data, size ))) hr = E_OUTOFMEMORY;
+     if (FAILED(hr)) WARN( "%p: no stream for %s: %#lx.\n", impl, debugstr_w(url), hr );
+     free( data );
+     if (stream) IRandomAccessStream_Release( stream );
+     if (input) IUnknown_Release( input );
+     if (operation) IUnknown_Release( operation );
+-    *content_type = NULL;
+-    *status = SUCCEEDED(hr) ? 200 : 404;
++    request->status = SUCCEEDED(hr) ? 200 : 404;
+     return SUCCEEDED(hr) ? S_OK : hr;
+ }
+ 
+diff --git a/programs/uwpwebhost/main.c b/programs/uwpwebhost/main.c
+--- a/programs/uwpwebhost/main.c
++++ b/programs/uwpwebhost/main.c
+@@ -388,15 +388,16 @@
+     return !wcsicmp( host, L"login.live.com" );
+ }
+ 
+-static HRESULT resource( void *context, const WCHAR *url, const WCHAR *method, IStream **body, WCHAR **type, int *status )
++static HRESULT resource( void *context, struct uwpweb_request *request )
+ {
++    const WCHAR *url = request->url;
+     WCHAR path[MAX_PATH], *p, *part;
+     HRESULT hr;
+ 
+     if (refused( url ))
+     {
+-        *status = 403;
+-        return CreateStreamOnHGlobal( NULL, TRUE, body );
++        request->status = 403;
++        return CreateStreamOnHGlobal( NULL, TRUE, &request->stream );
+     }
+     if (wcsnicmp( url, APP_PREFIX, wcslen( APP_PREFIX ) )) return S_FALSE;
+     lstrcpynW( path, url + wcslen( APP_PREFIX ), ARRAY_SIZE(path) );
+@@ -411,9 +412,9 @@
+         if (*part == '\\') part++;
+         if (!wcsncmp( part, L"..", 2 ) && (!part[2] || part[2] == '\\')) return S_FALSE;
+     }
+-    if (FAILED(hr = open_app_file( storage_folder, p, body ))) hr = open_app_file( package_folder, p, body );
++    if (FAILED(hr = open_app_file( storage_folder, p, &request->stream ))) hr = open_app_file( package_folder, p, &request->stream );
+     if (FAILED(hr)) WARN( "%s is not a file of the app.\n", debugstr_w(url) );
+-    *status = 200;
++    request->status = 200;
+     return hr == S_OK ? S_OK : S_FALSE;
+ }
+ 
