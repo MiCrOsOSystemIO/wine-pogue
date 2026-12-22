@@ -1,0 +1,18 @@
+Subject: mscoree: the phone runtime's mscorlib.Extensions is a trusted assembly
+
+Silverlight apps take ProtectedData from an assembly of this name, which the
+phone runtime now has. The list of trusted assemblies left it out with .NET
+Core's own native mscor*.dll files (mscordaccore, mscorrc, ...).
+diff --git a/dlls/mscoree/coreclr.c b/dlls/mscoree/coreclr.c
+--- a/dlls/mscoree/coreclr.c
++++ b/dlls/mscoree/coreclr.c
+@@ -216,7 +216,8 @@
+     {
+         for (i = 0; i < ARRAY_SIZE(native); i++)
+             if (!wcsnicmp( data.cFileName, native[i], wcslen( native[i] ) )) break;
+-        if (i < ARRAY_SIZE(native) && wcsicmp( data.cFileName, L"mscorlib.dll" )) continue;
++        if (i < ARRAY_SIZE(native) && wcsicmp( data.cFileName, L"mscorlib.dll" )
++            && wcsicmp( data.cFileName, L"mscorlib.Extensions.dll" )) continue;
+         path = NULL;
+         if (!wcsicmp( data.cFileName, L"mscorlib.dll" ) && any_version_mscorlib( dir, mscorlib, ARRAY_SIZE(mscorlib) ))
+             path = mscorlib;

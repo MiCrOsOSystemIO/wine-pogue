@@ -95,6 +95,8 @@ XNA_ALL="Microsoft.Xna.Framework Microsoft.Xna.Framework.Game Microsoft.Xna.Fram
     Microsoft.Xna.Framework.GamerServicesExtensions Microsoft.Xna.Framework.AvatarExtensions Microsoft.Xna.Framework.MediaLibraryExtensions"
 build_asm Microsoft.Xna.Framework 4.0.0.0 xna "-r:$OUT/System.Windows.dll" $XNA_ALL
 build_asm System.Device 2.0.5.0 device "" System.Device
+# the part of Silverlight's core library the phone keeps in an assembly of its own (ProtectedData)
+build_asm mscorlib.Extensions 2.0.5.0 mscorlibext ""
 build_asm Microsoft.Phone 8.0.0.0 phone "-r:$OUT/System.Windows.dll -r:$OUT/Microsoft.Xna.Framework.dll -r:$OUT/System.Device.dll" Microsoft.Phone
 build_asm Microsoft.Devices.Sensors 8.0.0.0 sensors "-r:$OUT/System.Windows.dll -r:$OUT/Microsoft.Xna.Framework.dll -r:$OUT/Microsoft.Phone.dll -r:$OUT/System.Device.dll" Microsoft.Devices.Sensors
 # Windows Phone 7's ComBridge, for apps with Windows CE native code (coredll.dll loads it)

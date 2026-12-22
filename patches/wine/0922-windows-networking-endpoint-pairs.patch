@@ -2,28 +2,10 @@ Subject: windows.networking: DatagramSocket and StreamSocket GetEndpointPairsAsy
 
 The static GetEndpointPairsAsync of both socket classes (IDatagramSocketStatics, IStreamSocketStatics) resolves a
 host name and gives one EndpointPair per address, with the service asked for. A name that doesn't resolve (offline)
-gives one pair with the name itself, so the app goes on to connect, which then fails as any connection does. FIFA
-Mobile looks up its servers this way in its start, and its start failed with E_NOINTERFACE without them.
+fails with "host not found", as in Windows: Gameloft's games (Captain America) parse what they get as addresses and
+end when it is a name. FIFA Mobile looks up its servers this way in its start, and its start failed with
+E_NOINTERFACE without them.
 
-diff --git a/dlls/windows.networking/Makefile.in b/dlls/windows.networking/Makefile.in
---- a/dlls/windows.networking/Makefile.in
-+++ b/dlls/windows.networking/Makefile.in
-@@ -6,6 +6,7 @@
- 	control.c \
- 	main.c \
- 	datagram.c \
-+	endpointpairs.c \
- 	socketerror.c \
- 	sockets.c \
- 	streamsocket.c \
-diff --git a/dlls/windows.networking/private.h b/dlls/windows.networking/private.h
---- a/dlls/windows.networking/private.h
-+++ b/dlls/windows.networking/private.h
-@@ -76,3 +76,4 @@
- HRESULT buffer_create( const void *data, UINT32 size, IBuffer **out );
- void *buffer_data( IBuffer *buffer );
- HRESULT async_action_create( HRESULT error, IAsyncAction **out );
-+BOOL socket_statics_query( IActivationFactory *factory, BOOL stream, REFIID iid, void **out );
 diff --git a/dlls/windows.networking/datagram.c b/dlls/windows.networking/datagram.c
 --- a/dlls/windows.networking/datagram.c
 +++ b/dlls/windows.networking/datagram.c
@@ -35,22 +17,11 @@ diff --git a/dlls/windows.networking/datagram.c b/dlls/windows.networking/datagr
      if (iid_first_time( iid )) FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( iid ) );
      *out = NULL;
      return E_NOINTERFACE;
-diff --git a/dlls/windows.networking/streamsocket.c b/dlls/windows.networking/streamsocket.c
---- a/dlls/windows.networking/streamsocket.c
-+++ b/dlls/windows.networking/streamsocket.c
-@@ -670,6 +670,7 @@
-         *out = iface;
-         return S_OK;
-     }
-+    if (socket_statics_query( iface, TRUE, iid, out )) return S_OK;
- 
-     if (iid_first_time( iid )) FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( iid ) );
-     *out = NULL;
 diff --git a/dlls/windows.networking/endpointpairs.c b/dlls/windows.networking/endpointpairs.c
 new file mode 100644
 --- /dev/null
 +++ b/dlls/windows.networking/endpointpairs.c
-@@ -0,0 +1,464 @@
+@@ -0,0 +1,468 @@
 +/*
 + * DatagramSocket.GetEndpointPairsAsync and StreamSocket.GetEndpointPairsAsync
 + *
@@ -79,8 +50,8 @@ new file mode 100644
 +
 +/* The static GetEndpointPairsAsync of both socket classes resolves a host name and gives one EndpointPair per
 + * address, its remote host name the address and its remote service name the one asked for. A name that doesn't
-+ * resolve (offline) gives a single pair with the name itself, so an app goes on to connect, which then fails as a
-+ * connection does, rather than giving up on the network at once. */
++ * resolve (offline) fails with "host not found", which apps handle; they parse the names they do get as addresses
++ * (Boost.Asio's resolver throws on anything else). */
 +
 +static const GUID IID_IStreamSocketStatics = {0xa420bc4a,0x6e2e,0x4af5,{0xb5,0x56,0x35,0x5a,0xe0,0xcd,0x4f,0x29}};
 +
@@ -378,7 +349,12 @@ new file mode 100644
 +    hints.ai_family = AF_UNSPEC;
 +    hints.ai_socktype = SOCK_STREAM;
 +    error = GetAddrInfoW( ctx->host, ctx->service[0] ? ctx->service : NULL, &hints, &list );
-+    if (error) TRACE( "%s doesn't resolve (error %d): giving the name itself.\n", debugstr_w( ctx->host ), error );
++    if (error)
++    {
++        TRACE( "%s doesn't resolve (error %d).\n", debugstr_w( ctx->host ), error );
++        IEndpointPairFactory_Release( factory );
++        return HRESULT_FROM_WIN32( error );
++    }
 +    for (max = 1, ai = list; ai; ai = ai->ai_next) max++;
 +    if (!(pairs = calloc( 1, offsetof( struct pair_list, items[max] ) )))
 +    {
@@ -416,14 +392,13 @@ new file mode 100644
 +        if (SUCCEEDED(pair_create( factory, address, ctx->service, &pairs->items[count] ))) count++;
 +    }
 +    if (list) FreeAddrInfoW( list );
-+    if (!count && SUCCEEDED(hr = pair_create( factory, ctx->host, ctx->service, &pairs->items[0] ))) count = 1;
 +    pairs->count = count;
 +    IEndpointPairFactory_Release( factory );
 +    TRACE( "%s:%s -> %u pairs.\n", debugstr_w( ctx->host ), debugstr_w( ctx->service ), count );
 +    if (!count)
 +    {
 +        view_Release( &pairs->IVectorView_EndpointPair_iface );
-+        return FAILED(hr) ? hr : HRESULT_FROM_WIN32( WSAHOST_NOT_FOUND );
++        return HRESULT_FROM_WIN32( WSAHOST_NOT_FOUND );
 +    }
 +    result->object = (IUnknown *)&pairs->IVectorView_EndpointPair_iface;
 +    return S_OK;
@@ -515,3 +490,33 @@ new file mode 100644
 +    *out = &statics->IDatagramSocketStatics_iface;
 +    return TRUE;
 +}
+diff --git a/dlls/windows.networking/Makefile.in b/dlls/windows.networking/Makefile.in
+--- a/dlls/windows.networking/Makefile.in
++++ b/dlls/windows.networking/Makefile.in
+@@ -6,6 +6,7 @@
+ 	control.c \
+ 	main.c \
+ 	datagram.c \
++	endpointpairs.c \
+ 	socketerror.c \
+ 	sockets.c \
+ 	streamsocket.c \
+diff --git a/dlls/windows.networking/private.h b/dlls/windows.networking/private.h
+--- a/dlls/windows.networking/private.h
++++ b/dlls/windows.networking/private.h
+@@ -76,3 +76,4 @@
+ HRESULT buffer_create( const void *data, UINT32 size, IBuffer **out );
+ void *buffer_data( IBuffer *buffer );
+ HRESULT async_action_create( HRESULT error, IAsyncAction **out );
++BOOL socket_statics_query( IActivationFactory *factory, BOOL stream, REFIID iid, void **out );
+diff --git a/dlls/windows.networking/streamsocket.c b/dlls/windows.networking/streamsocket.c
+--- a/dlls/windows.networking/streamsocket.c
++++ b/dlls/windows.networking/streamsocket.c
+@@ -670,6 +670,7 @@
+         *out = iface;
+         return S_OK;
+     }
++    if (socket_statics_query( iface, TRUE, iid, out )) return S_OK;
+ 
+     if (iid_first_time( iid )) FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( iid ) );
+     *out = NULL;
