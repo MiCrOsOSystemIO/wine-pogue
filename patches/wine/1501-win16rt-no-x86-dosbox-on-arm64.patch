@@ -1,0 +1,47 @@
+Subject: win16rt: ARM64 computers don't download the x86-64 DOSBox-X.
+
+It is a Linux program, so it can't run there (FEX runs Windows programs only), and winevdm would choose it over the
+system's DOSBox. A build for them is taken from downloads.txt ("dosbox-x/arm64") once there is one.
+
+diff --git a/programs/win16rt/main.c b/programs/win16rt/main.c
+--- a/programs/win16rt/main.c
++++ b/programs/win16rt/main.c
+@@ -581,6 +581,14 @@
+     return an > bn;
+ }
+ 
++/* a Linux program for x86-64 can't run on this computer */
++static BOOL is_arm64_computer(void)
++{
++    USHORT process, native;
++
++    return IsWow64Process2( GetCurrentProcess(), &process, &native ) && native == IMAGE_FILE_MACHINE_ARM64;
++}
++
+ /* unpacks wine-pogue's DOSBox-X into the data folder, replacing an older release (never a newer one); TRUE when it is there */
+ static BOOL install_dosbox(void)
+ {
+@@ -592,9 +600,21 @@
+     if (!get_dosbox_dir( dir )) return FALSE;
+     installed_dosbox( dir, installed, sizeof(installed) );
+     /* the build downloads.txt names; without it, the one there is kept, or else the built-in one */
+-    if ((e = find_entry( "dosbox-x" ))) { if (!dosbox_newer( e->version, installed )) return TRUE; }
++    if (is_arm64_computer())
++    {
++        /* only a build downloads.txt has for it; winevdm runs DOS programs in the system's DOSBox without one */
++        if (!(e = find_entry( "dosbox-x/arm64" )))
++        {
++            if (verbose) MESSAGE( "win16rt: there is no DOSBox-X for ARM64 computers to download: "
++                                  "DOS programs need the system's dosbox-x, dosbox-staging or dosbox\n" );
++            return TRUE;
++        }
++        if (!dosbox_newer( e->version, installed )) return TRUE;
++        if (!load_version( DOSBOX_X, e->sha256, e->version, e->urls, e->count )) return *installed != 0;
++    }
++    else if ((e = find_entry( "dosbox-x" ))) { if (!dosbox_newer( e->version, installed )) return TRUE; }
+     else if (*installed) return TRUE;
+-    if (!load_archive( DOSBOX_X )) return *installed != 0;
++    if (!archive_data[DOSBOX_X] && !load_archive( DOSBOX_X )) return *installed != 0;
+     /* the newer build couldn't be had, and the fallback is no newer than the one there */
+     if (*installed && !dosbox_newer( archive_version[DOSBOX_X], installed )) return TRUE;
+ 
