@@ -173,6 +173,10 @@ const switches = {
   'disable-renderer-backgrounding': '',
   'disable-backgrounding-occluded-windows': '',
   'touch-events': 'enabled',
+  /* off-screen, the pictures of the graphics card's video decoder can't be shared with the page's (seen with VA-API on AMD:
+   * the graphics process ends, and every video fails) */
+  'disable-accelerated-video-decode': '',
+  'disable-accelerated-video-encode': '',
 };
 for (const [name, value] of Object.entries(switches)) app.commandLine.appendSwitch(name, value);
 /* what the app gives Chromium itself (WebView2's AdditionalBrowserArguments): only switches that change how pages are
