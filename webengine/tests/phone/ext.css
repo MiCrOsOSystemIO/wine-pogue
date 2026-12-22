@@ -1,0 +1,2 @@
+@-ms-viewport{width:400px} body{margin:0} #flex{display:-ms-flexbox;-ms-flex-pack:end;width:200px;height:20px} #flex i{width:50px;height:20px}
+#pad{position:absolute;left:0;top:40px;width:400px;height:100px;background:#0f0;-ms-touch-action:none} #tall{height:3000px;background:linear-gradient(#fff,#00f)}

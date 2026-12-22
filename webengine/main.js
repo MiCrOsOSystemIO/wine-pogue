@@ -169,10 +169,13 @@ const switches = {
   'metrics-recording-only': '',
   'disable-site-isolation-trials': '',      // one process per page: a call that waits holds all of its frames alike
   'autoplay-policy': 'no-user-gesture-required',
-  'disable-features': 'IsolateOrigins,site-per-process,OptimizationHints,MediaRouter,DialMediaRouteProvider,CertificateTransparencyComponentUpdater,AutofillServerCommunication,Translate,HardwareMediaKeyHandling,MediaSessionService,WebRtcHideLocalIpsWithMdns,SpareRendererForSitePerProcess',
+  'disable-features': 'IsolateOrigins,site-per-process,OptimizationHints,MediaRouter,DialMediaRouteProvider,CertificateTransparencyComponentUpdater,AutofillServerCommunication,Translate,HardwareMediaKeyHandling,MediaSessionService,WebRtcHideLocalIpsWithMdns,SpareRendererForSitePerProcess,GpuPersistentCache,UsePersistentCacheForCodeCache,DeclarativePerformanceObserver,DIPS,Btm',
   'disable-renderer-backgrounding': '',
   'disable-backgrounding-occluded-windows': '',
   'touch-events': 'enabled',
+  /* no store of compiled shaders: the graphics process waits for the disk to write it, and pages take no input meanwhile
+   * (seconds, while a new app is still being copied). The driver keeps its own. */
+  'disable-gpu-shader-disk-cache': '',
   /* off-screen, the pictures of the graphics card's video decoder can't be shared with the page's (seen with VA-API on AMD:
    * the graphics process ends, and every video fails) */
   'disable-accelerated-video-decode': '',

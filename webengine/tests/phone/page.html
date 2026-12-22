@@ -1,0 +1,9 @@
+<!DOCTYPE html><html><head><title>phone</title><link rel=stylesheet href=ext.css><style>#spin{-ms-transform:translateX(7px)}</style></head><body>
+<div id=tall></div><div id=flex style="position:absolute;top:0"><i></i></div><div id=pad onmspointerdown="log.push('attr')"></div><div id=spin></div>
+<button id=b style="position:absolute;left:20px;top:160px;width:120px;height:60px" onclick="log.push('click');window.external.notify('clicked')">b</button>
+<input id=t style="position:absolute;left:20px;top:240px;width:200px;height:40px"><img src=/none.png onerror="log.push('noimg')">
+<script>var log=[],g=new MSGesture(),pad=document.getElementById('pad');g.target=pad;
+pad.addEventListener('MSPointerDown',function(e){log.push('down'+e.pointerType+(e.isPrimary?'p':'s'));g.addPointer(e.pointerId)});pad.addEventListener('MSPointerMove',function(e){window.moves=(window.moves||0)+1});
+pad.addEventListener('MSPointerUp',function(e){log.push('up')});var sc=1;pad.addEventListener('MSGestureChange',function(e){sc*=e.scale});pad.addEventListener('MSGestureTap',function(){log.push('tap')});
+window.addEventListener('pointerdown',function(){log.push('STANDARD')});window.addEventListener('touchstart',function(){log.push('TOUCH')});
+b.attachEvent('onclick',function(e){log.push('attached'+(e.srcElement===b))});function add(a,b){return a+b}</script></body></html>
