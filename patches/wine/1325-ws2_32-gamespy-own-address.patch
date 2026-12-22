@@ -1,0 +1,281 @@
+Subject: ws2_32, dnsapi: GameSpy names resolve to this computer's own network address, not 127.0.0.1
+
+A socket bound to the address of an interface is tied to that interface by the server (SO_BINDTODEVICE), and what it
+then sends to 127.0.0.1 leaves on the wire and is lost. Battlefield 1942 binds the socket that announces its server to
+the computer's address, so its heartbeats never reached the fake GameSpy on 127.0.0.1 and its servers were in nobody's
+list. The names now resolve to the computer's address on its network, which such a socket does reach, and to 127.0.0.1
+when there is none or WINE_UWP_BLOCK_NET is set. The services listen on every address for it, and turn away anything
+that doesn't come from this computer.
+
+The computer's address is that of the default route, no longer the first interface's, which may be a container's or a
+virtual machine's bridge.
+diff --git a/dlls/dnsapi/query.c b/dlls/dnsapi/query.c
+--- a/dlls/dnsapi/query.c
++++ b/dlls/dnsapi/query.c
+@@ -859,15 +859,15 @@
+     return ERROR_SUCCESS;
+ }
+ 
+-static BOOL is_gamespy_name( const char *name )
++static DWORD gamespy_address( const char *name )
+ {
+-    static BOOL (CDECL *host)( const char * );
++    static DWORD (CDECL *host)( const char * );
+     HMODULE ws2;
+ 
+     if (!host)
+     {
+-        if (!(ws2 = LoadLibraryW( L"ws2_32.dll" ))) return FALSE;
+-        if (!(host = (void *)GetProcAddress( ws2, "wine_pogue_gamespy_host" ))) return FALSE;
++        if (!(ws2 = LoadLibraryW( L"ws2_32.dll" ))) return 0;
++        if (!(host = (void *)GetProcAddress( ws2, "wine_pogue_gamespy_host" ))) return 0;
+     }
+     return host( name );
+ }
+@@ -881,13 +881,14 @@
+ {
+     DNS_STATUS ret;
+     const char *end;
++    DWORD gamespy;
+ 
+     TRACE( "(%s, %s, %#lx, %p, %p, %p)\n", debugstr_a(name), debugstr_type( type ),
+            options, servers, result, reserved );
+ 
+     if (!name || !result) return ERROR_INVALID_PARAMETER;
+ 
+-    if ((type == DNS_TYPE_A || type == DNS_TYPE_AAAA) && is_gamespy_name( name ))
++    if ((type == DNS_TYPE_A || type == DNS_TYPE_AAAA) && (gamespy = gamespy_address( name )))
+     {
+         /* the fake GameSpy (ws2_32's gamespy.c) answers on this computer */
+         DNS_RECORDA *r;
+@@ -899,7 +900,7 @@
+         r->dwTtl = 300;
+         r->Flags.S.Reserved = 0x20;
+         r->Flags.S.CharSet = DnsCharSetUtf8;
+-        r->Data.A.IpAddress = 0x0100007f;   /* 127.0.0.1, in network order on a little-endian host */
++        r->Data.A.IpAddress = gamespy;
+         *result = r;
+         return ERROR_SUCCESS;
+     }
+diff --git a/dlls/ws2_32/gamespy.c b/dlls/ws2_32/gamespy.c
+--- a/dlls/ws2_32/gamespy.c
++++ b/dlls/ws2_32/gamespy.c
+@@ -109,25 +109,60 @@
+     out[n] = 0;
+ }
+ 
+-static DWORD lan_ip(void)
++/* the IPv4 addresses of this computer's interfaces that are up, without loopback */
++static unsigned int own_addresses( DWORD *ips, unsigned int max )
+ {
+     INTERFACE_INFO info[32];
+     DWORD size = 0;
+-    unsigned int i;
++    unsigned int i, n = 0;
+     SOCKET s = socket( AF_INET, SOCK_DGRAM, 0 );
+-    DWORD ret = htonl( INADDR_LOOPBACK );
+ 
+-    if (s == INVALID_SOCKET) return ret;
++    if (s == INVALID_SOCKET) return 0;
+     if (!WSAIoctl( s, SIO_GET_INTERFACE_LIST, NULL, 0, info, sizeof(info), &size, NULL, NULL ))
+-        for (i = 0; i < size / sizeof(*info); i++)
++        for (i = 0; i < size / sizeof(*info) && n < max; i++)
+         {
+             if (!(info[i].iiFlags & IFF_UP) || (info[i].iiFlags & IFF_LOOPBACK)) continue;
+             if (info[i].iiAddress.Address.sa_family != AF_INET) continue;
+-            ret = info[i].iiAddress.AddressIn.sin_addr.s_addr;
+-            break;
++            ips[n++] = info[i].iiAddress.AddressIn.sin_addr.s_addr;
+         }
+     closesocket( s );
+-    return ret;
++    return n;
++}
++
++/* this computer's address on its network: the one the default route uses (not a container's or virtual machine's
++ * bridge, which may be listed first), else the first there is, else loopback */
++static DWORD lan_ip(void)
++{
++    struct sockaddr_in addr = { 0 };
++    int len = sizeof(addr);
++    DWORD ip = 0;
++    SOCKET s = socket( AF_INET, SOCK_DGRAM, 0 );
++
++    if (s != INVALID_SOCKET)
++    {
++        /* connecting a datagram socket sends nothing: it only picks the route. 192.0.2.1 is nobody's (RFC 5737) */
++        addr.sin_family = AF_INET;
++        addr.sin_addr.s_addr = htonl( 0xc0000201 );
++        addr.sin_port = htons( 9 );
++        if (!connect( s, (struct sockaddr *)&addr, sizeof(addr) ) &&
++            !getsockname( s, (struct sockaddr *)&addr, &len )) ip = addr.sin_addr.s_addr;
++        closesocket( s );
++    }
++    if (!ip && !own_addresses( &ip, 1 )) ip = htonl( INADDR_LOOPBACK );
++    return ip;
++}
++
++/* The services listen on every address, as a game may only reach them on this computer's own one (see
++ * gamespy_fake_host), but they are for the games of this computer: other computers get nothing. */
++static BOOL from_here( const struct sockaddr_in *from )
++{
++    DWORD ips[32];
++    unsigned int i, n;
++
++    if ((ntohl( from->sin_addr.s_addr ) >> 24) == 127) return TRUE;
++    n = own_addresses( ips, ARRAY_SIZE(ips) );
++    for (i = 0; i < n; i++) if (ips[i] == from->sin_addr.s_addr) return TRUE;
++    return FALSE;
+ }
+ 
+ 
+@@ -465,6 +500,7 @@
+     int from_len = sizeof(from), len;
+ 
+     if ((len = recvfrom( s, (char *)buf, sizeof(buf) - 1, 0, (struct sockaddr *)&from, &from_len )) <= 0) return;
++    if (!from_here( &from )) return;
+     buf[len] = 0;
+ 
+     if (len >= 3 && buf[0] == 0xfe && buf[1] == 0xfd)
+@@ -605,6 +641,7 @@
+     int from_len = sizeof(from), len;
+ 
+     if ((len = recvfrom( s, (char *)pkt, sizeof(pkt), 0, (struct sockaddr *)&from, &from_len )) < 12) return;
++    if (!from_here( &from )) return;
+     if (memcmp( pkt, nn_magic, 6 )) return;
+ 
+     switch (pkt[7])
+@@ -736,11 +773,14 @@
+ static void client_accept( SOCKET listener, int kind )
+ {
+     struct client *c = NULL;
++    struct sockaddr_in from;
++    int from_len = sizeof(from);
+     SOCKET s;
+     unsigned int i;
+     ULONGLONG now = GetTickCount64();
+ 
+-    if ((s = accept( listener, NULL, NULL )) == INVALID_SOCKET) return;
++    if ((s = accept( listener, (struct sockaddr *)&from, &from_len )) == INVALID_SOCKET) return;
++    if (!from_here( &from )) { closesocket( s ); return; }
+     for (i = 0; i < MAX_CLIENTS; i++)
+     {
+         if (clients[i].s != INVALID_SOCKET && now - clients[i].since > 60000) client_close( &clients[i] );
+@@ -867,7 +907,7 @@
+ 
+     if (s == INVALID_SOCKET) return s;
+     addr.sin_family = AF_INET;
+-    addr.sin_addr.s_addr = htonl( INADDR_LOOPBACK );
++    addr.sin_addr.s_addr = htonl( INADDR_ANY );
+     addr.sin_port = htons( port + port_base );
+     if (bind( s, (struct sockaddr *)&addr, sizeof(addr) ) || listen( s, 8 ))
+     {
+@@ -896,7 +936,7 @@
+     {
+         if ((avail = socket( AF_INET, SOCK_DGRAM, 0 )) == INVALID_SOCKET) return 0;
+         addr.sin_family = AF_INET;
+-        addr.sin_addr.s_addr = htonl( INADDR_LOOPBACK );
++        addr.sin_addr.s_addr = htonl( INADDR_ANY );
+         addr.sin_port = htons( PORT_AVAIL + port_base );
+         if (!bind( avail, (struct sockaddr *)&addr, sizeof(addr) )) break;
+         closesocket( avail );
+@@ -908,7 +948,7 @@
+     gp = listen_on( PORT_GP );
+     ready = 1;
+     nn_socket = socket( AF_INET, SOCK_DGRAM, 0 );
+-    addr.sin_addr.s_addr = htonl( INADDR_LOOPBACK );
++    addr.sin_addr.s_addr = htonl( INADDR_ANY );
+     addr.sin_port = htons( PORT_NATNEG + port_base );
+     if (nn_socket != INVALID_SOCKET && bind( nn_socket, (struct sockaddr *)&addr, sizeof(addr) ))
+     {
+@@ -998,16 +1038,26 @@
+     return FALSE;
+ }
+ 
+-/* whether the name is GameSpy's, which resolves to this computer; the first one starts the fake */
+-BOOL gamespy_fake_host( const char *name )
++/* The address (in network order) a GameSpy name resolves to, 0 for other names; the first one starts the fake.
++ * It is this computer's own address on its network rather than 127.0.0.1: a game that binds its socket to that address
++ * (Battlefield 1942 does, to announce its server) has it tied to that interface by the server, and what it sends to
++ * 127.0.0.1 then leaves on the wire and is lost, while its own address is always reached. */
++DWORD gamespy_fake_host( const char *name )
+ {
++    struct sockaddr_in addr = { 0 };
+     static LONG started;
+     char value[16];
++    WSADATA data;
+     HMODULE module;
+     HANDLE thread;
+ 
+-    if (!gamespy_name( name ) || !fake_enabled()) return FALSE;
+-    if (InterlockedExchange( &started, 1 )) return TRUE;
++    if (!gamespy_name( name ) || !fake_enabled()) return 0;
++    addr.sin_family = AF_INET;
++    if (WSAStartup( MAKEWORD(2, 2), &data )) return htonl( INADDR_LOOPBACK );   /* dnsapi's callers may not have */
++    addr.sin_addr.s_addr = lan_ip();
++    WSACleanup();
++    if (net_blocked_addr( (struct sockaddr *)&addr )) addr.sin_addr.s_addr = htonl( INADDR_LOOPBACK );
++    if (InterlockedExchange( &started, 1 )) return addr.sin_addr.s_addr;
+     if (GetEnvironmentVariableA( "WINE_UWP_GAMESPY_PORT_BASE", value, sizeof(value) )) port_base = atoi( value );
+     nonce[0] = GetCurrentProcessId() ^ (DWORD)GetTickCount64();
+     nonce[1] = (DWORD)(GetTickCount64() >> 3) * 2654435761u;
+@@ -1020,5 +1070,5 @@
+         /* a game's first packet comes at once: have the ports taken before it does */
+         for (i = 0; i < 600 && !ready; i++) Sleep( 5 );
+     }
+-    return TRUE;
++    return addr.sin_addr.s_addr;
+ }
+diff --git a/dlls/ws2_32/protocol.c b/dlls/ws2_32/protocol.c
+--- a/dlls/ws2_32/protocol.c
++++ b/dlls/ws2_32/protocol.c
+@@ -441,7 +441,8 @@
+ int WINAPI getaddrinfo( const char *node, const char *service,
+                         const struct addrinfo *hints, struct addrinfo **info )
+ {
+-    char *nodev6 = NULL, *fqdn = NULL;
++    char *nodev6 = NULL, *fqdn = NULL, fake_node[16];
++    struct in_addr fake_ip;
+     int ret;
+ 
+     TRACE( "node %s, service %s, hints %p\n", debugstr_a(node), debugstr_a(service), hints );
+@@ -454,7 +455,7 @@
+         return WSAHOST_NOT_FOUND;
+     }
+ 
+-    if (gamespy_fake_host( node )) node = "127.0.0.1";   /* the fake GameSpy (gamespy.c) answers on this computer */
++    if ((fake_ip.s_addr = gamespy_fake_host( node ))) node = inet_ntop( AF_INET, &fake_ip, fake_node, sizeof(fake_node) );   /* the fake GameSpy (gamespy.c) answers on this computer */
+ 
+     if (is_ad_host( node ))
+     {
+@@ -1235,7 +1236,8 @@
+ struct hostent * WINAPI gethostbyname( const char *name )
+ {
+     struct hostent *host = NULL;
+-    char hostname[100];
++    char hostname[100], fake_name[16];
++    struct in_addr fake_ip;
+     struct gethostname_params params = { hostname, sizeof(hostname) };
+     int ret;
+ 
+@@ -1247,7 +1249,7 @@
+         return NULL;
+     }
+ 
+-    if (gamespy_fake_host( name )) name = "127.0.0.1";
++    if ((fake_ip.s_addr = gamespy_fake_host( name ))) name = inet_ntop( AF_INET, &fake_ip, fake_name, sizeof(fake_name) );
+ 
+     if (is_ad_host( name ) || is_offline_host( name ) || is_faked_minecraft_host( name ) || net_blocked_name( name ))
+     {
+diff --git a/dlls/ws2_32/ws2_32_private.h b/dlls/ws2_32/ws2_32_private.h
+--- a/dlls/ws2_32/ws2_32_private.h
++++ b/dlls/ws2_32/ws2_32_private.h
+@@ -146,6 +146,7 @@
+     ws_unix_funcs_count,
+ };
+ 
+-BOOL gamespy_fake_host( const char *name );
++DWORD gamespy_fake_host( const char *name );
++BOOL net_blocked_addr( const struct sockaddr *addr );
+ 
+ #endif
