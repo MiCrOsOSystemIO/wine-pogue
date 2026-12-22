@@ -632,7 +632,6 @@ public static partial class WebBrowserExtensions {
 }
 namespace Microsoft.Phone.Controls {
 public partial class WebBrowserNavigationException : global::System.Exception {
-    [global::WinePogue.Phone.Stub] public global::System.Net.HttpStatusCode StatusCode { get { global::WinePogue.Phone.Stub.Missing("WebBrowserNavigationException.StatusCode"); return default; } }
     [global::WinePogue.Phone.Stub] internal WebBrowserNavigationException() { }
 }
 }

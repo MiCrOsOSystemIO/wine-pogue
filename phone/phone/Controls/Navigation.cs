@@ -211,6 +211,7 @@ namespace Microsoft.Phone.Controls
         public IEnumerable<JournalEntry> BackStack => Journal;
         public JournalEntry RemoveBackEntry() => RemoveBack();
         public override void OnApplyTemplate() { }
+        internal override Size Reported(Size s) => s.Width > s.Height ? new Size(s.Height, s.Width) : s;
         protected override Size MeasureOverride(Size availableSize) => base.MeasureOverride(availableSize);
         protected override Size ArrangeOverride(Size finalSize) => base.ArrangeOverride(finalSize);
 

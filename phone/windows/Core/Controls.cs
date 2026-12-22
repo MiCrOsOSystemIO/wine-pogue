@@ -581,11 +581,26 @@ namespace System.Windows.Controls
                     Events.Raise(this, open ? "Opened" : "Closed", this, EventArgs.Empty);
                 }
             }
-            /* where its child is drawn: at the popup (when it is in the tree) moved by the offsets */
+            /* in what the application shows; a popup of no page, or of one that isn't shown, isn't */
+            bool InTree
+            {
+                get
+                {
+                    UIElement top = this;
+                    while (top.VisualParent != null) top = top.VisualParent;
+                    if (top == this) return false;
+                    return top == Application.Current?.RootVisual || (top.LogicalOwner is Popup p && Open.Contains(p));
+                }
+            }
+            /* the phone's own coordinates, those of its portrait screen: turned when the page is landscape */
+            bool OnScreen => WinePogue.Phone.Screen.Landscape && !InTree;
+            /* where its child is drawn: at the popup when it is in the tree, else on the phone's screen (the apps turn such
+             * popups themselves for a landscape page), moved by the offsets */
             internal Matrix PlacementMatrix()
             {
                 var m = Matrix.Translation(HorizontalOffset, VerticalOffset);
-                return VisualParent != null ? m.Then(ToRoot()) : m;
+                if (InTree) return m.Then(ToRoot());
+                return OnScreen ? m.Then(new Matrix(0, -1, 1, 0, 0, Layout.Screen.Height)) : m;
             }
             protected override Size MeasureOverride(Size availableSize) => new Size(0, 0);
         }

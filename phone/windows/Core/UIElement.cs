@@ -47,7 +47,9 @@ namespace System.Windows
         internal UIElement() { }
 
         public Size DesiredSize => Visibility == Visibility.Collapsed ? new Size(0, 0) : desired;
-        public Size RenderSize => renderSize;
+        public Size RenderSize => Reported(renderSize);
+        /* the size the app is told: the phone's frame gives its portrait one whatever its page's orientation */
+        internal virtual Size Reported(Size s) => s;
 
         internal override DependencyObject InheritanceParent => VisualParent ?? LogicalOwner;
         /* the element a popup's child or a template's root belongs to */
@@ -268,6 +270,9 @@ namespace System.Windows
             w = Math.Max(minW, Math.Min(size.Width, maxW));
             h = Math.Max(minH, Math.Min(size.Height, maxH));
             double x = final.X + m.Left, y = final.Y + m.Top;
+            // stretched, but larger than its place: from the top left, as Silverlight and WPF have it
+            if (ha == HorizontalAlignment.Stretch && w > aw) ha = HorizontalAlignment.Left;
+            if (va == VerticalAlignment.Stretch && h > ah) va = VerticalAlignment.Top;
             if (ha == HorizontalAlignment.Center || ha == HorizontalAlignment.Stretch) x += (aw - w) / 2;
             else if (ha == HorizontalAlignment.Right) x += aw - w;
             if (va == VerticalAlignment.Center || va == VerticalAlignment.Stretch) y += (ah - h) / 2;
@@ -275,13 +280,13 @@ namespace System.Windows
             if (UseLayoutRounding) { x = Math.Round(x); y = Math.Round(y); }
             VisualOffset = new Point(x, y);
             renderSize = new Size(w, h);
-            SetQuiet(ActualWidthProperty, w);
-            SetQuiet(ActualHeightProperty, h);
+            SetQuiet(ActualWidthProperty, RenderSize.Width);
+            SetQuiet(ActualHeightProperty, RenderSize.Height);
             if (lastSize != renderSize)
             {
                 var old = lastSize;
                 lastSize = renderSize;
-                Layout.SizeChanged(this, old, renderSize);
+                Layout.SizeChanged(this, Reported(old), RenderSize);
             }
         }
 
@@ -351,7 +356,8 @@ namespace WinePogue.Phone
                 foreach (var (root, rect) in roots)
                 {
                     root.Measure(new System.Windows.Size(rect.Width, rect.Height));
-                    root.Arrange(rect);
+                    // a popup's child has all the room it wants and is as large as it asks to be
+                    root.Arrange(double.IsInfinity(rect.Width) ? new System.Windows.Rect(0, 0, root.DesiredSize.Width, root.DesiredSize.Height) : rect);
                 }
                 if (resized.Count > 0)
                 {
@@ -369,7 +375,7 @@ namespace WinePogue.Phone
             var r = System.Windows.Application.Current?.RootVisual;
             if (r != null) l.Add((r, new System.Windows.Rect(0, 0, Screen.Width, Screen.Height)));
             foreach (var p in System.Windows.Controls.Primitives.Popup.Open)
-                if (p.Child != null) l.Add((p.Child, new System.Windows.Rect(0, 0, Screen.Width, Screen.Height)));
+                if (p.Child != null) l.Add((p.Child, new System.Windows.Rect(0, 0, double.PositiveInfinity, double.PositiveInfinity)));
             return l;
         }
         // parents first, as Silverlight does
