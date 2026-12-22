@@ -1,0 +1,142 @@
+Subject: twinapi.appcore: HardwareIdentification gives each installation of an app its own id
+
+The id was the same for every app on every computer. Games use it as the device's id (Unity's deviceUniqueIdentifier,
+when the advertising id is off), so to a game's server every player was one device: Dead Trigger 2 would log all of them
+in to a single guest account. It is now random, made when an app first asks and kept in the prefix; nothing of the real
+hardware goes into it. An app that already has data keeps the old id, as its saves may depend on it, unless
+WINE_UWP_HARDWARE_ID=new.
+diff --git a/dlls/twinapi.appcore/hardware_identification.c b/dlls/twinapi.appcore/hardware_identification.c
+--- a/dlls/twinapi.appcore/hardware_identification.c
++++ b/dlls/twinapi.appcore/hardware_identification.c
+@@ -1,5 +1,13 @@
+-/* WinRT Windows.System.Profile.HardwareIdentification (prototype: fixed, fake hardware token) */
++/* WinRT Windows.System.Profile.HardwareIdentification
++ *
++ * The id tells one installation of an app from another. It is random, made the first time an app asks for it and kept in
++ * the prefix (HKCU\\Software\\Wine\\WindowsRuntime\\Packages\\<package name>, value HardwareId): nothing of the computer's
++ * real hardware goes into it. Every app on every computer used to get the same one, legacy_id: an app that saved
++ * something before this keeps that, as it may have tied its data to it (WINE_UWP_HARDWARE_ID=new: it doesn't). */
++#include <stdlib.h>
+ #include "private.h"
++#include "appmodel.h"
++#include "ntsecapi.h"
+ #define WIDL_using_Windows_Storage_Streams
+ #include "roapi.h"
+ #include "robuffer.h"
+@@ -45,11 +53,104 @@
+     return hr;
+ }
+ 
+-/* Id buffer: one entry {type=1 (processor), length=4, 4 bytes}. */
+-static const BYTE id_data[] = { 0x01, 0x00, 0x04, 0x00, 0xde, 0xad, 0xbe, 0xef };
++static const BYTE legacy_id[] = { 0x01, 0x00, 0x04, 0x00, 0xde, 0xad, 0xbe, 0xef };
++
++/* The id is a list of parts of four bytes, a kind of component (processor, memory, disk, network adapter, audio adapter,
++ * BIOS) and two bytes that stand for it. */
++static const BYTE id_components[] = { 1, 2, 3, 3, 4, 5, 9 };
++#define ID_SIZE (ARRAY_SIZE(id_components) * 4)
++
++static CRITICAL_SECTION id_cs;
++static CRITICAL_SECTION_DEBUG id_cs_debug =
++{
++    0, 0, &id_cs,
++    { &id_cs_debug.ProcessLocksList, &id_cs_debug.ProcessLocksList },
++      0, 0, { (DWORD_PTR)(__FILE__ ": id_cs") }
++};
++static CRITICAL_SECTION id_cs = { &id_cs_debug, -1, 0, 0, 0, 0 };
++
++/* whether the app's LocalState or RoamingState has something from before this run */
++static BOOL has_older_data( const WCHAR *family )
++{
++    static const WCHAR *const folders[] = { L"LocalState", L"RoamingState" };
++    WCHAR base[MAX_PATH], path[MAX_PATH + PACKAGE_FAMILY_NAME_MAX_LENGTH + 32];
++    FILETIME start, exit, kernel, user;
++    WIN32_FIND_DATAW data;
++    BOOL found = FALSE;
++    HANDLE find;
++    DWORD len;
++    UINT i;
++
++    len = GetEnvironmentVariableW( L"LOCALAPPDATA", base, ARRAY_SIZE(base) );
++    if (!len || len >= ARRAY_SIZE(base)) return FALSE;
++    if (!GetProcessTimes( GetCurrentProcess(), &start, &exit, &kernel, &user )) return FALSE;
++    for (i = 0; i < ARRAY_SIZE(folders) && !found; i++)
++    {
++        swprintf( path, ARRAY_SIZE(path), L"%s\\Packages\\%s\\%s\\*", base, family, folders[i] );
++        if ((find = FindFirstFileW( path, &data )) == INVALID_HANDLE_VALUE) continue;
++        do
++        {
++            if (wcscmp( data.cFileName, L"." ) && wcscmp( data.cFileName, L".." ) &&
++                CompareFileTime( &data.ftLastWriteTime, &start ) < 0) found = TRUE;
++        } while (!found && FindNextFileW( find, &data ));
++        FindClose( find );
++    }
++    return found;
++}
++
++static UINT32 get_hardware_id( BYTE *id )
++{
++    WCHAR family[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1], name[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1], setting[8], *p;
++    WCHAR path[PACKAGE_FAMILY_NAME_MAX_LENGTH + 64];
++    UINT32 len = ARRAY_SIZE(family);
++    DWORD size = ID_SIZE, type;
++    BOOL want_new;
++    HKEY key;
++    UINT i;
++
++    want_new = GetEnvironmentVariableW( L"WINE_UWP_HARDWARE_ID", setting, ARRAY_SIZE(setting) ) && !wcsicmp( setting, L"new" );
++    if (GetCurrentPackageFamilyName( &len, family )) wcscpy( family, L"wine-pogue" );
++    wcscpy( name, family );
++    if ((p = wcschr( name, '_' ))) *p = 0;
++    swprintf( path, ARRAY_SIZE(path), L"Software\\Wine\\WindowsRuntime\\Packages\\%s", name );
++
++    EnterCriticalSection( &id_cs );
++    if (RegCreateKeyExW( HKEY_CURRENT_USER, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, NULL )) key = NULL;
++    if (key && !RegQueryValueExW( key, L"HardwareId", NULL, &type, id, &size ) && type == REG_BINARY && size && !(size % 4) &&
++        !(want_new && size == sizeof(legacy_id)))
++        goto done;
++
++    if (!want_new && has_older_data( family ))
++    {
++        memcpy( id, legacy_id, sizeof(legacy_id) );
++        size = sizeof(legacy_id);
++    }
++    else
++    {
++        RtlGenRandom( id, ID_SIZE );
++        for (i = 0; i < ARRAY_SIZE(id_components); i++)
++        {
++            id[i * 4] = id_components[i];
++            id[i * 4 + 1] = 0;
++        }
++        size = ID_SIZE;
++    }
++    if (key) RegSetValueExW( key, L"HardwareId", 0, REG_BINARY, id, size );
++done:
++    if (key) RegCloseKey( key );
++    LeaveCriticalSection( &id_cs );
++    return size;
++}
+ 
+ /* ---- IHardwareToken (probed): slot 6 Id, 7 Signature, 8 Certificate, all IBuffer getters ---- */
+-static HRESULT WINAPI token_slot6(struct hw_obj *iface, void **value) { FIXME( "token get_Id\n" ); return make_buffer( sizeof(id_data), value, id_data ); }
++static HRESULT WINAPI token_slot6(struct hw_obj *iface, void **value)
++{
++    BYTE id[ID_SIZE];
++    UINT32 size = get_hardware_id( id );
++
++    TRACE( "iface %p, value %p, %u bytes.\n", iface, value, size );
++    return make_buffer( size, value, id );
++}
+ static HRESULT WINAPI token_slot7(struct hw_obj *iface, void **value) { FIXME( "token get_Signature\n" ); return make_buffer( 32, value, NULL ); }
+ static HRESULT WINAPI token_slot8(struct hw_obj *iface, void **value) { FIXME( "token get_Certificate\n" ); return make_buffer( 8, value, NULL ); }
+ 
+@@ -80,7 +181,7 @@
+ /* ---- statics (IHardwareIdentificationStatics): slot 6 GetPackageSpecificToken(IBuffer *nonce, IHardwareToken **) ---- */
+ static HRESULT WINAPI statics_slot6(struct hw_obj *iface, void *nonce, void **token)
+ {
+-    FIXME( "GetPackageSpecificToken nonce %p -> fake token\n", nonce );
++    TRACE( "nonce %p, token %p.\n", nonce, token );
+     *token = &token_obj;
+     return S_OK;
+ }

@@ -1,0 +1,77 @@
+Subject: msxml3: IXMLHTTPRequest2 sends the whole body, and gives the reply only once
+
+Two mistakes that kept Unity's WWW class (Dead Trigger 2) from talking to its server. It writes a form to a stream and
+passes it to Send() still at its end, where nothing is left to read, so every POST went out empty (400 Bad Request): a
+stream with less left than the length the app gave is now read from its start. And it reads the reply in both
+OnDataAvailable and OnResponseReceived: the stream was rewound between them, so each reply came twice ("notfound" became
+"notfoundnotfound", and the game took an account that doesn't exist for one that does). Both now share the position.
+diff --git a/dlls/msxml3/httprequest2.c b/dlls/msxml3/httprequest2.c
+--- a/dlls/msxml3/httprequest2.c
++++ b/dlls/msxml3/httprequest2.c
+@@ -147,8 +147,8 @@
+     }
+ }
+ 
+-/* the response body, read once through OnDataAvailable and again from the start for OnResponseReceived. As MSXML's own
+- * response stream, Read gives S_FALSE once it can't fill the buffer: readers loop until it does (Forza Horizon 3's
++/* the response body. OnDataAvailable and OnResponseReceived get the same stream, and what was read in the first isn't
++ * there again in the second: Unity's WWW class reads in both, and joins what it gets. As MSXML's own response stream, Read gives S_FALSE once it can't fill the buffer: readers loop until it does (Forza Horizon 3's
+  * logic thread read an empty answer for ever when it got S_OK with nothing read, freezing its menu) */
+ struct response_stream
+ {
+@@ -236,7 +236,7 @@
+     return stream;
+ }
+ 
+-/* a fake Xbox Live answer: headers, then the body (once through OnDataAvailable and again as the whole response) */
++/* a fake Xbox Live answer: headers, then the body */
+ static DWORD CALLBACK deliver_response( void *arg )
+ {
+     struct httprequest2 *request = arg;
+@@ -258,10 +258,7 @@
+         IXMLHTTPRequest2Callback_OnHeadersAvailable( callback, &request->IXMLHTTPRequest2_iface, request->status,
+                                                      request->status_text[0] ? request->status_text : status_text( request->status ) );
+         if (stream && request->response_len)
+-        {
+             IXMLHTTPRequest2Callback_OnDataAvailable( callback, &request->IXMLHTTPRequest2_iface, stream );
+-            if (own) own->pos = 0;
+-        }
+         IXMLHTTPRequest2Callback_OnResponseReceived( callback, &request->IXMLHTTPRequest2_iface, stream );
+         IXMLHTTPRequest2Callback_Release( callback );
+         if (stream) ISequentialStream_Release( stream );
+@@ -444,6 +441,26 @@
+     return deliver_response( request );   /* releases the request */
+ }
+ 
++/* An app may hand over the stream it has just written the body to, still at its end (Unity's WWW class): when fewer bytes
++ * than the app promised are left to read, but the whole stream has enough, the body is read from its start. */
++static void rewind_body( ISequentialStream *body, ULONGLONG length )
++{
++    LARGE_INTEGER zero = {{ 0 }};
++    ULARGE_INTEGER pos;
++    IStream *stream;
++    STATSTG stat;
++
++    if (FAILED(ISequentialStream_QueryInterface( body, &IID_IStream, (void **)&stream ))) return;
++    if (SUCCEEDED(IStream_Stat( stream, &stat, STATFLAG_NONAME )) &&
++        SUCCEEDED(IStream_Seek( stream, zero, STREAM_SEEK_CUR, &pos )) &&
++        stat.cbSize.QuadPart >= length && pos.QuadPart > stat.cbSize.QuadPart - length)
++    {
++        TRACE( "at %I64u of %I64u bytes, reading from the start.\n", pos.QuadPart, stat.cbSize.QuadPart );
++        IStream_Seek( stream, zero, STREAM_SEEK_SET, NULL );
++    }
++    IStream_Release( stream );
++}
++
+ static HRESULT WINAPI httprequest2_Send( IXMLHTTPRequest2 *iface, ISequentialStream *body, ULONGLONG length )
+ {
+     struct httprequest2 *request = impl_from_IXMLHTTPRequest2( iface );
+@@ -456,6 +473,8 @@
+     {
+         size_t max_len = min( length, (size_t)256 << 20 );
+         ULONG read;
++
++        rewind_body( body, length );
+         if ((data = calloc( 1, max_len + 1 )))
+             while (size < max_len && SUCCEEDED(ISequentialStream_Read( body, data + size, min( max_len - size, 1 << 20 ), &read )) && read)
+                 size += read;
