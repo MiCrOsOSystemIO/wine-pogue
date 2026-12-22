@@ -7,7 +7,7 @@ says otherwise) and answer the SDK's C++ interfaces in the game's process: the p
 WINE_UWP_GAMERTAG, stats and achievements are kept on this computer (WINE_UWP_GOG_DIR, default
 ~/.local/share/wine-pogue/gog/<client id>, the offline Steam's file format), local files for IStorage, ICloudStorage does
 nothing, DLC is installed only when its goggame-<id>.info file is next to the game, and other wine-pogue players on the
-network can join the game's lobbies and send it peer-to-peer packets (UDP 47625 discovery and TCP links;
+network can join the game's lobbies and send it peer-to-peer packets (UDP 47641 discovery and TCP links;
 WINE_UWP_GOG_LAN=0 turns that off). The places of the methods in the interfaces' tables differ between SDK versions
 (1.139 to 1.152.11 were read from their DLLs) and are chosen by the version text in the game's own Galaxy DLL. No GOG
 server is contacted.
@@ -60,7 +60,7 @@ diff --git a/dlls/galaxy/galaxy.c b/dlls/galaxy/galaxy.c
 new file mode 100644
 --- /dev/null
 +++ b/dlls/galaxy/galaxy.c
-@@ -0,0 +1,1387 @@
+@@ -0,0 +1,1390 @@
 +/*
 + * An offline GOG Galaxy for games that use the Galaxy SDK. GOG games ship their own Galaxy.dll / Galaxy64.dll, which talks
 + * to the Galaxy client and its service; wine-pogue loads this builtin instead (the load order of galaxy and galaxy64 is
@@ -704,7 +704,8 @@ new file mode 100644
 +    for (i = 0; i < count; i++)
 +    {
 +        s = rows[i].slot[col];
-+        if (remap_user && s >= 0) s = old_user_slot(s);
++        if (remap_user == 1 && s >= 0) s = old_user_slot(s);
++        else if (remap_user == 2 && s >= 0) s = s == 3 ? -1 : s > 3 ? s - 1 : s;   /* 1.128: no result-count filter */
 +        if (s >= 0 && (!arity || s < n)) vt[s] = rows[i].fn;
 +    }
 +    o->vt = vt;
@@ -1324,10 +1325,12 @@ new file mode 100644
 +static INT32 GCALL n_GetPingWith(void *self, GXID_ARG(id)) { return 1; }
 +static void GCALL n_RequestNatTypeDetection(void *self) { gx_event(0x33, NULL, 1, "U", 0, 0, 0, 0, NULL); }   /* no NAT */
 +static UINT32 GCALL n_GetNatType(void *self) { return 0; }
++static UINT32 GCALL n_GetConnectionType(void *self, GXID_ARG(id)) { return 1; }   /* direct */
 +static const struct row net_rows[] = {
 +    SAME("SendP2PPacket", n_Send, 1), SAME("PeekP2PPacket", n_Peek, 2), SAME("IsP2PPacketAvailable", n_IsAvailable, 3),
 +    SAME("ReadP2PPacket", n_Read, 4), SAME("PopP2PPacket", n_Pop, 5), SAME("GetPingWith", n_GetPingWith, 6),
 +    SAME("RequestNatTypeDetection", n_RequestNatTypeDetection, 7), SAME("GetNatType", n_GetNatType, 8),
++    SAME("GetConnectionType", n_GetConnectionType, 9),
 +};
 +
 +/* chat, custom networking and telemetry do nothing */
@@ -1366,8 +1369,8 @@ new file mode 100644
 +        fill_ex(&apps_obj, apps_vt, apps_rows, ARRAY_SIZE(apps_rows), 0, ar_apps, ARRAY_SIZE(ar_apps), 0);
 +        fill_ex(&storage_obj, storage_vt, storage_rows, ARRAY_SIZE(storage_rows), 0, ar_storage, ARRAY_SIZE(ar_storage), 0);
 +        fill(&cloud_obj, cloud_vt, cloud_rows, ARRAY_SIZE(cloud_rows), 0);
-+        fill_ex(&mm_obj, mm_vt, NULL, 0, 0, ar_mm, ARRAY_SIZE(ar_mm), 0);       /* its methods are not known: answered, without lobbies */
-+        fill_ex(&net_obj, net_vt, NULL, 0, 0, ar_net, ARRAY_SIZE(ar_net), 0);
++        fill_ex(&mm_obj, mm_vt, mm_rows, ARRAY_SIZE(mm_rows), 0, ar_mm, ARRAY_SIZE(ar_mm), 2);
++        fill_ex(&net_obj, net_vt, net_rows, ARRAY_SIZE(net_rows), 0, ar_net, ARRAY_SIZE(ar_net), 0);
 +    }
 +    else
 +    {
@@ -1493,7 +1496,7 @@ new file mode 100644
 + * Other wine-pogue players on the local network, for games that use the Galaxy SDK: their lobbies and peer-to-peer
 + * packets. Nothing leaves the local network; WINE_UWP_GOG_LAN=0 turns it off.
 + *
-+ * Discovery: each player broadcasts a small UDP packet (port 47625) every 2 seconds, and answers a "who is there" packet
++ * Discovery: each player broadcasts a small UDP packet (port 47641) every 2 seconds, and answers a "who is there" packet
 + * at once; it tells the Galaxy ID, name, game (a hash of the client ID) and the TCP port the player listens on. The rest
 + * goes over TCP, one link between two players, as frames (a length, a type, the contents). A lobby belongs to the player
 + * who made it: members tell the owner what they change, the owner sends the whole state of the lobby to its members
@@ -1509,7 +1512,7 @@ new file mode 100644
 +
 +WINE_DEFAULT_DEBUG_CHANNEL(galaxy);
 +
-+#define DISCOVERY_PORT 47625
++#define DISCOVERY_PORT 47641
 +#define BEACON_MAGIC 0x314c4757   /* "WGL1" */
 +#define MAX_FRAME (4 * 1024 * 1024)
 +#define PEER_TIMEOUT 8000
