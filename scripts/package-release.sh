@@ -30,6 +30,13 @@ if [ "$WITH_ARM64" = 1 ]; then
     [ -f "$ntdll" ] || die "no aarch64 build in $ARM64/wine-root: run scripts/build-wine-arm64.sh (or leave it out with --no-arm64)"
     grep -qaF "wine-$RELEASE_VERSION" "$ntdll" || die "the aarch64 build is not wine-$RELEASE_VERSION: run scripts/build-wine-arm64.sh after scripts/build-wine.sh"
 fi
+# webengine/ and the DLLs that start it belong together: the build puts it in as it ends, so other scripts now mean older DLLs
+same_webengine() {   # same_webengine USR_LOCAL SCRIPT
+    cmp -s <(cd "$REPO/webengine" && sha256sum -- *.js) <(cd "$1/share/wine/webengine" 2>/dev/null && sha256sum -- *.js) ||
+        die "webengine/ has changed since the build in $1: run $2"
+}
+same_webengine "$WINE_ROOT" scripts/build-wine.sh
+[ "$WITH_ARM64" = 0 ] || same_webengine "$ARM64/wine-root/usr/local" scripts/build-wine-arm64.sh
 read -r VKD3D_DIR WINEDLL_DIR < <(find_components) || die "component DLLs not found: install $GE_PROTON_VERSION or set GE_PROTON"
 read -r VKD3D32_DIR WINEDLL32_DIR < <(find_components32) || die "32-bit component DLLs not found: install $GE_PROTON_VERSION or set GE_PROTON"
 
