@@ -1,0 +1,1405 @@
+Subject: dpnhupnp, dpnet, dpwsockx: UPnP port forwarding for hosted sessions
+
+The DirectPlay NAT helper (dpnhupnp) now does what its name says: it looks for the router on the local network (SSDP search to the multicast group and to the default gateways), reads its description, and maps the ports a game registers with the router's WANIPConnection / WANPPPConnection service (AddPortMapping, another external port when the router says the port is taken unless the game asked for fixed ports, leases that are renewed while the ports stay registered, DeletePortMapping when they are deregistered or the helper is closed). GetCaps, GetRegisteredAddresses (public address and port, lease time left), QueryAddress and the alert event / completion port work with what the router answered; the work is done by a thread so the calls return at once. With no router that answers there is no gateway and no public address, as before. dpnhpast (PAST, the protocol of a Windows computer sharing its connection) stays without a gateway, since there is no such computer to ask. GetRegisteredAddresses is declared as it is in the real header (the handle is passed by value), and both helpers register their COM classes.
+
+DirectPlay 8 sessions (dpnet) and DirectPlay 1-7 hosts (dpwsockx) use the helper themselves when they listen, so players outside the local network can join the host.
+diff --git a/include/dpnathlp.h b/include/dpnathlp.h
+--- a/include/dpnathlp.h
++++ b/include/dpnathlp.h
+@@ -133,11 +133,11 @@
+                               DWORD dwFlags) PURE;
+ 
+    STDMETHOD(GetRegisteredAddresses) (THIS_
+-                              PDPNHHANDLE hRegisteredPorts,
++                              DPNHHANDLE hRegisteredPorts,
+                               PSOCKADDR paPublicAddresses,
+-                              const DWORD *dwAddressSize,
+-                              const DWORD *dwAddressFlags,
+-                              const DWORD *dwRemaining,
++                              DWORD *pdwPublicAddressesSize,
++                              DWORD *pdwAddressTypeFlags,
++                              DWORD *pdwLeaseTimeRemaining,
+                               DWORD dwFlags) PURE;
+ 
+    STDMETHOD(DeregisterPorts)(THIS_
+diff --git a/dlls/dpnhupnp/main.c b/dlls/dpnhupnp/main.c
+--- a/dlls/dpnhupnp/main.c
++++ b/dlls/dpnhupnp/main.c
+@@ -18,16 +18,25 @@
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
+ 
+-/* The helper that asks a router to open ports for a game. A session on a LAN does not need one, so this one
+- * reports that there is no gateway and no local firewall: ports are "registered" (the game keeps its own
+- * addresses), no public address is ever available and queries find no mapping. */
++/* The helper that asks a router to open ports for a game, by UPnP: the router (an Internet Gateway Device) is
++ * looked for with SSDP on the local network, its description is read over HTTP, and the ports of a game are
++ * mapped to this computer with the WANIPConnection / WANPPPConnection service (AddPortMapping, kept alive
++ * until the ports are deregistered, DeletePortMapping at the end). Only the local network is spoken to: no
++ * router, or a router with UPnP switched off, means no gateway and no public address, as on any LAN.
++ * A worker thread does the network work; the calls of the game return at once, and an alert (event or
++ * completion port) says when the answer changed. */
+ 
+ #include <stdarg.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
+ 
+ #define COBJMACROS
+ #include "windef.h"
+ #include "winbase.h"
+ #include "winsock2.h"
++#include "ws2tcpip.h"
++#include "iphlpapi.h"
+ #include "initguid.h"
+ #include "objbase.h"
+ /* the header declares it without WINAPI */
+@@ -38,15 +47,52 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(dpnhupnp);
+ 
++#define MAX_MAPPINGS 64
++#define MAX_PORTS 8
++#define SSDP_ADDR "239.255.255.250"
++#define SSDP_PORT 1900
++
++struct mapping
++{
++    DPNHHANDLE handle;
++    DWORD flags;                    /* DPNHREGISTERPORTS_* */
++    DWORD count;
++    struct sockaddr_in local[MAX_PORTS];
++    USHORT ext[MAX_PORTS];          /* the port on the router once mapped */
++    DWORD lease_ms;                 /* asked for: 0 for as long as it is registered */
++    ULONGLONG expiry;               /* when the router forgets the mapping (0 never) */
++    BOOL permanent;                 /* the router only does mappings that stay until deleted */
++    enum { M_PENDING, M_MAPPED, M_FAILED } state;
++    BOOL remove;
++};
++
++struct gateway
++{
++    BOOL found;
++    char host[64];
++    WORD port;
++    char control[256];
++    char type[96];
++    struct in_addr local;           /* this computer's address as the router sees it */
++    struct in_addr external;        /* the router's public address, if it has one */
++};
++
+ struct nat_helper
+ {
+     IDirectPlayNATHelp IDirectPlayNATHelp_iface;
+     LONG ref;
+     BOOL initialized;
+-    DWORD ports;
++    DWORD init_flags;
++    CRITICAL_SECTION cs;
+     DPNHHANDLE next_handle;
+-    DPNHHANDLE handles[64];
++    struct mapping *maps[MAX_MAPPINGS];
++    struct gateway gw;
++    BOOL discovered;                /* a search for a router has finished */
++    BOOL changed;                   /* addresses changed since the application was told */
+     HANDLE alert_event;
++    HANDLE alert_port;
++    DWORD alert_key;
++    HANDLE thread, wake, stop, discovered_event;
+ };
+ 
+ static LONG object_count;
+@@ -56,6 +102,515 @@
+     return CONTAINING_RECORD(iface, struct nat_helper, IDirectPlayNATHelp_iface);
+ }
+ 
++/* ---- small HTTP and XML helpers ---- */
++
++static SOCKET connect_to( const char *host, WORD port, int timeout_ms )
++{
++    struct sockaddr_in sa = { 0 };
++    SOCKET s;
++    u_long nb = 1;
++    fd_set wr;
++    struct timeval tv;
++    DWORD to = timeout_ms;
++
++    sa.sin_family = AF_INET;
++    sa.sin_port = htons( port );
++    sa.sin_addr.s_addr = inet_addr( host );
++    if (sa.sin_addr.s_addr == INADDR_NONE) return INVALID_SOCKET;
++    s = socket( AF_INET, SOCK_STREAM, IPPROTO_TCP );
++    if (s == INVALID_SOCKET) return s;
++    ioctlsocket( s, FIONBIO, &nb );
++    connect( s, (struct sockaddr *)&sa, sizeof(sa) );
++    FD_ZERO( &wr );
++    FD_SET( s, &wr );
++    tv.tv_sec = timeout_ms / 1000; tv.tv_usec = ( timeout_ms % 1000 ) * 1000;
++    if (select( 0, NULL, &wr, NULL, &tv ) != 1)
++    {
++        closesocket( s );
++        return INVALID_SOCKET;
++    }
++    nb = 0;
++    ioctlsocket( s, FIONBIO, &nb );
++    setsockopt( s, SOL_SOCKET, SO_RCVTIMEO, (char *)&to, sizeof(to) );
++    setsockopt( s, SOL_SOCKET, SO_SNDTIMEO, (char *)&to, sizeof(to) );
++    return s;
++}
++
++/* sends a request and returns the whole answer (until the router closes) as a string; NULL on failure */
++static char *http_exchange( const char *host, WORD port, const char *request, int len, int *status, struct in_addr *local )
++{
++    SOCKET s = connect_to( host, port, 3000 );
++    char *buf = NULL;
++    int cap = 0, used = 0, n;
++
++    if (s == INVALID_SOCKET) return NULL;
++    if (local)
++    {
++        struct sockaddr_in sa;
++        int sl = sizeof(sa);
++        if (!getsockname( s, (struct sockaddr *)&sa, &sl )) *local = sa.sin_addr;
++    }
++    if (send( s, request, len, 0 ) != len) goto done;
++    for (;;)
++    {
++        if (cap - used < 1025)
++        {
++            char *nb;
++            if (cap > 1 << 20) break;
++            cap = cap ? cap * 2 : 4096;
++            nb = realloc( buf, cap );
++            if (!nb) { free( buf ); buf = NULL; goto done; }
++            buf = nb;
++        }
++        n = recv( s, buf + used, cap - used - 1, 0 );
++        if (n <= 0) break;
++        used += n;
++    }
++    if (!buf || used < 12) { free( buf ); buf = NULL; goto done; }
++    buf[used] = 0;
++    if (status) *status = atoi( buf + 9 );
++done:
++    closesocket( s );
++    return buf;
++}
++
++/* the text between <tag> and </tag>, searched from start; *next is where the search goes on */
++static BOOL xml_text( const char *xml, const char *tag, char *out, size_t size, const char **next )
++{
++    char open[64], close[64];
++    const char *a, *b;
++    size_t n;
++
++    snprintf( open, sizeof(open), "<%s>", tag );
++    snprintf( close, sizeof(close), "</%s>", tag );
++    if (!( a = strstr( xml, open ) )) return FALSE;
++    a += strlen( open );
++    if (!( b = strstr( a, close ) )) return FALSE;
++    n = b - a;
++    if (n >= size) n = size - 1;
++    memcpy( out, a, n );
++    out[n] = 0;
++    if (next) *next = b + strlen( close );
++    return TRUE;
++}
++
++/* splits http://host:port/path */
++static BOOL split_url( const char *url, char *host, size_t hsize, WORD *port, char *path, size_t psize )
++{
++    const char *p, *slash, *colon;
++    size_t n;
++
++    if (_strnicmp( url, "http://", 7 )) return FALSE;
++    p = url + 7;
++    slash = strchr( p, '/' );
++    if (!slash) slash = p + strlen( p );
++    colon = memchr( p, ':', slash - p );
++    n = ( colon ? colon : slash ) - p;
++    if (!n || n >= hsize) return FALSE;
++    memcpy( host, p, n );
++    host[n] = 0;
++    *port = colon ? atoi( colon + 1 ) : 80;
++    snprintf( path, psize, "%s", *slash ? slash : "/" );
++    return TRUE;
++}
++
++/* ---- finding the router ---- */
++
++static BOOL read_description( const char *url, struct gateway *gw )
++{
++    char host[64], path[256], req[600], base[256] = "", ctl[256], type[96], *resp;
++    const char *svc, *next;
++    WORD port;
++    int status = 0;
++    struct in_addr local = { 0 };
++
++    if (!split_url( url, host, sizeof(host), &port, path, sizeof(path) )) return FALSE;
++    snprintf( req, sizeof(req), "GET %s HTTP/1.0\r\nHost: %s:%u\r\nConnection: close\r\n\r\n", path, host, port );
++    resp = http_exchange( host, port, req, strlen( req ), &status, &local );
++    if (!resp || status != 200) { free( resp ); return FALSE; }
++
++    xml_text( resp, "URLBase", base, sizeof(base), NULL );
++    for (svc = resp; ( svc = strstr( svc, "<service>" ) ); svc = next)
++    {
++        const char *end = strstr( svc, "</service>" );
++        char block[1024];
++        size_t n = end ? end - svc : strlen( svc );
++        if (n >= sizeof(block)) n = sizeof(block) - 1;
++        memcpy( block, svc, n );
++        block[n] = 0;
++        next = svc + 9;
++        if (!xml_text( block, "serviceType", type, sizeof(type), NULL )) continue;
++        if (!strstr( type, ":WANIPConnection:" ) && !strstr( type, ":WANPPPConnection:" )) continue;
++        if (!xml_text( block, "controlURL", ctl, sizeof(ctl), NULL )) continue;
++
++        if (!_strnicmp( ctl, "http://", 7 ))
++        {
++            if (!split_url( ctl, gw->host, sizeof(gw->host), &gw->port, gw->control, sizeof(gw->control) )) continue;
++        }
++        else
++        {
++            const char *b = base[0] ? base : NULL;
++            char bhost[64], bpath[256];
++            WORD bport;
++            if (b && split_url( b, bhost, sizeof(bhost), &bport, bpath, sizeof(bpath) ))
++                { snprintf( gw->host, sizeof(gw->host), "%s", bhost ); gw->port = bport; }
++            else { snprintf( gw->host, sizeof(gw->host), "%s", host ); gw->port = port; }
++            if (ctl[0] == '/') snprintf( gw->control, sizeof(gw->control), "%s", ctl );
++            else
++            {
++                char *slash;
++                snprintf( gw->control, sizeof(gw->control), "%s", path );
++                slash = strrchr( gw->control, '/' );
++                snprintf( slash ? slash + 1 : gw->control, sizeof(gw->control) - ( slash ? slash + 1 - gw->control : 0 ), "%s", ctl );
++            }
++        }
++        snprintf( gw->type, sizeof(gw->type), "%s", type );
++        gw->local = local;
++        gw->found = TRUE;
++        free( resp );
++        return TRUE;
++    }
++    free( resp );
++    return FALSE;
++}
++
++/* where a search goes: the multicast group, the default gateways of this computer (some networks do not pass
++ * multicast to the router, which answers a direct search all the same), and the address in
++ * WINE_DPNH_SSDP_ADDR if there is one */
++static int search_targets( struct sockaddr_in *out, int max )
++{
++    int n = 0;
++    ULONG size = 16384;
++    IP_ADAPTER_ADDRESSES *aa = malloc( size ), *a;
++    char env[64];
++
++    out[n].sin_family = AF_INET;
++    out[n].sin_port = htons( SSDP_PORT );
++    out[n++].sin_addr.s_addr = inet_addr( SSDP_ADDR );
++    if (GetEnvironmentVariableA( "WINE_DPNH_SSDP_ADDR", env, sizeof(env) ) && n < max)
++    {
++        out[n].sin_family = AF_INET;
++        out[n].sin_port = htons( SSDP_PORT );
++        out[n++].sin_addr.s_addr = inet_addr( env );
++    }
++    if (aa && GetAdaptersAddresses( AF_INET, GAA_FLAG_INCLUDE_GATEWAYS, NULL, aa, &size ) == NO_ERROR)
++    {
++        for (a = aa; a; a = a->Next)
++        {
++            IP_ADAPTER_GATEWAY_ADDRESS_LH *g;
++            for (g = a->FirstGatewayAddress; g && n < max; g = g->Next)
++            {
++                struct sockaddr_in *sa = (struct sockaddr_in *)g->Address.lpSockaddr;
++                if (!sa || sa->sin_family != AF_INET) continue;
++                out[n] = *sa;
++                out[n++].sin_port = htons( SSDP_PORT );
++            }
++        }
++    }
++    free( aa );
++    return n;
++}
++
++static BOOL ssdp_search( struct gateway *gw, HANDLE stop )
++{
++    static const char *types[] = { "urn:schemas-upnp-org:device:InternetGatewayDevice:1",
++                                   "urn:schemas-upnp-org:device:InternetGatewayDevice:2",
++                                   "upnp:rootdevice" };
++    SOCKET s = socket( AF_INET, SOCK_DGRAM, IPPROTO_UDP );
++    struct sockaddr_in dest[8];
++    DWORD to = 800;
++    int t, i, d, ndest, ttl = 2;
++    BOOL ok = FALSE;
++
++    if (s == INVALID_SOCKET) return FALSE;
++    setsockopt( s, SOL_SOCKET, SO_RCVTIMEO, (char *)&to, sizeof(to) );
++    setsockopt( s, IPPROTO_IP, IP_MULTICAST_TTL, (char *)&ttl, sizeof(ttl) );
++    ndest = search_targets( dest, ARRAY_SIZE(dest) );
++
++    for (t = 0; t < ARRAY_SIZE(types) && !ok && WaitForSingleObject( stop, 0 ); t++)
++    {
++        for (d = 0; d < ndest; d++)
++        {
++            char req[400];
++            int len = snprintf( req, sizeof(req), "M-SEARCH * HTTP/1.1\r\nHOST: %s:%d\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: %s\r\n\r\n",
++                                SSDP_ADDR, SSDP_PORT, types[t] );
++            sendto( s, req, len, 0, (struct sockaddr *)&dest[d], sizeof(dest[d]) );
++        }
++        for (i = 0; i < 8 && !ok && WaitForSingleObject( stop, 0 ); i++)
++        {
++            char resp[1500], *loc;
++            int n = recv( s, resp, sizeof(resp) - 1, 0 );
++            if (n <= 0) break;
++            resp[n] = 0;
++            for (loc = resp; *loc; loc++)
++                if (!_strnicmp( loc, "\nlocation:", 10 ))
++                {
++                    char url[256], *e;
++                    loc += 10;
++                    while (*loc == ' ') loc++;
++                    snprintf( url, sizeof(url), "%s", loc );
++                    if (( e = strpbrk( url, "\r\n" ) )) *e = 0;
++                    ok = read_description( url, gw );
++                    TRACE( "answer from %s: %d\n", debugstr_a( url ), ok );
++                    break;
++                }
++        }
++    }
++    closesocket( s );
++    return ok;
++}
++
++/* ---- talking to the router ---- */
++
++/* one SOAP action; returns the UPnP error code (0 success, -1 no answer); the answer's text goes to *answer */
++static int soap_call( const struct gateway *gw, const char *action, const char *args, char **answer )
++{
++    char *body = malloc( 600 + strlen( args ) ), *req, *resp;
++    int len, status = 0, code = -1;
++
++    if (answer) *answer = NULL;
++    if (!body) return -1;
++    len = sprintf( body, "<?xml version=\"1.0\"?>\r\n<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
++                   "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:%s xmlns:u=\"%s\">%s</u:%s>"
++                   "</s:Body></s:Envelope>\r\n", action, gw->type, args, action );
++    req = malloc( len + 700 );
++    if (!req) { free( body ); return -1; }
++    len = sprintf( req, "POST %s HTTP/1.0\r\nHOST: %s:%u\r\nContent-Type: text/xml; charset=\"utf-8\"\r\nContent-Length: %d\r\n"
++                   "SOAPACTION: \"%s#%s\"\r\nConnection: close\r\n\r\n%s", gw->control, gw->host, gw->port,
++                   (int)strlen( body ), gw->type, action, body );
++    resp = http_exchange( gw->host, gw->port, req, len, &status, NULL );
++    free( body );
++    free( req );
++    if (!resp) return -1;
++    if (status == 200) code = 0;
++    else
++    {
++        char c[16];
++        code = xml_text( resp, "errorCode", c, sizeof(c), NULL ) ? atoi( c ) : 500;
++    }
++    TRACE( "%s -> %d\n", action, code );
++    if (answer) *answer = resp; else free( resp );
++    return code;
++}
++
++static BOOL private_address( struct in_addr a )
++{
++    DWORD h = ntohl( a.s_addr );
++    return !h || ( h >> 24 ) == 10 || ( h >> 20 ) == 0xac1 || ( h >> 16 ) == 0xc0a8 || ( h >> 16 ) == 0xa9fe ||
++           ( h >> 24 ) == 127 || ( h >> 22 ) == 0x191;      /* 100.64.0.0/10 (carrier grade NAT) */
++}
++
++static BOOL fetch_external( struct nat_helper *This, struct gateway *gw )
++{
++    char *ans, ip[32];
++    struct in_addr a;
++
++    if (soap_call( gw, "GetExternalIPAddress", "", &ans )) { free( ans ); return FALSE; }
++    if (!xml_text( ans, "NewExternalIPAddress", ip, sizeof(ip), NULL )) { free( ans ); return FALSE; }
++    free( ans );
++    a.s_addr = inet_addr( ip );
++    if (a.s_addr == INADDR_NONE) return FALSE;
++    gw->external = a;
++    return TRUE;
++}
++
++static const char *protocol_of( DWORD flags ) { return ( flags & DPNHREGISTERPORTS_TCP ) ? "TCP" : "UDP"; }
++
++static int add_mapping( const struct gateway *gw, struct in_addr local, USHORT lport, USHORT eport, DWORD flags, DWORD lease_s )
++{
++    char args[700];
++
++    snprintf( args, sizeof(args), "<NewRemoteHost></NewRemoteHost><NewExternalPort>%u</NewExternalPort><NewProtocol>%s</NewProtocol>"
++              "<NewInternalPort>%u</NewInternalPort><NewInternalClient>%s</NewInternalClient><NewEnabled>1</NewEnabled>"
++              "<NewPortMappingDescription>DirectPlay game</NewPortMappingDescription><NewLeaseDuration>%lu</NewLeaseDuration>",
++              eport, protocol_of( flags ), lport, inet_ntoa( local ), lease_s );
++    return soap_call( gw, "AddPortMapping", args, NULL );
++}
++
++static void delete_mapping( const struct gateway *gw, USHORT eport, DWORD flags )
++{
++    char args[200];
++    snprintf( args, sizeof(args), "<NewRemoteHost></NewRemoteHost><NewExternalPort>%u</NewExternalPort><NewProtocol>%s</NewProtocol>",
++              eport, protocol_of( flags ) );
++    soap_call( gw, "DeletePortMapping", args, NULL );
++}
++
++static void alert( struct nat_helper *This )
++{
++    This->changed = TRUE;
++    if (This->alert_event) SetEvent( This->alert_event );
++    if (This->alert_port) PostQueuedCompletionStatus( This->alert_port, 0, This->alert_key, NULL );
++}
++
++/* maps (or renews) one registration; called by the worker with no lock held */
++static void do_map( struct nat_helper *This, struct mapping *m, struct gateway *gw )
++{
++    DWORD i, lease_s = m->lease_ms ? ( m->lease_ms + 999 ) / 1000 : 0;
++    BOOL renew = m->state == M_MAPPED;
++    int code = 0;
++
++    for (i = 0; i < m->count && !code; i++)
++    {
++        USHORT lport = ntohs( m->local[i].sin_port ), eport = renew ? m->ext[i] : lport;
++        int tries;
++
++        for (tries = 0; tries < 8; tries++)
++        {
++            code = add_mapping( gw, gw->local, lport, eport, m->flags, m->permanent ? 0 : lease_s );
++            if (code == 725 || ( code == 402 && lease_s )) { m->permanent = TRUE; continue; }   /* only permanent leases */
++            if (code != 718 && code != 724 && code != 727) break;                          /* port taken: try another */
++            if (m->flags & DPNHREGISTERPORTS_FIXEDPORTS) break;
++            eport = 20000 + ( GetTickCount() + tries * 7919 ) % 40000;
++        }
++        if (!code) m->ext[i] = eport;
++    }
++    if (code)
++    {
++        if (!renew) m->state = M_FAILED;
++        while (i-- > 0) if (!renew && m->ext[i]) { delete_mapping( gw, m->ext[i], m->flags ); m->ext[i] = 0; }
++        return;
++    }
++    m->state = M_MAPPED;
++    m->expiry = ( m->permanent || !lease_s ) ? 0 : GetTickCount64() + (ULONGLONG)lease_s * 1000;
++}
++
++static DWORD WINAPI worker( void *param )
++{
++    struct nat_helper *This = param;
++    ULONGLONG last_ext = 0;
++    HANDLE waits[2] = { This->stop, This->wake };
++    WSADATA wsa;
++    BOOL again = FALSE;
++
++    WSAStartup( MAKEWORD(2, 2), &wsa );
++    for (;;)
++    {
++        struct gateway gw;
++        unsigned int i;
++        BOOL searched = FALSE;
++
++        EnterCriticalSection( &This->cs );
++        gw = This->gw;
++        searched = This->discovered;
++        LeaveCriticalSection( &This->cs );
++
++        if (!searched && !( This->init_flags & DPNHINITIALIZE_DISABLEGATEWAYSUPPORT ))
++        {
++            struct gateway found = { 0 };
++            BOOL ok = ssdp_search( &found, This->stop );
++            TRACE( "router search: %s (%s:%u %s)\n", ok ? "found" : "none", found.host, found.port, found.control );
++            if (ok) fetch_external( This, &found );
++            EnterCriticalSection( &This->cs );
++            This->gw = found;
++            This->discovered = TRUE;
++            gw = found;
++            if (ok) alert( This );
++            LeaveCriticalSection( &This->cs );
++            SetEvent( This->discovered_event );
++        }
++        else if (!searched)
++        {
++            EnterCriticalSection( &This->cs );
++            This->discovered = TRUE;
++            LeaveCriticalSection( &This->cs );
++            SetEvent( This->discovered_event );
++        }
++
++        if (gw.found)
++        {
++            ULONGLONG now = GetTickCount64();
++
++            if (now - last_ext > 60000)
++            {
++                struct in_addr old = gw.external;
++                last_ext = now;
++                if (fetch_external( This, &gw ) && gw.external.s_addr != old.s_addr)
++                {
++                    EnterCriticalSection( &This->cs );
++                    This->gw.external = gw.external;
++                    alert( This );
++                    LeaveCriticalSection( &This->cs );
++                }
++            }
++            for (i = 0; i < MAX_MAPPINGS; i++)
++            {
++                struct mapping copy, *m;
++                BOOL work = FALSE, drop = FALSE;
++
++                EnterCriticalSection( &This->cs );
++                m = This->maps[i];
++                if (m)
++                {
++                    copy = *m;
++                    drop = m->remove;
++                    work = !drop && ( m->state == M_PENDING ||
++                           ( m->state == M_MAPPED && m->expiry && now + m->lease_ms / 5 + 2000 >= m->expiry ) );
++                }
++                LeaveCriticalSection( &This->cs );
++                if (!m) continue;
++                if (drop)
++                {
++                    DWORD k;
++                    if (copy.state == M_MAPPED) for (k = 0; k < copy.count; k++) delete_mapping( &gw, copy.ext[k], copy.flags );
++                    EnterCriticalSection( &This->cs );
++                    free( This->maps[i] );
++                    This->maps[i] = NULL;
++                    LeaveCriticalSection( &This->cs );
++                    continue;
++                }
++                if (!work) continue;
++                do_map( This, &copy, &gw );
++                EnterCriticalSection( &This->cs );
++                if (This->maps[i] == m && !m->remove)
++                {
++                    BOOL was = m->state;
++                    *m = copy;
++                    if (was != m->state || was == M_PENDING) alert( This );
++                }
++                LeaveCriticalSection( &This->cs );
++            }
++        }
++        else
++        {
++            /* no router: registrations that were asked for stay without a mapping */
++            EnterCriticalSection( &This->cs );
++            for (i = 0; i < MAX_MAPPINGS; i++)
++                if (This->maps[i] && This->maps[i]->remove) { free( This->maps[i] ); This->maps[i] = NULL; }
++            LeaveCriticalSection( &This->cs );
++        }
++
++        switch (WaitForMultipleObjects( 2, waits, FALSE, gw.found ? 5000 : 30000 ))
++        {
++        case WAIT_OBJECT_0:
++        {
++            /* closing: take the mappings away from the router */
++            unsigned int k;
++            for (k = 0; k < MAX_MAPPINGS; k++)
++            {
++                struct mapping *m = This->maps[k];
++                DWORD j;
++                if (m && m->state == M_MAPPED && gw.found)
++                    for (j = 0; j < m->count; j++) delete_mapping( &gw, m->ext[j], m->flags );
++            }
++            WSACleanup();
++            return 0;
++        }
++        default:
++            /* a gateway that was not found is looked for again now and then (a router may start later) */
++            if (!gw.found && !again)
++            {
++                again = TRUE;
++            }
++            EnterCriticalSection( &This->cs );
++            if (!This->gw.found && again && !( This->init_flags & DPNHINITIALIZE_DISABLEGATEWAYSUPPORT )) This->discovered = FALSE;
++            LeaveCriticalSection( &This->cs );
++            break;
++        }
++    }
++}
++
++/* ---- the interface ---- */
++
+ static HRESULT WINAPI nat_QueryInterface(IDirectPlayNATHelp *iface, REFIID riid, void **ret)
+ {
+     TRACE("(%p, %s, %p)\n", iface, debugstr_guid(riid), ret);
+@@ -77,6 +632,16 @@
+     return InterlockedIncrement(&This->ref);
+ }
+ 
++static void stop_worker(struct nat_helper *This)
++{
++    if (!This->thread) return;
++    SetEvent(This->stop);
++    WaitForSingleObject(This->thread, 15000);
++    CloseHandle(This->thread);
++    This->thread = NULL;
++    CloseHandle(This->stop); CloseHandle(This->wake); CloseHandle(This->discovered_event);
++}
++
+ static ULONG WINAPI nat_Release(IDirectPlayNATHelp *iface)
+ {
+     struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
+@@ -84,6 +649,10 @@
+ 
+     if (!ref)
+     {
++        unsigned int i;
++        stop_worker(This);
++        for (i = 0; i < MAX_MAPPINGS; i++) free(This->maps[i]);
++        DeleteCriticalSection(&This->cs);
+         free(This);
+         InterlockedDecrement(&object_count);
+     }
+@@ -99,6 +668,14 @@
+     if (flags & ~(DPNHINITIALIZE_DISABLEGATEWAYSUPPORT | DPNHINITIALIZE_DISABLELOCALFIREWALLSUPPORT))
+         return DPNHERR_INVALIDFLAGS;
+     if (This->initialized) return DPNHERR_ALREADYINITIALIZED;
++    This->init_flags = flags;
++    This->discovered = FALSE;
++    memset(&This->gw, 0, sizeof(This->gw));
++    This->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
++    This->wake = CreateEventW(NULL, FALSE, FALSE, NULL);
++    This->discovered_event = CreateEventW(NULL, TRUE, FALSE, NULL);
++    This->thread = CreateThread(NULL, 0, worker, This, 0, NULL);
++    if (!This->thread) return DPNHERR_OUTOFMEMORY;
+     This->initialized = TRUE;
+     return DPNH_OK;
+ }
+@@ -106,20 +683,28 @@
+ static HRESULT WINAPI nat_Close(IDirectPlayNATHelp *iface, DWORD flags)
+ {
+     struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++    unsigned int i;
+ 
+     TRACE("(%p, %#lx)\n", iface, flags);
+ 
+     if (flags) return DPNHERR_INVALIDFLAGS;
+     if (!This->initialized) return DPNHERR_NOTINITIALIZED;
++    stop_worker(This);
++    EnterCriticalSection(&This->cs);
+     This->initialized = FALSE;
+-    This->ports = 0;
+-    memset(This->handles, 0, sizeof(This->handles));
++    for (i = 0; i < MAX_MAPPINGS; i++) { free(This->maps[i]); This->maps[i] = NULL; }
++    memset(&This->gw, 0, sizeof(This->gw));
++    LeaveCriticalSection(&This->cs);
+     return DPNH_OK;
+ }
+ 
+ static HRESULT WINAPI nat_GetCaps(IDirectPlayNATHelp *iface, DPNHCAPS *caps, DWORD flags)
+ {
+     struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++    unsigned int i;
++    ULONGLONG now = GetTickCount64(), min_left = ~0ull;
++    DWORD ports = 0;
++    HRESULT hr = DPNH_OK;
+ 
+     TRACE("(%p, %p, %#lx)\n", iface, caps, flags);
+ 
+@@ -128,85 +713,168 @@
+     if (flags & ~DPNHGETCAPS_UPDATESERVERSTATUS) return DPNHERR_INVALIDFLAGS;
+     if (!This->initialized) return DPNHERR_NOTINITIALIZED;
+ 
++    /* the first answer waits for the search for a router to finish */
++    if (!( This->init_flags & DPNHINITIALIZE_DISABLEGATEWAYSUPPORT ) && ( flags & DPNHGETCAPS_UPDATESERVERSTATUS ))
++        WaitForSingleObject(This->discovered_event, 8000);
++
++    EnterCriticalSection(&This->cs);
+     caps->dwFlags = 0;
+-    caps->dwNumRegisteredPorts = This->ports;
+-    caps->dwMinLeaseTimeRemaining = 0;
+-    caps->dwRecommendedGetCapsInterval = 0;
+-    return DPNH_OK;
++    if (This->gw.found)
++    {
++        caps->dwFlags |= DPNHCAPSFLAG_GATEWAYPRESENT | DPNHCAPSFLAG_NOTALLSUPPORTACTIVENOTIFY;
++        if (This->gw.external.s_addr && !private_address(This->gw.external)) caps->dwFlags |= DPNHCAPSFLAG_PUBLICADDRESSAVAILABLE;
++    }
++    for (i = 0; i < MAX_MAPPINGS; i++)
++    {
++        struct mapping *m = This->maps[i];
++        if (!m || m->remove) continue;
++        ports += m->count;
++        if (m->state == M_MAPPED && m->expiry)
++        {
++            ULONGLONG left = m->expiry > now ? m->expiry - now : 0;
++            if (left < min_left) min_left = left;
++        }
++    }
++    caps->dwNumRegisteredPorts = ports;
++    caps->dwMinLeaseTimeRemaining = min_left == ~0ull ? 0 : (DWORD)min_left;
++    caps->dwRecommendedGetCapsInterval = This->gw.found ? 30000 : 0;
++    if (flags & DPNHGETCAPS_UPDATESERVERSTATUS)
++    {
++        if (This->changed) hr = DPNHSUCCESS_ADDRESSESCHANGED;
++        This->changed = FALSE;
++    }
++    LeaveCriticalSection(&This->cs);
++    return hr;
+ }
+ 
+ static HRESULT WINAPI nat_RegisterPorts(IDirectPlayNATHelp *iface, SOCKADDR *addresses, DWORD size,
+         DWORD count, DWORD time, DPNHHANDLE *handle, DWORD flags)
+ {
+     struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++    struct mapping *m;
+     unsigned int i;
++    DWORD k;
+ 
+     TRACE("(%p, %p, %lu, %lu, %lu, %p, %#lx)\n", iface, addresses, size, count, time, handle, flags);
+ 
+     if (!addresses || !handle) return DPNHERR_INVALIDPOINTER;
+-    if (!size || !count) return DPNHERR_INVALIDPARAM;
++    if (!size || !count || count > MAX_PORTS || size < sizeof(struct sockaddr_in)) return DPNHERR_INVALIDPARAM;
+     if (flags & ~(DPNHREGISTERPORTS_TCP | DPNHREGISTERPORTS_FIXEDPORTS | DPNHREGISTERPORTS_SHAREDPORTS))
+         return DPNHERR_INVALIDFLAGS;
+     if (!This->initialized) return DPNHERR_NOTINITIALIZED;
+ 
+-    for (i = 0; i < ARRAY_SIZE(This->handles); i++)
+-        if (!This->handles[i]) break;
+-    if (i == ARRAY_SIZE(This->handles)) return DPNHERR_OUTOFMEMORY;
+-
+-    This->handles[i] = ++This->next_handle;
+-    This->ports += count;
+-    *handle = This->handles[i];
++    m = calloc(1, sizeof(*m));
++    if (!m) return DPNHERR_OUTOFMEMORY;
++    m->flags = flags;
++    m->count = count;
++    m->lease_ms = time;
++    for (k = 0; k < count; k++)
++    {
++        struct sockaddr_in *a = (struct sockaddr_in *)((BYTE *)addresses + k * size);
++        if (a->sin_family != AF_INET) { free(m); return DPNHERR_INVALIDPARAM; }
++        m->local[k] = *a;
++    }
++    EnterCriticalSection(&This->cs);
++    for (i = 0; i < MAX_MAPPINGS && This->maps[i]; i++) ;
++    if (i == MAX_MAPPINGS)
++    {
++        LeaveCriticalSection(&This->cs);
++        free(m);
++        return DPNHERR_OUTOFMEMORY;
++    }
++    m->handle = ++This->next_handle;
++    This->maps[i] = m;
++    *handle = m->handle;
++    LeaveCriticalSection(&This->cs);
++    SetEvent(This->wake);
+     return DPNH_OK;
+ }
+ 
+-static BOOL has_handle(struct nat_helper *This, DPNHHANDLE handle)
++static struct mapping *find_mapping(struct nat_helper *This, DPNHHANDLE handle)
+ {
+     unsigned int i;
+ 
+-    for (i = 0; handle && i < ARRAY_SIZE(This->handles); i++)
+-        if (This->handles[i] == handle) return TRUE;
+-    return FALSE;
++    for (i = 0; handle && i < MAX_MAPPINGS; i++)
++        if (This->maps[i] && This->maps[i]->handle == handle && !This->maps[i]->remove) return This->maps[i];
++    return NULL;
+ }
+ 
+-static HRESULT WINAPI nat_GetRegisteredAddresses(IDirectPlayNATHelp *iface, DPNHHANDLE *handle,
+-        SOCKADDR *public_addresses, const DWORD *size, const DWORD *flags, const DWORD *remaining, DWORD get_flags)
++static HRESULT WINAPI nat_GetRegisteredAddresses(IDirectPlayNATHelp *iface, DPNHHANDLE handle,
++        SOCKADDR *public_addresses, DWORD *size, DWORD *type_flags, DWORD *remaining, DWORD get_flags)
+ {
+     struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++    struct mapping *m;
++    HRESULT hr = DPNH_OK;
++    DWORD k, need;
+ 
+-    TRACE("(%p, %p, %p, %p, %p, %p, %#lx)\n", iface, handle, public_addresses, size, flags, remaining, get_flags);
++    TRACE("(%p, %Iu, %p, %p, %p, %p, %#lx)\n", iface, handle, public_addresses, size, type_flags, remaining, get_flags);
+ 
+-    if (!handle) return DPNHERR_INVALIDPOINTER;
++    if (!size || !type_flags || !remaining) return DPNHERR_INVALIDPOINTER;
+     if (get_flags & ~DPNHGETREGISTEREDADDRESSES_LOCALFIREWALLREMAPONLY) return DPNHERR_INVALIDFLAGS;
+     if (!This->initialized) return DPNHERR_NOTINITIALIZED;
+-    if (!has_handle(This, *handle)) return DPNHERR_INVALIDOBJECT;
+ 
+-    /* no router or firewall: there is no public address */
+-    return DPNHERR_NOMAPPING;
++    EnterCriticalSection(&This->cs);
++    m = find_mapping(This, handle);
++    if (!m) hr = DPNHERR_INVALIDOBJECT;
++    else if (get_flags & DPNHGETREGISTEREDADDRESSES_LOCALFIREWALLREMAPONLY) hr = DPNHERR_NOMAPPING;  /* no local firewall */
++    else if (!This->gw.found || m->state == M_PENDING) hr = DPNHERR_NOMAPPING;
++    else if (m->state == M_FAILED) hr = DPNHERR_PORTUNAVAILABLE;
++    else if (!This->gw.external.s_addr || private_address(This->gw.external)) hr = DPNHERR_NOMAPPINGBUTPRIVATE;
++    else
++    {
++        need = m->count * sizeof(struct sockaddr_in);
++        if (!public_addresses || *size < need) { *size = need; hr = DPNHERR_BUFFERTOOSMALL; }
++        else
++        {
++            for (k = 0; k < m->count; k++)
++            {
++                struct sockaddr_in *a = (struct sockaddr_in *)public_addresses + k;
++                memset(a, 0, sizeof(*a));
++                a->sin_family = AF_INET;
++                a->sin_addr = This->gw.external;
++                a->sin_port = htons(m->ext[k]);
++            }
++            *size = need;
++            *type_flags = DPNHADDRESSTYPE_GATEWAY | ( m->flags & DPNHREGISTERPORTS_TCP ? DPNHADDRESSTYPE_TCP : 0 ) |
++                          ( m->flags & DPNHREGISTERPORTS_FIXEDPORTS ? DPNHADDRESSTYPE_FIXEDPORTS : 0 ) |
++                          ( m->flags & DPNHREGISTERPORTS_SHAREDPORTS ? DPNHADDRESSTYPE_SHAREDPORTS : 0 );
++            if (m->expiry) { ULONGLONG now = GetTickCount64(); *remaining = m->expiry > now ? (DWORD)(m->expiry - now) : 0; }
++            else *remaining = 0;
++            This->changed = FALSE;
++        }
++    }
++    LeaveCriticalSection(&This->cs);
++    return hr;
+ }
+ 
+ static HRESULT WINAPI nat_DeregisterPorts(IDirectPlayNATHelp *iface, DPNHHANDLE handle, DWORD flags)
+ {
+     struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
+-    unsigned int i;
++    struct mapping *m;
+ 
+     TRACE("(%p, %Iu, %#lx)\n", iface, handle, flags);
+ 
+     if (flags) return DPNHERR_INVALIDFLAGS;
+     if (!This->initialized) return DPNHERR_NOTINITIALIZED;
+-    for (i = 0; handle && i < ARRAY_SIZE(This->handles); i++)
+-    {
+-        if (This->handles[i] != handle) continue;
+-        This->handles[i] = 0;
+-        if (This->ports) This->ports--;
+-        return DPNH_OK;
+-    }
+-    return DPNHERR_INVALIDOBJECT;
++    EnterCriticalSection(&This->cs);
++    m = find_mapping(This, handle);
++    if (m) m->remove = TRUE;
++    LeaveCriticalSection(&This->cs);
++    if (!m) return DPNHERR_INVALIDOBJECT;
++    SetEvent(This->wake);
++    return DPNH_OK;
+ }
+ 
++/* a computer behind the same router asks for the public address of a port another one registered: a UPnP
++ * router cannot be asked, so only this computer's own mappings are known */
+ static HRESULT WINAPI nat_QueryAddress(IDirectPlayNATHelp *iface, SOCKADDR *source, SOCKADDR *query,
+         SOCKADDR *response, INT addresses, DWORD flags)
+ {
+     struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++    struct sockaddr_in *q = (struct sockaddr_in *)query;
++    HRESULT hr = DPNHERR_NOMAPPING;
++    unsigned int i;
++    DWORD k;
+ 
+     TRACE("(%p, %p, %p, %p, %d, %#lx)\n", iface, source, query, response, addresses, flags);
+ 
+@@ -216,7 +884,30 @@
+             DPNHQUERYADDRESS_CHECKFORPRIVATEBUTUNMAPPED))
+         return DPNHERR_INVALIDFLAGS;
+     if (!This->initialized) return DPNHERR_NOTINITIALIZED;
+-    return DPNHERR_NOMAPPING;
++    if (query->sa_family != AF_INET) return DPNHERR_INVALIDPARAM;
++
++    EnterCriticalSection(&This->cs);
++    for (i = 0; i < MAX_MAPPINGS; i++)
++    {
++        struct mapping *m = This->maps[i];
++        if (!m || m->remove || m->state != M_MAPPED) continue;
++        for (k = 0; k < m->count; k++)
++            if (m->local[k].sin_port == q->sin_port && ( !!( m->flags & DPNHREGISTERPORTS_TCP ) == !!( flags & DPNHQUERYADDRESS_TCP ) ) &&
++                ( m->local[k].sin_addr.s_addr == q->sin_addr.s_addr || !m->local[k].sin_addr.s_addr ))
++            {
++                struct sockaddr_in *r = (struct sockaddr_in *)response;
++                memset(r, 0, sizeof(*r));
++                r->sin_family = AF_INET;
++                r->sin_addr = This->gw.external;
++                r->sin_port = htons(m->ext[k]);
++                hr = DPNH_OK;
++                goto done;
++            }
++    }
++    if (( flags & DPNHQUERYADDRESS_CHECKFORPRIVATEBUTUNMAPPED ) && private_address(q->sin_addr)) hr = DPNHERR_NOMAPPINGBUTPRIVATE;
++done:
++    LeaveCriticalSection(&This->cs);
++    return hr;
+ }
+ 
+ static HRESULT WINAPI nat_SetAlertEvent(IDirectPlayNATHelp *iface, HANDLE event, DWORD flags)
+@@ -227,7 +918,9 @@
+ 
+     if (flags) return DPNHERR_INVALIDFLAGS;
+     if (!This->initialized) return DPNHERR_NOTINITIALIZED;
++    EnterCriticalSection(&This->cs);
+     This->alert_event = event;
++    LeaveCriticalSection(&This->cs);
+     return DPNH_OK;
+ }
+ 
+@@ -240,6 +933,10 @@
+ 
+     if (flags) return DPNHERR_INVALIDFLAGS;
+     if (!This->initialized) return DPNHERR_NOTINITIALIZED;
++    EnterCriticalSection(&This->cs);
++    This->alert_port = port;
++    This->alert_key = completion;
++    LeaveCriticalSection(&This->cs);
+     return DPNH_OK;
+ }
+ 
+@@ -247,12 +944,23 @@
+         DWORD lease, DWORD flags)
+ {
+     struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
++    struct mapping *m;
+ 
+     TRACE("(%p, %Iu, %lu, %#lx)\n", iface, handle, lease, flags);
+ 
+     if (flags) return DPNHERR_INVALIDFLAGS;
+     if (!This->initialized) return DPNHERR_NOTINITIALIZED;
+-    return has_handle(This, handle) ? DPNH_OK : DPNHERR_INVALIDOBJECT;
++    EnterCriticalSection(&This->cs);
++    m = find_mapping(This, handle);
++    if (m)
++    {
++        m->lease_ms = lease;
++        if (m->state == M_MAPPED && m->expiry) m->expiry = GetTickCount64() + 1;   /* renewed at once, for the new time */
++    }
++    LeaveCriticalSection(&This->cs);
++    if (!m) return DPNHERR_INVALIDOBJECT;
++    SetEvent(This->wake);
++    return DPNH_OK;
+ }
+ 
+ static const IDirectPlayNATHelpVtbl nat_vtbl =
+@@ -278,6 +986,7 @@
+     HRESULT hr;
+ 
+     if (!(This = calloc(1, sizeof(*This)))) return E_OUTOFMEMORY;
++    InitializeCriticalSection(&This->cs);
+     This->IDirectPlayNATHelp_iface.lpVtbl = &nat_vtbl;
+     This->ref = 1;
+     InterlockedIncrement(&object_count);
+@@ -349,13 +1058,3 @@
+ {
+     return object_count ? S_FALSE : S_OK;
+ }
+-
+-HRESULT WINAPI DllRegisterServer(void)
+-{
+-    return S_OK;
+-}
+-
+-HRESULT WINAPI DllUnregisterServer(void)
+-{
+-    return S_OK;
+-}
+diff --git a/dlls/dpnhupnp/Makefile.in b/dlls/dpnhupnp/Makefile.in
+--- a/dlls/dpnhupnp/Makefile.in
++++ b/dlls/dpnhupnp/Makefile.in
+@@ -4,6 +4,7 @@
+ 
+ VER_PRODUCTVERSION = 5,3,2600,5512
+ 
+-IMPORTS = ole32
++IMPORTS = ole32 ws2_32 iphlpapi user32
+ SOURCES = \
++	dpnhupnp.idl \
+ 	main.c
+diff --git a/dlls/dpnhupnp/dpnhupnp.idl b/dlls/dpnhupnp/dpnhupnp.idl
+new file mode 100644
+--- /dev/null
++++ b/dlls/dpnhupnp/dpnhupnp.idl
+@@ -0,0 +1,28 @@
++/*
++ * COM class of the DirectPlay NAT helper
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#pragma makedep register
++
++import "unknwn.idl";
++
++[
++    helpstring("DirectPlay NAT helper (UPnP)"),
++    threading(both),
++    uuid(b9c2e9c4-68c1-4d42-a7a1-e76a26982ad6)
++]
++coclass DirectPlayNATHelpUPnP { interface IUnknown; }
+diff --git a/dlls/dpnhpast/main.c b/dlls/dpnhpast/main.c
+--- a/dlls/dpnhpast/main.c
++++ b/dlls/dpnhpast/main.c
+@@ -168,19 +168,20 @@
+     return FALSE;
+ }
+ 
+-static HRESULT WINAPI nat_GetRegisteredAddresses(IDirectPlayNATHelp *iface, DPNHHANDLE *handle,
+-        SOCKADDR *public_addresses, const DWORD *size, const DWORD *flags, const DWORD *remaining, DWORD get_flags)
++static HRESULT WINAPI nat_GetRegisteredAddresses(IDirectPlayNATHelp *iface, DPNHHANDLE handle,
++        SOCKADDR *public_addresses, DWORD *size, DWORD *type_flags, DWORD *remaining, DWORD get_flags)
+ {
+     struct nat_helper *This = impl_from_IDirectPlayNATHelp(iface);
+ 
+-    TRACE("(%p, %p, %p, %p, %p, %p, %#lx)\n", iface, handle, public_addresses, size, flags, remaining, get_flags);
++    TRACE("(%p, %Iu, %p, %p, %p, %p, %#lx)\n", iface, handle, public_addresses, size, type_flags, remaining, get_flags);
+ 
+-    if (!handle) return DPNHERR_INVALIDPOINTER;
++    if (!size || !type_flags || !remaining) return DPNHERR_INVALIDPOINTER;
+     if (get_flags & ~DPNHGETREGISTEREDADDRESSES_LOCALFIREWALLREMAPONLY) return DPNHERR_INVALIDFLAGS;
+     if (!This->initialized) return DPNHERR_NOTINITIALIZED;
+-    if (!has_handle(This, *handle)) return DPNHERR_INVALIDOBJECT;
++    if (!has_handle(This, handle)) return DPNHERR_INVALIDOBJECT;
+ 
+-    /* no router or firewall: there is no public address */
++    /* PAST is the protocol of a Windows computer sharing its connection (ICS), which there is none of here:
++     * there is no public address (dpnhupnp asks a UPnP router) */
+     return DPNHERR_NOMAPPING;
+ }
+ 
+@@ -349,13 +350,3 @@
+ {
+     return object_count ? S_FALSE : S_OK;
+ }
+-
+-HRESULT WINAPI DllRegisterServer(void)
+-{
+-    return S_OK;
+-}
+-
+-HRESULT WINAPI DllUnregisterServer(void)
+-{
+-    return S_OK;
+-}
+diff --git a/dlls/dpnhpast/Makefile.in b/dlls/dpnhpast/Makefile.in
+--- a/dlls/dpnhpast/Makefile.in
++++ b/dlls/dpnhpast/Makefile.in
+@@ -5,4 +5,5 @@
+ 
+ IMPORTS = ole32
+ SOURCES = \
++	dpnhpast.idl \
+ 	main.c
+diff --git a/dlls/dpnhpast/dpnhpast.idl b/dlls/dpnhpast/dpnhpast.idl
+new file mode 100644
+--- /dev/null
++++ b/dlls/dpnhpast/dpnhpast.idl
+@@ -0,0 +1,28 @@
++/*
++ * COM class of the DirectPlay NAT helper
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#pragma makedep register
++
++import "unknwn.idl";
++
++[
++    helpstring("DirectPlay NAT helper (PAST)"),
++    threading(both),
++    uuid(963ab779-16a1-477c-a36d-cb5e711938f7)
++]
++coclass DirectPlayNATHelpPAST { interface IUnknown; }
+diff --git a/dlls/dpnet/session.c b/dlls/dpnet/session.c
+--- a/dlls/dpnet/session.c
++++ b/dlls/dpnet/session.c
+@@ -39,9 +39,13 @@
+ 
+ #include "dpnet_private.h"
+ #include "dpaddr.h"
++#include "dpnathlp.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(dpnet);
+ 
++struct dpn;
++static void nat_close( struct dpn *s );
++
+ #define DPN_PORT_FIRST   2302
+ #define DPN_PORT_LAST    2400
+ #define DPN_MAGIC_QUERY  0x51385044   /* "DP8Q" */
+@@ -229,6 +233,9 @@
+ 
+     SOCKET listen_sock, enum_sock;
+     WORD port;
++    IDirectPlayNATHelp *nat;        /* asks the router to forward this session's ports */
++    DPNHHANDLE nat_tcp, nat_udp;
++    HANDLE nat_thread;              /* taking the ports away from the router */
+     HANDLE accept_thread;
+     struct dpn_conn *host_conn;
+     SOCKADDR_IN host_addr;
+@@ -1301,8 +1308,7 @@
+     }
+     LeaveCriticalSection( &s->cs );
+     if (c->answer_event) SetEvent( c->answer_event );
+-    if (c->player || !is_host_side)
+-        ; /* the object that owns the connection frees it */
++    /* the object that owns the connection frees it */
+     return 0;
+ }
+ 
+@@ -1625,9 +1631,10 @@
+ {
+     struct dpn *s = dpn_from_object( obj );
+     DWORD flags;
+-    if (!s) return E_NOINTERFACE;
+     DPN_BUFFER_DESC b;
+     DPNHANDLE h;
++
++    if (!s) return E_NOINTERFACE;
+     b.pBufferData = (BYTE *)data;
+     b.dwBufferSize = len;
+     flags = DPNSEND_NOCOMPLETE | ( guaranteed ? DPNSEND_GUARANTEED : 0 );
+@@ -1778,6 +1785,7 @@
+     }
+     EnterCriticalSection( &s->cs );
+     if (s->enum_sock != INVALID_SOCKET) { closesocket( s->enum_sock ); s->enum_sock = INVALID_SOCKET; }
++    nat_close( s );
+     LIST_FOR_EACH_ENTRY_SAFE( c, next, &s->conns, struct dpn_conn, entry )
+     {
+         list_remove( &c->entry );
+@@ -1811,6 +1819,13 @@
+     LeaveCriticalSection( &s->cs );
+ 
+     cb_flush( s );
++    /* a program that ends right after closing must not leave its ports on the router */
++    if (s->nat_thread && GetCurrentThreadId() != s->cb_thread_id)
++    {
++        WaitForSingleObject( s->nat_thread, 3000 );
++        CloseHandle( s->nat_thread );
++        s->nat_thread = NULL;
++    }
+     return DPN_OK;
+ }
+ 
+@@ -1839,6 +1854,68 @@
+ 
+ /* ---------- API: hosting ---------- */
+ 
++/* A session that listens asks the router (UPnP) to forward its ports, so that players outside the local
++ * network can join. This goes on in the background and is quiet when there is no router that answers. */
++static const GUID iid_nathelp = { 0x154940b6, 0x2278, 0x4a2f, { 0x91, 0x01, 0x9b, 0xa9, 0xf4, 0x31, 0xf6, 0x03 } };
++
++static void nat_open( struct dpn *s )
++{
++    typedef HRESULT (WINAPI *create_fn)( const GUID *, void ** );
++    HMODULE mod = LoadLibraryW( L"dpnhupnp.dll" );
++    create_fn create = mod ? (create_fn)GetProcAddress( mod, "DirectPlayNATHelpCreate" ) : NULL;
++    SOCKADDR_IN a = { 0 };
++
++    if (s->nat || !create) return;
++    if (FAILED( create( &iid_nathelp, (void **)&s->nat ) )) return;
++    if (FAILED( IDirectPlayNATHelp_Initialize( s->nat, DPNHINITIALIZE_DISABLELOCALFIREWALLSUPPORT ) ))
++    {
++        IDirectPlayNATHelp_Release( s->nat );
++        s->nat = NULL;
++        return;
++    }
++    a.sin_family = AF_INET;
++    a.sin_port = htons( s->port );
++    IDirectPlayNATHelp_RegisterPorts( s->nat, (SOCKADDR *)&a, sizeof(a), 1, 3600000, &s->nat_tcp,
++                                      DPNHREGISTERPORTS_TCP | DPNHREGISTERPORTS_FIXEDPORTS );
++    IDirectPlayNATHelp_RegisterPorts( s->nat, (SOCKADDR *)&a, sizeof(a), 1, 3600000, &s->nat_udp,
++                                      DPNHREGISTERPORTS_FIXEDPORTS );
++}
++
++struct nat_teardown { IDirectPlayNATHelp *nat; DPNHHANDLE tcp, udp; };
++
++static DWORD WINAPI nat_teardown_thread( void *param )
++{
++    struct nat_teardown *t = param;
++
++    IDirectPlayNATHelp_DeregisterPorts( t->nat, t->tcp, 0 );
++    IDirectPlayNATHelp_DeregisterPorts( t->nat, t->udp, 0 );
++    IDirectPlayNATHelp_Close( t->nat, 0 );
++    IDirectPlayNATHelp_Release( t->nat );
++    free( t );
++    return 0;
++}
++
++/* the router is told in the background (it may take a moment, and the session may hold its lock) */
++static void nat_close( struct dpn *s )
++{
++    struct nat_teardown *t;
++    HANDLE thread;
++
++    if (!s->nat) return;
++    if (( t = malloc( sizeof(*t) ) ))
++    {
++        t->nat = s->nat; t->tcp = s->nat_tcp; t->udp = s->nat_udp;
++        thread = CreateThread( NULL, 0, nat_teardown_thread, t, 0, NULL );
++        if (thread)
++        {
++            if (s->nat_thread) CloseHandle( s->nat_thread );
++            s->nat_thread = thread;
++        }
++        else free( t );
++    }
++    s->nat = NULL;
++}
++
+ static BOOL bind_both( struct dpn *s, WORD port )
+ {
+     SOCKADDR_IN a = { 0 };
+@@ -1859,6 +1936,7 @@
+     s->listen_sock = t;
+     s->enum_sock = u;
+     s->port = port;
++    nat_open( s );
+     return TRUE;
+ }
+ 
+@@ -2372,6 +2450,7 @@
+         {
+             closesocket( s->listen_sock ); s->listen_sock = INVALID_SOCKET;
+             closesocket( s->enum_sock ); s->enum_sock = INVALID_SOCKET;
++            nat_close( s );
+             s->port = 0;
+         }
+         {
+@@ -2508,8 +2587,6 @@
+         w_blob( &w, data, total );
+         hr = send_wbuf( s->host_conn, M_DATA, &w );
+         if (SUCCEEDED( hr ) && to == s->local_id && !( flags & DPNSEND_NOLOOPBACK )) deliver_local( s, s->local_id, data, total );
+-        if (SUCCEEDED( hr ) && !to && !( flags & DPNSEND_NOLOOPBACK ) && s->role == DPN_ROLE_PEER)
+-            ; /* a message to everyone is not looped back to its sender */
+     }
+     LeaveCriticalSection( &s->cs );
+     free( data );
+diff --git a/dlls/dpwsockx/dpwsockx_main.c b/dlls/dpwsockx/dpwsockx_main.c
+--- a/dlls/dpwsockx/dpwsockx_main.c
++++ b/dlls/dpwsockx/dpwsockx_main.c
+@@ -20,6 +20,8 @@
+ 
+ #include <stdarg.h>
+ 
++#define COBJMACROS
++
+ #include "windef.h"
+ #include "winbase.h"
+ #include "winsock2.h"
+@@ -30,6 +32,7 @@
+ #include "wine/debug.h"
+ #include "dplay.h"
+ #include "wine/dplaysp.h"
++#include "dpnathlp.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(dplay);
+ 
+@@ -611,6 +614,56 @@
+     return S_OK;
+ }
+ 
++static const GUID iid_nathelp = { 0x154940b6, 0x2278, 0x4a2f, { 0x91, 0x01, 0x9b, 0xa9, 0xf4, 0x31, 0xf6, 0x03 } };
++
++/* a hosted session asks the router to forward its ports, so that players outside the local network can join;
++ * the answer is not waited for and nobody is told when there is no router that does it */
++static void DPWS_NatOpen( DPWS_DATA *dpwsData )
++{
++    typedef HRESULT (WINAPI *create_fn)( const GUID *, void ** );
++    HMODULE mod;
++    create_fn create;
++    IDirectPlayNATHelp *nat;
++    SOCKADDR_IN a = { 0 };
++
++    if ( dpwsData->nat )
++        return;
++    mod = LoadLibraryW( L"dpnhupnp.dll" );
++    create = mod ? (create_fn)GetProcAddress( mod, "DirectPlayNATHelpCreate" ) : NULL;
++    if ( !create || FAILED( create( &iid_nathelp, (void **)&nat ) ) )
++        return;
++    if ( FAILED( IDirectPlayNATHelp_Initialize( nat, DPNHINITIALIZE_DISABLELOCALFIREWALLSUPPORT ) ) )
++    {
++        IDirectPlayNATHelp_Release( nat );
++        return;
++    }
++    dpwsData->nat = nat;
++    a.sin_family = AF_INET;
++    a.sin_port = htons( DPWS_PORT );
++    IDirectPlayNATHelp_RegisterPorts( nat, (SOCKADDR *)&a, sizeof( a ), 1, 3600000, &dpwsData->nat_handles[0],
++                                      DPNHREGISTERPORTS_FIXEDPORTS );
++    a.sin_port = dpwsData->tcpAddr.sin_port;
++    IDirectPlayNATHelp_RegisterPorts( nat, (SOCKADDR *)&a, sizeof( a ), 1, 3600000, &dpwsData->nat_handles[1],
++                                      DPNHREGISTERPORTS_TCP | DPNHREGISTERPORTS_FIXEDPORTS );
++    a.sin_port = dpwsData->udpAddr.sin_port;
++    IDirectPlayNATHelp_RegisterPorts( nat, (SOCKADDR *)&a, sizeof( a ), 1, 3600000, &dpwsData->nat_handles[2],
++                                      DPNHREGISTERPORTS_FIXEDPORTS );
++}
++
++static void DPWS_NatClose( DPWS_DATA *dpwsData )
++{
++    IDirectPlayNATHelp *nat = dpwsData->nat;
++    int i;
++
++    if ( !nat )
++        return;
++    dpwsData->nat = NULL;
++    for ( i = 0; i < 3; i++ )
++        IDirectPlayNATHelp_DeregisterPorts( nat, dpwsData->nat_handles[ i ], 0 );
++    IDirectPlayNATHelp_Close( nat, 0 );
++    IDirectPlayNATHelp_Release( nat );
++}
++
+ static void DPWS_Stop( DPWS_DATA *dpwsData )
+ {
+     DPWS_OUT_CONNECTION *outConnection2;
+@@ -622,6 +675,7 @@
+         return;
+ 
+     dpwsData->started = FALSE;
++    DPWS_NatClose( dpwsData );
+ 
+     WSASetEvent( dpwsData->stopEvent );
+     WaitForSingleObject( dpwsData->thread, INFINITE );
+@@ -1146,6 +1200,7 @@
+ 
+     dpwsData->enumSock = sock;
+     dpwsData->enumRecv.sock = sock;
++    DPWS_NatOpen( dpwsData );
+     /* the receive is armed on the thread that runs the completions */
+     QueueUserAPC( DPWS_ArmApc, dpwsData->thread, (ULONG_PTR)&dpwsData->enumRecv );
+ 
+diff --git a/dlls/dpwsockx/dpwsockx_dll.h b/dlls/dpwsockx/dpwsockx_dll.h
+--- a/dlls/dpwsockx/dpwsockx_dll.h
++++ b/dlls/dpwsockx/dpwsockx_dll.h
+@@ -148,6 +148,10 @@
+     struct dpws_remote { DPID id; SOCKADDR_IN addr; } *remotes;
+     DWORD                 remote_count, remote_cap;
+ 
++    /* the router is asked (UPnP) to forward the ports of a hosted session */
++    void                 *nat;
++    DWORD_PTR             nat_handles[3];
++
+     BOOL                  started;
+     HANDLE                thread;
+     WSAEVENT              stopEvent;
