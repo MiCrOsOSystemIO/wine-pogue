@@ -1,0 +1,192 @@
+Subject: pogueweb: Block ads applies to web pages.
+
+The web engine does not look names up through ws2_32, so it refuses the ad servers of WINE_UWP_BLOCK_ADS itself. "0" in
+WINE_UWP_BLOCK_NET and WINE_UWP_OFFLINE means off, as everywhere else.
+
+diff --git a/dlls/pogueweb/hosts.c b/dlls/pogueweb/hosts.c
+--- a/dlls/pogueweb/hosts.c
++++ b/dlls/pogueweb/hosts.c
+@@ -65,14 +65,46 @@
+     L"stats.wp.com", L"pixel.wp.com", L"telemetry.gameloft.com", L"tracking.gameloft.com",
+ };
+ 
+-static WCHAR *extra;   /* WINE_UWP_WEB_BLOCK */
+-static BOOL disabled;
++/* WINE_UWP_BLOCK_ADS=1 (Pogue's Block ads): ad servers are refused as well, as ws2_32 refuses them to the app's own code: the
++ * same names. Its value may also list more. */
++static const WCHAR *const ad_hosts[] =
++{
++    /* Microsoft Advertising, the Xandr exchange it buys from, and MSN's ad servers */
++    L"ads.msn.com", L"rad.msn.com", L"adsyndication.msn.com", L"srtb.msn.com", L"ads1.msads.net", L"msads.net",
++    L"adnxs.com", L"adnxs-simple.com", L"ads.microsoft.com", L"bat.bing.com",
++    L"adsdk.microsoft.com",
++    /* Google: AdMob, AdSense, Ad Manager, DoubleClick */
++    L"doubleclick.net", L"googlesyndication.com", L"googleadservices.com", L"googletagservices.com", L"adservice.google.com",
++    L"admob.com", L"2mdn.net", L"googleads.g.doubleclick.net", L"pagead2.googlesyndication.com", L"imasdk.googleapis.com",
++    /* game and mobile ad networks */
++    L"unityads.unity3d.com", L"ads.unity3d.com", L"auction.unityads.unity3d.com", L"applovin.com", L"applvn.com",
++    L"vungle.com", L"chartboost.com", L"adcolony.com", L"inmobi.com", L"ironsrc.com", L"supersonicads.com", L"mopub.com",
++    L"smaato.net", L"startappservice.com", L"tapjoy.com", L"tapjoyads.com", L"fyber.com", L"inner-active.mobi",
++    L"mintegral.com", L"rayjump.com", L"liftoff.io", L"mobilefuse.com", L"verve.com", L"pubnative.net", L"bidmachine.io",
++    L"ads.gameloft.com", L"ingameads.gameloft.com", L"adtech.de", L"adform.net",
++    /* exchanges, verification and trackers ads load from */
++    L"amazon-adsystem.com", L"adsrvr.org", L"criteo.com", L"criteo.net", L"pubmatic.com", L"rubiconproject.com", L"openx.net",
++    L"casalemedia.com", L"indexww.com", L"taboola.com", L"outbrain.com", L"media.net", L"moatads.com",
++    L"doubleverify.com", L"adsafeprotected.com", L"serving-sys.com", L"flashtalking.com", L"smartadserver.com",
++    L"yieldmo.com", L"sharethrough.com", L"teads.tv", L"33across.com", L"contextweb.com", L"bidswitch.net",
++    L"advertising.com", L"adition.com", L"zemanta.com", L"spotxchange.com", L"springserve.com", L"lijit.com",
++};
++
++static WCHAR *extra;       /* WINE_UWP_WEB_BLOCK */
++static WCHAR *extra_ads;   /* WINE_UWP_BLOCK_ADS */
++static BOOL disabled, no_ads;
+ 
+ static BOOL CALLBACK init_extra( INIT_ONCE *once, void *param, void **context )
+ {
+     WCHAR buf[4096];
+-    DWORD len = GetEnvironmentVariableW( L"WINE_UWP_WEB_BLOCK", buf, ARRAY_SIZE(buf) );
++    DWORD len = GetEnvironmentVariableW( L"WINE_UWP_BLOCK_ADS", buf, ARRAY_SIZE(buf) );
+ 
++    if (len && len < ARRAY_SIZE(buf) && wcscmp( buf, L"0" ))
++    {
++        no_ads = TRUE;
++        if (wcscmp( buf, L"1" )) extra_ads = wcsdup( buf );
++    }
++    len = GetEnvironmentVariableW( L"WINE_UWP_WEB_BLOCK", buf, ARRAY_SIZE(buf) );
+     if (!len || len >= ARRAY_SIZE(buf)) return TRUE;
+     if (!wcscmp( buf, L"0" )) { disabled = TRUE; return TRUE; }
+     extra = wcsdup( buf );
+@@ -86,18 +118,37 @@
+     return len > name_len && host[len - name_len - 1] == '.' && !wcsnicmp( host + len - name_len, name, name_len );
+ }
+ 
+-static BOOL host_blocked( const WCHAR *host, size_t len )
++/* the next name of a list, or NULL */
++static const WCHAR *next_name( const WCHAR **list, size_t *len )
+ {
+-    const WCHAR *p, *end;
+-    UINT i;
++    const WCHAR *p = *list, *end;
+ 
+-    for (i = 0; i < ARRAY_SIZE(blocked); i++)
+-        if (host_matches( host, len, blocked[i], wcslen( blocked[i] ) )) return TRUE;
+-    for (p = extra; p && *p; p = *end ? end + 1 : end)
++    while (p && *p)
+     {
+         while (*p == ' ') p++;
+         for (end = p; *end && *end != ';' && *end != ','; end++);
+-        if (end > p && host_matches( host, len, p, end - p )) return TRUE;
++        *list = *end ? end + 1 : end;
++        if ((*len = end - p)) return p;
++        p = *list;
++    }
++    return NULL;
++}
++
++static BOOL host_blocked( const WCHAR *host, size_t len )
++{
++    const WCHAR *p, *list;
++    size_t n;
++    UINT i;
++
++    if (!disabled)
++    {
++        for (i = 0; i < ARRAY_SIZE(blocked); i++) if (host_matches( host, len, blocked[i], wcslen( blocked[i] ) )) return TRUE;
++        for (list = extra; (p = next_name( &list, &n )); ) if (host_matches( host, len, p, n )) return TRUE;
++    }
++    if (no_ads)
++    {
++        for (i = 0; i < ARRAY_SIZE(ad_hosts); i++) if (host_matches( host, len, ad_hosts[i], wcslen( ad_hosts[i] ) )) return TRUE;
++        for (list = extra_ads; (p = next_name( &list, &n )); ) if (host_matches( host, len, p, n )) return TRUE;
+     }
+     return FALSE;
+ }
+@@ -108,7 +159,7 @@
+     const WCHAR *host, *end;
+ 
+     InitOnceExecuteOnce( &once, init_extra, NULL, NULL );
+-    if (disabled || !url) return FALSE;
++    if (!url || (disabled && !no_ads)) return FALSE;
+     if (wcsnicmp( url, L"http://", 7 ) && wcsnicmp( url, L"https://", 8 ) && wcsnicmp( url, L"ws://", 5 ) &&
+         wcsnicmp( url, L"wss://", 6 )) return FALSE;
+     host = wcschr( url, ':' ) + 3;
+@@ -119,25 +170,39 @@
+     return TRUE;
+ }
+ 
+-/* every name of the list, for the helper, which refuses them itself */
+-void put_blocked_hosts( struct webengine_writer *w )
++static UINT32 put_names( struct webengine_writer *w, const WCHAR *list )
+ {
+-    const WCHAR *p, *end;
+-    UINT32 i, count;
++    WCHAR name[256];
++    const WCHAR *p;
++    UINT32 count = 0;
++    size_t n;
+ 
+-    webengine_is_blocked( L"" );   /* reads WINE_UWP_WEB_BLOCK */
+-    count = disabled ? 0 : ARRAY_SIZE(blocked);
+-    for (p = extra; p && *p; p = *end ? end + 1 : end)
++    while ((p = next_name( &list, &n )))
+     {
+-        for (end = p; *end && *end != ';' && *end != ','; end++);
++        lstrcpynW( name, p, min( n + 1, ARRAY_SIZE(name) ) );
++        if (w) webengine_put_str( w, name );
+         count++;
+     }
++    return count;
++}
++
++/* every name of the lists, for the helper, which refuses them itself */
++void put_blocked_hosts( struct webengine_writer *w )
++{
++    UINT32 i, count = 0;
++
++    webengine_is_blocked( L"" );   /* reads the variables */
++    if (!disabled) count += ARRAY_SIZE(blocked) + put_names( NULL, extra );
++    if (no_ads) count += ARRAY_SIZE(ad_hosts) + put_names( NULL, extra_ads );
+     webengine_put_u32( w, count );
+-    if (!disabled) for (i = 0; i < ARRAY_SIZE(blocked); i++) webengine_put_str( w, blocked[i] );
+-    for (p = extra; p && *p; p = *end ? end + 1 : end)
++    if (!disabled)
+     {
+-        for (end = p; *end && *end != ';' && *end != ','; end++);
+-        while (*p == ' ') p++;
+-        webengine_put_strn( w, p, end > p ? end - p : 0 );
++        for (i = 0; i < ARRAY_SIZE(blocked); i++) webengine_put_str( w, blocked[i] );
++        put_names( w, extra );
++    }
++    if (no_ads)
++    {
++        for (i = 0; i < ARRAY_SIZE(ad_hosts); i++) webengine_put_str( w, ad_hosts[i] );
++        put_names( w, extra_ads );
+     }
+ }
+diff --git a/dlls/pogueweb/main.c b/dlls/pogueweb/main.c
+--- a/dlls/pogueweb/main.c
++++ b/dlls/pogueweb/main.c
+@@ -376,6 +376,13 @@
+     CreateDirectoryW( path, NULL );
+ }
+ 
++static BOOL is_set( const WCHAR *name )
++{
++    WCHAR value[8];
++    DWORD len = GetEnvironmentVariableW( name, value, ARRAY_SIZE(value) );
++    return len >= ARRAY_SIZE(value) || (len && value[0] != '0');
++}
++
+ static void send_config(void)
+ {
+     struct webengine_writer w = { 0 };
+@@ -388,8 +395,7 @@
+     if (!GetUserDefaultLocaleName( locale, ARRAY_SIZE(locale) )) lstrcpyW( locale, L"en-US" );
+     webengine_put_u32( &w, WEBENGINE_PROTOCOL );
+     webengine_put_str( &w, locale );
+-    webengine_put_u32( &w, !!GetEnvironmentVariableW( L"WINE_UWP_BLOCK_NET", NULL, 0 ) ||
+-                           !!GetEnvironmentVariableW( L"WINE_UWP_OFFLINE", NULL, 0 ) );
++    webengine_put_u32( &w, is_set( L"WINE_UWP_BLOCK_NET" ) || is_set( L"WINE_UWP_OFFLINE" ) );
+     put_blocked_hosts( &w );
+     if (!w.failed && (data = calloc( 1, sizeof(*header) + w.size )))
+     {

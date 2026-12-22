@@ -830,8 +830,8 @@ class Page {
 }
 
 const OP = { get: 1, set: 2, call: 3, release: 4, root: 5 };
-/* answered inside the app, by the fake Xbox Live its own requests get (winhttp) */
-const LOCAL_HOSTS = ['xboxlive.com', '*.xboxlive.com'];
+/* answered inside the app, by the fake Xbox Live and Minecraft services its own requests get (winhttp) */
+const LOCAL_HOSTS = ['xboxlive.com', '*.xboxlive.com', '*.minecraft-services.net', '*.minecraft.playfabapi.com', '20ca2.playfabapi.com', '*.realms.minecraft.net'];
 
 /* schemes a web view shows itself; others (mailto:, ms-windows-store:, steam: ...) are the system's */
 function scheme(url) {
