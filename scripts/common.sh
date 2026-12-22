@@ -122,7 +122,7 @@ FFMPEG_ROOT="$BUILD/obj/ffmpeg-${FFMPEG_COMMIT:0:12}-${DAV1D_COMMIT:0:12}-enc2" 
 # be another release than GE_PROTON_VERSION (it is downloaded by hand)
 ARM64="$BUILD/arm64"
 LLVM_MINGW="$ARM64/llvm-mingw"                               # llvm-mingw, unpacked here by hand
-GE_ARM64_VERSION="GE-Proton11-17"
+GE_ARM64_VERSION="GE-Proton11-19"
 GE_ARM64="${GE_ARM64:-$ARM64/ge/$GE_ARM64_VERSION-aarch64}"
 FFMPEG_ROOT_ARM64="$ARM64/obj/$(basename "$FFMPEG_ROOT")"
 RELEASE_REPO="${UWP_RELEASE_REPO:-geoffwoollams/wine-pogue}"   # GitHub repository whose releases Pogue downloads
