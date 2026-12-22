@@ -14,7 +14,9 @@ namespace WinePogue.Phone
 {
     static class XapHost
     {
-        [STAThread]
+        // as on the phone, whose COM has no single-threaded apartments for apps (TaskHost.exe calls RoInitialize with
+        // RO_INIT_MULTITHREADED): FIFA 14's EA.dll asks for the multithreaded one as it is loaded, and fails in the other
+        [MTAThread]
         static int Main(string[] args)
         {
             // POGUE_PHONE_EXCEPTIONS=1: every exception, even those the app catches, in the log

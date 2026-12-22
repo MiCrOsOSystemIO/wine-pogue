@@ -3430,32 +3430,18 @@ public enum InputMethodState : int {
 }
 namespace System.Windows.Input {
 public sealed partial class InputScope : global::System.Windows.DependencyObject {
-    [global::WinePogue.Phone.Stub] public global::System.Collections.IList Names { get { global::WinePogue.Phone.Stub.Missing("InputScope.Names"); return default; } }
-    [global::WinePogue.Phone.Stub] public InputScope() { global::WinePogue.Phone.Stub.Missing("InputScope..ctor"); }
 }
 }
 namespace System.Windows.Input {
 public partial class InputScopeConverter : global::System.ComponentModel.TypeConverter {
-    [global::WinePogue.Phone.Stub] public override bool CanConvertFrom(global::System.ComponentModel.ITypeDescriptorContext context, global::System.Type sourceType) { global::WinePogue.Phone.Stub.Missing("InputScopeConverter.CanConvertFrom"); return default; }
-    [global::WinePogue.Phone.Stub] public override bool CanConvertTo(global::System.ComponentModel.ITypeDescriptorContext context, global::System.Type destinationType) { global::WinePogue.Phone.Stub.Missing("InputScopeConverter.CanConvertTo"); return default; }
-    [global::WinePogue.Phone.Stub] public override object ConvertFrom(global::System.ComponentModel.ITypeDescriptorContext context, global::System.Globalization.CultureInfo culture, object source) { global::WinePogue.Phone.Stub.Missing("InputScopeConverter.ConvertFrom"); return default; }
-    [global::WinePogue.Phone.Stub] public override object ConvertTo(global::System.ComponentModel.ITypeDescriptorContext context, global::System.Globalization.CultureInfo culture, object @value, global::System.Type destinationType) { global::WinePogue.Phone.Stub.Missing("InputScopeConverter.ConvertTo"); return default; }
-    [global::WinePogue.Phone.Stub] public InputScopeConverter() { global::WinePogue.Phone.Stub.Missing("InputScopeConverter..ctor"); }
 }
 }
 namespace System.Windows.Input {
 public sealed partial class InputScopeName : global::System.Windows.DependencyObject {
-    [global::WinePogue.Phone.Stub] public global::System.Windows.Input.InputScopeNameValue NameValue { get { global::WinePogue.Phone.Stub.Missing("InputScopeName.NameValue"); return default; } set { global::WinePogue.Phone.Stub.Missing("InputScopeName.NameValue"); } }
-    [global::WinePogue.Phone.Stub] public InputScopeName() { global::WinePogue.Phone.Stub.Missing("InputScopeName..ctor"); }
 }
 }
 namespace System.Windows.Input {
 public partial class InputScopeNameConverter : global::System.ComponentModel.TypeConverter {
-    [global::WinePogue.Phone.Stub] public override bool CanConvertFrom(global::System.ComponentModel.ITypeDescriptorContext context, global::System.Type sourceType) { global::WinePogue.Phone.Stub.Missing("InputScopeNameConverter.CanConvertFrom"); return default; }
-    [global::WinePogue.Phone.Stub] public override bool CanConvertTo(global::System.ComponentModel.ITypeDescriptorContext context, global::System.Type destinationType) { global::WinePogue.Phone.Stub.Missing("InputScopeNameConverter.CanConvertTo"); return default; }
-    [global::WinePogue.Phone.Stub] public override object ConvertFrom(global::System.ComponentModel.ITypeDescriptorContext context, global::System.Globalization.CultureInfo culture, object source) { global::WinePogue.Phone.Stub.Missing("InputScopeNameConverter.ConvertFrom"); return default; }
-    [global::WinePogue.Phone.Stub] public override object ConvertTo(global::System.ComponentModel.ITypeDescriptorContext context, global::System.Globalization.CultureInfo culture, object @value, global::System.Type destinationType) { global::WinePogue.Phone.Stub.Missing("InputScopeNameConverter.ConvertTo"); return default; }
-    [global::WinePogue.Phone.Stub] public InputScopeNameConverter() { global::WinePogue.Phone.Stub.Missing("InputScopeNameConverter..ctor"); }
 }
 }
 namespace System.Windows.Input {

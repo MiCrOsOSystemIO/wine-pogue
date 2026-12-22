@@ -1,0 +1,45 @@
+Subject: wintypes: DataWriter keeps what was written when its buffer grows
+
+When the data no longer fitted the 136 bytes a DataWriter starts with, the old contents were copied into a bigger
+buffer but its length stayed 0, so the next write went over them and only the end of the data was left. FIFA 14 saves
+its settings this way and crashed on its second start reading them back.
+diff --git a/dlls/wintypes/storage.c b/dlls/wintypes/storage.c
+--- a/dlls/wintypes/storage.c
++++ b/dlls/wintypes/storage.c
+@@ -308,6 +308,7 @@
+     if (impl->buffer)
+     {
+         memcpy(data, impl->data, pos);
++        IBuffer_put_Length(buffer, pos);
+         IBuffer_Release(impl->buffer);
+     }
+ 
+diff --git a/dlls/wintypes/tests/wintypes.c b/dlls/wintypes/tests/wintypes.c
+--- a/dlls/wintypes/tests/wintypes.c
++++ b/dlls/wintypes/tests/wintypes.c
+@@ -1783,6 +1783,25 @@
+ 
+     IBuffer_Release(buffer);
+ 
++    /* what was written stays when the buffer grows, more than once */
++    for (i = 0; i < 1000; ++i)
++    {
++        hr = IDataWriter_WriteByte(data_writer, i % 251);
++        ok(hr == S_OK, "got hr %#lx.\n", hr);
++    }
++    hr = IDataWriter_get_UnstoredBufferLength(data_writer, &value);
++    ok(hr == S_OK, "got hr %#lx.\n", hr);
++    ok(value == 1000, "got unstored length %u.\n", value);
++    hr = IDataWriter_DetachBuffer(data_writer, &buffer);
++    ok(hr == S_OK, "got hr %#lx.\n", hr);
++    hr = IBuffer_get_Length(buffer, &value);
++    ok(hr == S_OK, "got hr %#lx.\n", hr);
++    ok(value == 1000, "got length %u.\n", value);
++    data = buffer_get_data(buffer);
++    for (i = 0; i < value; ++i) if (data[i] != i % 251) break;
++    ok(i == 1000, "got %#x at %u.\n", data[i], i);
++    IBuffer_Release(buffer);
++
+     ref = IDataWriter_Release(data_writer);
+     ok(ref == 0, "got ref %ld.\n", ref);
+ 

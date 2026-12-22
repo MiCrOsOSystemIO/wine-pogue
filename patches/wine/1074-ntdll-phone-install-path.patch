@@ -1,0 +1,175 @@
+Subject: ntdll: Windows Phone apps start from C:\Data\Programs\{ProductID}\Install
+
+On the phone an app and its saved data are always on the same drive. FIFA 14 looks for files only on the drive it is
+installed on, and crashed over its saves on C: when its package was on Z:. A package made from a .xap is linked into the
+prefix at the phone's own path and starts from there, wherever its folder is.
+diff --git a/dlls/ntdll/unix/uwp.c b/dlls/ntdll/unix/uwp.c
+--- a/dlls/ntdll/unix/uwp.c
++++ b/dlls/ntdll/unix/uwp.c
+@@ -684,6 +684,144 @@
+     exit( WIFEXITED(status) ? WEXITSTATUS(status) : 1 );
+ }
+ 
++/* the folder a Windows Phone app is installed in on the phone: C:\\Data\\Programs\\{ProductID}\\Install, here a link in the
++ * prefix to the package made from its .xap, wherever that is. Returns its unix path (to be freed), or NULL */
++static char *link_phone_folder( const struct package *pkg, const char *drive_c, char *id, size_t id_len )
++{
++    char target[PATH_MAX], *real = NULL, *link = NULL, *path, *text, *p, *q;
++    struct stat st;
++    ssize_t len;
++
++    id[0] = 0;
++    if ((path = file_any_case( pkg->root, "WMAppManifest.xml" )) && (text = read_text_file( path, 4 << 20 )))
++    {
++        blank_comments( text );
++        if ((p = strstr( text, "ProductID=\"" )) && (q = strchr( p + 11, '"' )) && q > p + 11 && (size_t)(q - p - 11) < id_len)
++        {
++            memcpy( id, p + 11, q - p - 11 );
++            id[q - p - 11] = 0;
++            /* some were repackaged without a real ID */
++            if (strspn( id, "0123456789abcdefABCDEF{}-" ) != strlen( id ) || strlen( id ) < 36 ||
++                strspn( id, "0{}-" ) == strlen( id )) id[0] = 0;
++        }
++        free( text );
++    }
++    free( path );
++    if (!id[0]) snprintf( id, id_len, "%s", pkg->name );
++    if (!id[0] || strchr( id, '/' ) || id[0] == '.') return NULL;
++
++    if (!(real = realpath( pkg->root, NULL )) || !(link = malloc( strlen( drive_c ) + strlen( id ) + 32 ))) goto failed;
++    sprintf( link, "%s/Data", drive_c );
++    mkdir( link, 0777 );
++    strcat( link, "/Programs" );
++    mkdir( link, 0777 );
++    sprintf( link + strlen( link ), "/%s", id );
++    mkdir( link, 0777 );
++    strcat( link, "/Install" );
++    if (!lstat( link, &st ))
++    {
++        /* an empty folder is what copying the prefix without its links leaves */
++        if (!S_ISLNK( st.st_mode ) && rmdir( link )) goto failed;
++        if (S_ISLNK( st.st_mode ) && (len = readlink( link, target, sizeof(target) - 1 )) > 0)
++        {
++            target[len] = 0;
++            if (!strcmp( target, real ))
++            {
++                free( real );
++                return link;
++            }
++        }
++        unlink( link );   /* the package has moved */
++    }
++    if (!symlink( real, link ) || errno == EEXIST)
++    {
++        free( real );
++        return link;
++    }
++failed:
++    free( real );
++    free( link );
++    return NULL;
++}
++
++/* A Windows Phone app started from its package's folder starts from C:\\Data\\Programs\\{ProductID}\\Install instead, as on the
++ * phone, where an app and its saved data are always on the same drive: FIFA 14 looks for files only on the drive it is
++ * installed on, and crashed over its saves on C: when that was Z: */
++void init_phone_path( UNICODE_STRING *nt_name, WCHAR **curdir )
++{
++    static const WCHAR prefixW[] = {'\\','?','?','\\',0}, driveW[] = {'C',':','\\','D','a','t','a','\\','P','r','o','g','r','a','m','s','\\',0};
++    static const WCHAR installW[] = {'\\','I','n','s','t','a','l','l',0};
++    UNICODE_STRING true_nt_name, name = *nt_name;
++    char *unix_name = NULL, *drive_c = NULL, *link = NULL, *xap = NULL, *arg, id[128];
++    WCHAR *dos = NULL, *new_name, *dir;
++    OBJECT_ATTRIBUTES attr;
++    struct package pkg;
++    size_t root_len, i, n;
++
++    if (getenv( "WINE_UWP_NO_PACKAGE" ) || !config_dir) return;
++    InitializeObjectAttributes( &attr, &name, OBJ_CASE_INSENSITIVE, 0, NULL );
++    if (get_nt_and_unix_names( &attr, &true_nt_name, &unix_name, FILE_OPEN, FALSE ))
++    {
++        free( true_nt_name.Buffer );
++        free( unix_name );
++        return;
++    }
++    free( true_nt_name.Buffer );
++    if (!find_package( unix_name, &pkg )) goto done;
++    if (!(xap = path_join( pkg.root, "WinePogue.xap" )) || !file_exists( xap )) goto done;
++    if (!(dos = dos_path( pkg.root ))) goto done;
++    /* already on C: (started from there, or installed in the prefix) */
++    if ((dos[0] | 0x20) == 'c' && dos[1] == ':') goto done;
++    root_len = wcslen( dos );
++    if (nt_name->Length / sizeof(WCHAR) <= 4 + root_len || wcsnicmp( nt_name->Buffer + 4, dos, root_len )) goto done;
++    if (!(drive_c = path_join( config_dir, "drive_c" )) || !(link = link_phone_folder( &pkg, drive_c, id, sizeof(id) ))) goto done;
++
++    n = nt_name->Length / sizeof(WCHAR) - 4 - root_len;   /* the program in the package, with its backslash */
++    if (!(dir = malloc( (wcslen( prefixW ) + wcslen( driveW ) + strlen( id ) + wcslen( installW ) + 2) * sizeof(WCHAR) ))) goto done;
++    wcscpy( dir, prefixW );
++    wcscat( dir, driveW );
++    root_len = wcslen( dir );
++    for (i = 0; id[i]; i++) dir[root_len + i] = (unsigned char)id[i];
++    dir[root_len + i] = 0;
++    wcscat( dir, installW );
++    if (!(new_name = malloc( (wcslen( dir ) + n + 1) * sizeof(WCHAR) )))
++    {
++        free( dir );
++        goto done;
++    }
++    wcscpy( new_name, dir );
++    memcpy( new_name + wcslen( dir ), nt_name->Buffer + 4 + wcslen( dos ), n * sizeof(WCHAR) );
++    new_name[wcslen( dir ) + n] = 0;
++    TRACE( "%s starts as %s\n", debugstr_us( nt_name ), debugstr_w( new_name ));
++
++    /* the package's folder as the current one (a launcher's, or the user's shell) follows */
++    if (*curdir && !wcsnicmp( *curdir + 4, dos, wcslen( dos )) && (*curdir)[4 + wcslen( dos )] == '\\' && !(*curdir)[5 + wcslen( dos )])
++    {
++        dir[wcslen( dir ) + 1] = 0;
++        dir[wcslen( dir )] = '\\';
++        free( *curdir );
++        *curdir = dir;
++    }
++    else free( dir );
++
++    /* what start.exe is given, when the program needs another loader than this one */
++    if ((arg = malloc( wcslen( new_name ) * 3 + 1 )))
++    {
++        int len = ntdll_wcstoumbs( new_name + 4, wcslen( new_name + 4 ) + 1, arg, wcslen( new_name ) * 3 + 1, FALSE );
++        if (len > 0) main_argv[1] = arg;
++        else free( arg );
++    }
++    free( nt_name->Buffer );
++    init_unicode_string( nt_name, new_name );
++done:
++    free( dos );
++    free( xap );
++    free( link );
++    free( drive_c );
++    free( unix_name );
++    free_package( &pkg );
++}
++
+ void init_package( const UNICODE_STRING *nt_name, WCHAR **env, SIZE_T *pos, SIZE_T *size )
+ {
+     UNICODE_STRING true_nt_name, name = *nt_name;
+diff --git a/dlls/ntdll/unix/env.c b/dlls/ntdll/unix/env.c
+--- a/dlls/ntdll/unix/env.c
++++ b/dlls/ntdll/unix/env.c
+@@ -2101,6 +2101,7 @@
+     add_registry_environment( &env, &env_pos, &env_size );
+     add_autoexec_environment( &env, &env_pos, &env_size );
+     get_full_path( main_argv[1], curdir, &nt_name );
++    if (!is_prefix_bootstrap) init_phone_path( &nt_name, &curdir );
+     init_package( &nt_name, &env, &env_pos, &env_size );   /* a UWP app started straight from a launcher */
+     env[env_pos++] = 0;
+ 
+diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
+--- a/dlls/ntdll/unix/unix_private.h
++++ b/dlls/ntdll/unix/unix_private.h
+@@ -604,6 +604,7 @@
+ extern void set_load_order_app_name( const WCHAR *app_name );
+ extern BOOL package_native_fallback;
+ extern void add_package_load_orders( const char *entries, BOOL replace );
++extern void init_phone_path( UNICODE_STRING *nt_name, WCHAR **curdir );
+ extern void init_package( const UNICODE_STRING *nt_name, WCHAR **env, SIZE_T *pos, SIZE_T *size );
+ extern void package_set_env( WCHAR **env, SIZE_T *pos, SIZE_T *size, const char *name, const WCHAR *value );
+ extern WCHAR *package_get_env( WCHAR *env, SIZE_T pos, const char *name );
