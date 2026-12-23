@@ -6,7 +6,8 @@
 # wine-pogue release.
 #
 # One line each:  <name> <version> <sha256> <min-pogue> <source> [<source> ...]
-#   name       dosbox-x; win16rt's archives by file name (vb3run.exe ...; s3drivers.zip, S3's Windows 3.1 driver, and
+#   name       dosbox-x (wine-pogue's DOSBox-X for x86-64 Linux) and dosbox-x/arm64 (the same build for ARM64 Linux: only
+#              wine-pogue releases with an ARM64 runner read it); win16rt's archives by file name (vb3run.exe ...; s3drivers.zip, S3's Windows 3.1 driver, and
 #              SB16SND.DRV ... CSPMAN.DLL, Creative's Sound Blaster 16 driver, which Pogue puts into a whole Windows 3.1); framework/<package name>/<x64|x86|arm>;
 #              clr/Microsoft.NETCore.App/<x64|x86|arm> (CoreCLR for IL-only .NET apps), clr/WinMetadata/any (WinRT metadata),
 #              vcredist/<year>/<x64|x86> (Microsoft's Visual C++ redistributable of 2005 to 2022 (2022 is 2015-2022), whole:

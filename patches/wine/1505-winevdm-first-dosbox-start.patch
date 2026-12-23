@@ -1,0 +1,26 @@
+Subject: winevdm: The first DOS program uses wine-pogue's shaders and config folder
+
+winevdm asked for the Unix name of wine-pogue's DOSBox-X folder before win16rt had made it. When none of the data folder
+existed yet, there was no name, so the first DOS program ran without the CRT shader and DOSBox-X wrote its config to
+~/.config/dosbox-x. It asks once win16rt is done now.
+
+diff --git a/programs/winevdm/winevdm.c b/programs/winevdm/winevdm.c
+--- a/programs/winevdm/winevdm.c
++++ b/programs/winevdm/winevdm.c
+@@ -207,7 +207,6 @@
+     PROCESS_INFORMATION pi;
+ 
+     if (!get_dosbox_dir( dir )) return;
+-    dosbox_home = wine_get_unix_file_name( dir );
+     if ((!pogue_dosbox_ready( dir ) || downloads_list_old()) &&
+         CreateProcessW( NULL, cmdline, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi ))
+     {
+@@ -215,6 +214,8 @@
+         CloseHandle( pi.hThread );
+         CloseHandle( pi.hProcess );
+     }
++    /* only now: the folder has no Unix name before win16rt has made it */
++    dosbox_home = wine_get_unix_file_name( dir );
+     if (pogue_dosbox_ready( dir )) pogue_dosbox = wine_get_unix_file_name( dir );
+ }
+ 

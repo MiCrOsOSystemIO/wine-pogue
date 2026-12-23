@@ -83,6 +83,7 @@ DOSBOX_X_COMMIT="9a9f97e98453ffc8fa5f270ad6a30b57c6f0a4fc"
 DOSBOX_X_GIT="https://github.com/joncampbell123/dosbox-x.git"
 DOSBOX_X_RELEASE="dosbox-x-2026.12.01-pogue6"                # the build, and its release tag in DOWNLOADS_REPO
 DOSBOX_X_ASSET="wine-pogue-dosbox-x-x86_64.tar.xz"
+DOSBOX_X_ASSET_ARM64="wine-pogue-dosbox-x-aarch64.tar.xz"   # downloads.txt's dosbox-x/arm64 line
 FLUIDSYNTH_VERSION="2.6.4"
 FLUIDSYNTH_URL="https://github.com/FluidSynth/fluidsynth/archive/refs/tags/v$FLUIDSYNTH_VERSION.tar.gz"
 FLUIDSYNTH_SHA256="ee31ce876b17ab2d0e65f8f53269e99994e9b0621bf870dfdd1d2da750a10f9f"

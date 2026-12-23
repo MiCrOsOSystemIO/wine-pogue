@@ -1,0 +1,149 @@
+Subject: winevdm: DOS programs start on ARM64 computers
+
+An ARM64 computer has no 16-bit code segments (NtSetLdtEntries is not implemented there), and krnl386.exe16 crashes as it
+starts, reading a selector it could not set. winevdm imported it, for Windows 3.x programs, so DOS programs, which only need
+DOSBox, didn't start either. It is loaded when first used now (DELAYIMPORTS), which is never on ARM64; anywhere else
+winevdm still loads it before anything else. There a DOS program goes straight to DOSBox, and a 16-bit Windows program says
+that it can't run instead of crashing.
+
+wine-pogue's DOSBox-X counts as installed only when it is for the computer's processor, so win16rt is asked for the right
+one when a home folder was copied from an x86-64 PC. And a booted Windows 98 or ME gets DOSBox-X's normal core on ARM64:
+core=dynamic_x86 is only in its x86-64 build, and its dynamic_rec core doesn't run Windows 9x, as DOSBox-X's own help says.
+
+diff --git a/programs/winevdm/Makefile.in b/programs/winevdm/Makefile.in
+--- a/programs/winevdm/Makefile.in
++++ b/programs/winevdm/Makefile.in
+@@ -1,5 +1,6 @@
+ MODULE    = winevdm.exe
+-IMPORTS   = user32 gdi32 kernel
++IMPORTS   = user32 gdi32
++DELAYIMPORTS = kernel
+ ENABLE_ARCHS = $(WIN16_ARCH)
+ 
+ EXTRADLLFLAGS = -mwindows
+diff --git a/programs/winevdm/winevdm.c b/programs/winevdm/winevdm.c
+--- a/programs/winevdm/winevdm.c
++++ b/programs/winevdm/winevdm.c
+@@ -38,6 +38,15 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(winevdm);
+ 
++/* an ARM64 computer has no 16-bit code segments: krnl386.exe16 can't start on it (it crashes without its selectors),
++ * nor can Windows 3.x programs; DOS programs run, as DOSBox does all of it */
++static BOOL is_arm64_computer(void)
++{
++    USHORT process, native;
++
++    return IsWow64Process2( GetCurrentProcess(), &process, &native ) && native == IMAGE_FILE_MACHINE_ARM64;
++}
++
+ /* DOSBox builds to try, in order, after wine-pogue's own DOSBox-X. Classic DOSBox only reads the user's own config
+  * file with -userconf; in DOSBox-X that option writes a new config file instead, and DOSBox Staging reads it without
+  * being asked. */
+@@ -141,15 +150,24 @@
+     return TRUE;
+ }
+ 
+-/* whether wine-pogue's DOSBox-X is unpacked in the folder (win16rt writes .release last) */
++/* whether wine-pogue's DOSBox-X is unpacked in the folder (win16rt writes .release last), and is for this computer's
++ * processor (the ELF header's e_machine): win16rt replaces one that isn't, from a copied home folder */
+ static BOOL pogue_dosbox_ready( const WCHAR *dir )
+ {
++    unsigned char header[20];
+     WCHAR path[MAX_PATH];
++    DWORD size = 0;
++    HANDLE file;
+ 
+     swprintf( path, ARRAY_SIZE(path), L"%s\\.release", dir );
+     if (GetFileAttributesW( path ) == INVALID_FILE_ATTRIBUTES) return FALSE;
+     swprintf( path, ARRAY_SIZE(path), L"%s\\bin\\dosbox-x", dir );
+-    return GetFileAttributesW( path ) != INVALID_FILE_ATTRIBUTES;
++    file = CreateFileW( path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, 0 );
++    if (file == INVALID_HANDLE_VALUE) return FALSE;
++    if (!ReadFile( file, header, sizeof(header), &size, NULL )) size = 0;
++    CloseHandle( file );
++    if (size != sizeof(header) || memcmp( header, "\177ELF", 4 )) return TRUE;  /* a script, say: it's the user's */
++    return (header[18] | header[19] << 8) != (is_arm64_computer() ? 62 /* EM_X86_64 */ : 183 /* EM_AARCH64 */);
+ }
+ 
+ /* whether win16rt last looked at wine-pogue's downloads.txt (~/.cache/wine-pogue/downloads.txt) over a day ago,
+@@ -1091,6 +1109,13 @@
+       "exitonreset esc wait ctrl+esc wait up enter wait3 enter" NT_AGAIN, FALSE, NT_WINNT },
+ };
+ 
++/* the PC's core for a Windows: DOSBox-X has dynamic_x86 on x86-64 only, and the dynamic core of its ARM64 build doesn't
++ * run Windows 9x (its paging), so the normal core runs 98 and ME there */
++static const char *guest_core( const struct guest_os *os )
++{
++    return is_arm64_computer() && !strcmp( os->core, "dynamic_x86" ) ? "normal" : os->core;
++}
++
+ /* a variable holding a DOSBox-X setting's value: only letters, digits and _ - . and spaces */
+ static BOOL boot_setting( const char *name, char *buffer, DWORD size )
+ {
+@@ -1379,7 +1404,7 @@
+     p = write_dosbox_settings( p, cycles );
+     p += sprintf( p, "[dosbox]\nquit warning=false\nmachine=%s\nmemsize=%u\n", machine, memsize );
+     if (!strcmp( machine, "svga_s3" )) p += sprintf( p, "vmemsize=8\n" );
+-    p += sprintf( p, "[cpu]\ncputype=%s\ncore=%s\n", os->cputype, os->core );
++    p += sprintf( p, "[cpu]\ncputype=%s\ncore=%s\n", os->cputype, guest_core( os ) );
+     if (os->nt) p += sprintf( p, "[dosbox]\niodelay=0\niodelay16=0\niodelay32=0\n" );
+     if (os->nt == NT_WINNT_FLOPPY) p += sprintf( p, "[fdc, primary]\nenable=true\n" );
+     p += sprintf( p, "[dos]\nhard drive data rate limit=0\nfloppy drive data rate limit=0\n" );
+@@ -1822,6 +1847,25 @@
+ }
+ 
+ 
++/* whether a program is a 16-bit Windows (or OS/2) one, as LoadModule16 sees it, rather than a DOS one */
++static BOOL is_ne_program( const char *name )
++{
++    HANDLE file = CreateFileA( name, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, 0 );
++    IMAGE_DOS_HEADER header;
++    WORD magic = 0;
++    DWORD size;
++    BOOL ret = FALSE;
++
++    if (file == INVALID_HANDLE_VALUE) return FALSE;
++    if (ReadFile( file, &header, sizeof(header), &size, NULL ) && size == sizeof(header) &&
++        header.e_magic == IMAGE_DOS_SIGNATURE &&
++        SetFilePointer( file, header.e_lfanew, NULL, FILE_BEGIN ) != INVALID_SET_FILE_POINTER &&
++        ReadFile( file, &magic, sizeof(magic), &size, NULL ) && size == sizeof(magic))
++        ret = magic == IMAGE_OS2_SIGNATURE;
++    CloseHandle( file );
++    return ret;
++}
++
+ /***********************************************************************
+  *           main
+  */
+@@ -1836,6 +1880,10 @@
+     char *cmdline, *appname, **first_arg;
+     char *p;
+ 
++    /* loaded when it is first used (DELAYIMPORTS), for ARM64 computers: anywhere else at once, while the first
++     * megabyte is still free for its DOS memory */
++    if (!is_arm64_computer()) LoadLibraryW( L"krnl386.exe16" );
++
+     if (!argv[1]) usage();
+     if (!strcmp( argv[1], "--boot" )) boot_dosbox();
+ 
+@@ -1867,6 +1915,19 @@
+         for (i = 0; argv[i]; i++) WINE_TRACE( "argv[%d]: '%s'\n", i, argv[i] );
+     }
+ 
++    if (is_arm64_computer())
++    {
++        if (is_ne_program( appname ))
++        {
++            WINE_MESSAGE( "winevdm: can't exec '%s': 16-bit Windows programs don't run on ARM64 computers\n", appname );
++            ExitProcess( 11 );
++        }
++        if ((p = strrchr( appname, '.' )) && !stricmp( p, ".pif" )) pif_cmd( appname, cmdline + 1 );
++        else start_dosbox( appname, cmdline + 1 );
++        WINE_MESSAGE( "winevdm: can't exec '%s'\n", appname );
++        ExitProcess( 11 );
++    }
++
+     GetStartupInfoA( &info );
+     showCmd[0] = 2;
+     showCmd[1] = (info.dwFlags & STARTF_USESHOWWINDOW) ? info.wShowWindow : SW_SHOWNORMAL;

@@ -56,7 +56,8 @@ found = {}
 for patch in sys.argv[1:]:
     text = "".join(l[1:] for l in open(patch) if l.startswith("+") and not l.startswith("+++"))
     for url, name, sha in re.findall(r'L"(https://[^"]+)",\s*L"([^"]+)",\s*"([0-9a-f]{64})"', text):
-        found["dosbox-x" if name.startswith("wine-pogue-dosbox-x") else name] = (url, name, sha)
+        key = ("dosbox-x/arm64" if "-aarch64." in url else "dosbox-x") if name.startswith("wine-pogue-dosbox-x") else name
+        found[key] = (url, name, sha)
 found = list(found.values())
 if not found:
     sys.exit(1)
@@ -73,6 +74,26 @@ while read -r url name sha; do
     fi
     rm -f "$TMP/$name"
 done < "$TMP/win16"
+
+# DOSBox-X: downloads.txt names the same build for both processors, each its own archive
+python3 -I - "$REPO/scripts" "$REPO/downloads.txt" "$DOSBOX_X_ASSET" "$DOSBOX_X_ASSET_ARM64" <<'EOF' || fail=1
+import sys
+sys.path.insert(0, sys.argv[1])
+import uwptool
+listed = {e["name"]: e for e in uwptool.parse_downloads(open(sys.argv[2]).read())}
+bad = 0
+for name, asset in (("dosbox-x", sys.argv[3]), ("dosbox-x/arm64", sys.argv[4])):
+    e = listed.get(name)
+    if not e and name == "dosbox-x/arm64":
+        print("WARN  downloads.txt has no dosbox-x/arm64: DOS games on ARM64 computers need the system's DOSBox")
+    elif not e or not all(url.endswith("/" + asset) for url, _ in e["sources"]):
+        print("FAIL  %s: downloads.txt must name %s" % (name, asset))
+        bad = 1
+    elif name != "dosbox-x" and e["version"] != listed["dosbox-x"]["version"]:
+        print("FAIL  %s is %s, but dosbox-x is %s" % (name, e["version"], listed["dosbox-x"]["version"]))
+        bad = 1
+sys.exit(bad)
+EOF
 
 # uwptool.py's framework packages, each downloaded and checked by uwptool itself
 python3 -I -c '

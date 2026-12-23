@@ -1,0 +1,193 @@
+Subject: win16rt: ARM64 computers download wine-pogue's DOSBox-X for ARM64
+
+scripts/build-dosbox-x.sh makes DOSBox-X for aarch64 Linux too. ARM64 computers take downloads.txt's "dosbox-x/arm64"
+(patch 1501 read that line already), or the build in the table once its address and checksum are filled in; it stays
+empty until the archive is published. The archive has a name of its own in the cache, and a DOSBox-X folder with a program
+for the other processor (a home folder copied from an x86-64 PC) counts as none, so the right one replaces it. Nothing
+changes for x86-64 computers, whose line in downloads.txt is still "dosbox-x".
+
+diff --git a/programs/win16rt/main.c b/programs/win16rt/main.c
+--- a/programs/win16rt/main.c
++++ b/programs/win16rt/main.c
+@@ -65,7 +65,7 @@
+ 
+ /* The archives, as built in: wine-pogue's downloads.txt names them the same way (name) and is tried first.
+  * scripts/check-downloads.sh in wine-pogue checks these addresses and checksums, and the file's, before each release. */
+-enum source { VB3RUN, VBRUN123, BOWEP, DOSBOX_X, S3_WIN31, SB16_SND, SB16_FM, SB16_AUX, SB16_VXD, SB16_MIDIMAP,
++enum source { VB3RUN, VBRUN123, BOWEP, DOSBOX_X, DOSBOX_X_ARM64, S3_WIN31, SB16_SND, SB16_FM, SB16_AUX, SB16_VXD, SB16_MIDIMAP,
+               SB16_CSPMAN };
+ 
+ /* the DOSBox-X build built in, written into its folder (.release) once it is unpacked */
+@@ -74,8 +74,8 @@
+ static const struct
+ {
+     const WCHAR *url;
+-    const WCHAR *file;    /* its name in the cache (DOSBox-X's: wine-pogue-<version>.tar.xz) */
+-    const char *sha256;
++    const WCHAR *file;    /* its name in the cache (DOSBox-X's: see archive_path) */
++    const char *sha256;   /* "" for one not published yet: only downloads.txt can name it */
+     const char *name;     /* in downloads.txt */
+     const char *version;
+ } sources[] =
+@@ -91,6 +91,8 @@
+     [DOSBOX_X] = { L"https://github.com/geoffwoollams/wine-pogue-downloads/releases/download/dosbox-x-2026.12.01-pogue5/wine-pogue-dosbox-x-x86_64.tar.xz",
+                    L"wine-pogue-dosbox-x-2026.12.01-pogue5.tar.xz",
+                    "87709fd164bc078588c395b54816139f70864e6dedda9ec10b333297c2a3c6b7", "dosbox-x", DOSBOX_X_RELEASE },
++    /* the same for ARM64 computers: DOSBOX_X_RELEASE's wine-pogue-dosbox-x-aarch64.tar.xz, once it is published */
++    [DOSBOX_X_ARM64] = { L"", L"", "", "dosbox-x/arm64", "" },
+     /* S3's Windows 3.1 driver for the Vision864 and Trio64 (1.41B5), DOSBox-X's S3 card: Pogue installs it into a
+      * whole Windows 3.1 */
+     [S3_WIN31] = { L"https://archive.org/download/s3drivers/s3drivers.zip", L"s3drivers.zip",
+@@ -393,6 +395,14 @@
+     return found;
+ }
+ 
++/* where an archive is kept in the cache; DOSBox-X's name has its version and, but for x86-64, its processor */
++static void archive_path( enum source source, const char *version, WCHAR path[MAX_PATH] )
++{
++    if (source == DOSBOX_X) swprintf( path, MAX_PATH, L"%s\\wine-pogue-%S.tar.xz", cache_dir, version );
++    else if (source == DOSBOX_X_ARM64) swprintf( path, MAX_PATH, L"%s\\wine-pogue-%S-aarch64.tar.xz", cache_dir, version );
++    else swprintf( path, MAX_PATH, L"%s\\%s", cache_dir, sources[source].file );
++}
++
+ /* one version of an archive: from the cache, or downloaded from the first of its addresses that gives it */
+ static BOOL load_version( enum source source, const char *sha256, const char *version, WCHAR * const *urls,
+                           unsigned int count )
+@@ -401,8 +411,7 @@
+     unsigned int i;
+     HRESULT hr;
+ 
+-    if (source == DOSBOX_X) swprintf( path, ARRAY_SIZE(path), L"%s\\wine-pogue-%S.tar.xz", cache_dir, version );
+-    else swprintf( path, ARRAY_SIZE(path), L"%s\\%s", cache_dir, sources[source].file );
++    archive_path( source, version, path );
+     if (read_file( path, &archive_data[source], &archive_size[source] ))
+     {
+         if (sha256_matches( archive_data[source], archive_size[source], sha256 )) goto done;
+@@ -452,6 +461,7 @@
+ 
+     if ((e = find_entry( sources[source].name )) &&
+         load_version( source, e->sha256, e->version, e->urls, e->count )) goto done;
++    if (!*sources[source].sha256) return FALSE;
+     if (!load_version( source, sources[source].sha256, sources[source].version, &url, 1 )) return FALSE;
+ done:
+     archive_failed[source] = FALSE;
+@@ -532,7 +542,30 @@
+     return TRUE;
+ }
+ 
+-/* the DOSBox-X build in the folder (its .release), "" when there is none */
++/* a Linux program for x86-64 can't run on this computer */
++static BOOL is_arm64_computer(void)
++{
++    USHORT process, native;
++
++    return IsWow64Process2( GetCurrentProcess(), &process, &native ) && native == IMAGE_FILE_MACHINE_ARM64;
++}
++
++/* the processor a Linux program is for (its ELF header's e_machine), 0 when it can't be read */
++static WORD elf_machine( const WCHAR *path )
++{
++    unsigned char header[20];
++    DWORD size = 0;
++    HANDLE file = CreateFileW( path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, 0 );
++
++    if (file == INVALID_HANDLE_VALUE) return 0;
++    if (!ReadFile( file, header, sizeof(header), &size, NULL )) size = 0;
++    CloseHandle( file );
++    if (size != sizeof(header) || memcmp( header, "\177ELF", 4 )) return 0;
++    return header[18] | header[19] << 8;
++}
++
++/* the DOSBox-X build in the folder (its .release), "" when there is none, or only one for another processor (the
++ * home folder was copied from another computer) */
+ static void installed_dosbox( const WCHAR *dir, char *version, size_t len )
+ {
+     WCHAR path[MAX_PATH];
+@@ -542,6 +575,7 @@
+     *version = 0;
+     swprintf( path, ARRAY_SIZE(path), L"%s\\bin\\dosbox-x", dir );
+     if (GetFileAttributesW( path ) == INVALID_FILE_ATTRIBUTES) return;
++    if (elf_machine( path ) == (is_arm64_computer() ? 62 /* EM_X86_64 */ : 183 /* EM_AARCH64 */)) return;
+     swprintf( path, ARRAY_SIZE(path), L"%s\\.release", dir );
+     if (!read_file( path, &data, &size )) return;
+     for (i = 0; i < size && i < len - 1 && data[i] != '\n' && data[i] != '\r'; i++) version[i] = data[i];
+@@ -581,49 +615,36 @@
+     return an > bn;
+ }
+ 
+-/* a Linux program for x86-64 can't run on this computer */
+-static BOOL is_arm64_computer(void)
+-{
+-    USHORT process, native;
+-
+-    return IsWow64Process2( GetCurrentProcess(), &process, &native ) && native == IMAGE_FILE_MACHINE_ARM64;
+-}
+-
+ /* unpacks wine-pogue's DOSBox-X into the data folder, replacing an older release (never a newer one); TRUE when it is there */
+ static BOOL install_dosbox(void)
+ {
+     WCHAR dir[MAX_PATH], tmp[MAX_PATH], old[MAX_PATH], archive[MAX_PATH], path[MAX_PATH];
+     char *unix_archive = NULL, *unix_tmp = NULL, installed[64];
++    enum source source = is_arm64_computer() ? DOSBOX_X_ARM64 : DOSBOX_X;
+     const struct entry *e;
+     BOOL ok = FALSE;
+ 
+     if (!get_dosbox_dir( dir )) return FALSE;
+     installed_dosbox( dir, installed, sizeof(installed) );
+     /* the build downloads.txt names; without it, the one there is kept, or else the built-in one */
+-    if (is_arm64_computer())
++    if (!(e = find_entry( sources[source].name )) && !*sources[source].sha256)
+     {
+-        /* only a build downloads.txt has for it; winevdm runs DOS programs in the system's DOSBox without one */
+-        if (!(e = find_entry( "dosbox-x/arm64" )))
+-        {
+-            if (verbose) MESSAGE( "win16rt: there is no DOSBox-X for ARM64 computers to download: "
+-                                  "DOS programs need the system's dosbox-x, dosbox-staging or dosbox\n" );
+-            return TRUE;
+-        }
+-        if (!dosbox_newer( e->version, installed )) return TRUE;
+-        if (!load_version( DOSBOX_X, e->sha256, e->version, e->urls, e->count )) return *installed != 0;
++        if (verbose) MESSAGE( "win16rt: there is no DOSBox-X for ARM64 computers to download: "
++                              "DOS programs need the system's dosbox-x, dosbox-staging or dosbox\n" );
++        return TRUE;
+     }
+-    else if ((e = find_entry( "dosbox-x" ))) { if (!dosbox_newer( e->version, installed )) return TRUE; }
++    if (e) { if (!dosbox_newer( e->version, installed )) return TRUE; }
+     else if (*installed) return TRUE;
+-    if (!archive_data[DOSBOX_X] && !load_archive( DOSBOX_X )) return *installed != 0;
++    if (!load_archive( source )) return *installed != 0;
+     /* the newer build couldn't be had, and the fallback is no newer than the one there */
+-    if (*installed && !dosbox_newer( archive_version[DOSBOX_X], installed )) return TRUE;
++    if (*installed && !dosbox_newer( archive_version[source], installed )) return TRUE;
+ 
+     /* the archive is unpacked by the host's tar, which keeps the program executable */
+-    swprintf( archive, ARRAY_SIZE(archive), L"%s\\wine-pogue-%S.tar.xz", cache_dir, archive_version[DOSBOX_X] );
++    archive_path( source, archive_version[source], archive );
+     if (GetFileAttributesW( archive ) == INVALID_FILE_ATTRIBUTES &&
+-        !write_file( cache_dir, archive, archive_data[DOSBOX_X], archive_size[DOSBOX_X] )) goto done;
+-    free( archive_data[DOSBOX_X] );
+-    archive_data[DOSBOX_X] = NULL;
++        !write_file( cache_dir, archive, archive_data[source], archive_size[source] )) goto done;
++    free( archive_data[source] );
++    archive_data[source] = NULL;
+ 
+     swprintf( tmp, ARRAY_SIZE(tmp), L"%s.new", dir );
+     swprintf( old, ARRAY_SIZE(old), L"%s.old", dir );
+@@ -638,7 +659,7 @@
+         goto done;
+     }
+     swprintf( path, ARRAY_SIZE(path), L"%s\\dosbox-x\\%s", tmp, L".release" );
+-    if (!write_file( tmp, path, (const unsigned char *)archive_version[DOSBOX_X], strlen( archive_version[DOSBOX_X] ) )) goto done;
++    if (!write_file( tmp, path, (const unsigned char *)archive_version[source], strlen( archive_version[source] ) )) goto done;
+     if (GetFileAttributesW( dir ) != INVALID_FILE_ATTRIBUTES && !MoveFileW( dir, old )) goto done;
+     swprintf( path, ARRAY_SIZE(path), L"%s\\dosbox-x", tmp );
+     ok = MoveFileW( path, dir );
+@@ -650,7 +671,7 @@
+     HeapFree( GetProcessHeap(), 0, unix_archive );
+     HeapFree( GetProcessHeap(), 0, unix_tmp );
+     if (!ok) ERR( "DOSBox-X could not be installed into %s\n", debugstr_w(dir) );
+-    else if (verbose) MESSAGE( "win16rt: DOSBox-X %s is installed\n", archive_version[DOSBOX_X] );
++    else if (verbose) MESSAGE( "win16rt: DOSBox-X %s is installed\n", archive_version[source] );
+     return ok || *installed;
+ }
+ 
