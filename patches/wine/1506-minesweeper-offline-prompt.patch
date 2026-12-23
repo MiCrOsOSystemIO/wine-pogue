@@ -1,0 +1,160 @@
+Subject: ws2_32, ntdll, windows.networking.connectivity: Minesweeper's "Downloading Game Data" prompt closes offline
+
+Microsoft Minesweeper opens "Downloading Game Data" when it signs in and closes it when its Xbox Live requests have
+failed. A close that comes while the prompt is still opening is ignored ("already in transition") and it stays over the
+menu for ever. The prompt is open once the game has finished loading, which took 2 to 4 s after the sign-in on a busy
+computer and longer the slower it is, so the fixed 2 s of the first refused lookup was often too short. That lookup now
+fails once the app has stopped reading (less than 256 KB in a second), still no sooner than WINE_UWP_NET_FAIL_MS and no
+later than 20 s; lookups of the same name made meanwhile wait with it. This needs GetProcessIoCounters, which reported
+nothing: it now gives the current process's counts.
+
+With no network at all the game skipped its requests, as Windows reports no internet connection, and closed the prompt
+in the same frame that opened it. WINE_UWP_OFFLINE=0 (Minesweeper's apps/ setting) now reports a connection then too.
+
+diff --git a/dlls/ntdll/unix/process.c b/dlls/ntdll/unix/process.c
+--- a/dlls/ntdll/unix/process.c
++++ b/dlls/ntdll/unix/process.c
+@@ -1101,6 +1101,26 @@
+         ret = STATUS_INVALID_INFO_CLASS; \
+         break
+ 
++/* what this process has read and written, from the kernel's counts (left zero where it gives none) */
++static void fill_io_counters( IO_COUNTERS *pii )
++{
++#ifdef linux
++    unsigned long long value;
++    char line[64];
++    FILE *f;
++
++    if (!(f = fopen( "/proc/self/io", "r" ))) return;
++    while (fgets( line, sizeof(line), f ))
++    {
++        if (sscanf( line, "rchar: %llu", &value ) == 1) pii->ReadTransferCount = value;
++        else if (sscanf( line, "wchar: %llu", &value ) == 1) pii->WriteTransferCount = value;
++        else if (sscanf( line, "syscr: %llu", &value ) == 1) pii->ReadOperationCount = value;
++        else if (sscanf( line, "syscw: %llu", &value ) == 1) pii->WriteOperationCount = value;
++    }
++    fclose( f );
++#endif
++}
++
+ /**********************************************************************
+  *           NtQueryInformationProcess  (NTDLL.@)
+  */
+@@ -1187,8 +1207,9 @@
+                 else if (!handle) ret = STATUS_INVALID_HANDLE;
+                 else
+                 {
+-                    /* FIXME : real data */
+                     memset(&pii, 0 , sizeof(IO_COUNTERS));
++                    /* FIXME: only known for the current process */
++                    if (handle == GetCurrentProcess()) fill_io_counters( &pii );
+                     memcpy(info, &pii, sizeof(IO_COUNTERS));
+                     len = sizeof(IO_COUNTERS);
+                 }
+diff --git a/dlls/windows.networking.connectivity/network_information.c b/dlls/windows.networking.connectivity/network_information.c
+--- a/dlls/windows.networking.connectivity/network_information.c
++++ b/dlls/windows.networking.connectivity/network_information.c
+@@ -280,11 +280,18 @@
+     struct connection_profile *impl = impl_from_IConnectionProfile( iface );
+     NetworkConnectivityLevel network_connectivity_level;
+     NLM_CONNECTIVITY connectivity = 0xdeadbeef;
++    WCHAR offline[8];
+     HRESULT hr;
+ 
+     TRACE( "iface %p, value %p\n", iface, value );
+ 
+     if (!value) return E_POINTER;
++    /* WINE_UWP_OFFLINE=0: the app is told there is internet even when this computer has no network */
++    if (GetEnvironmentVariableW( L"WINE_UWP_OFFLINE", offline, ARRAY_SIZE(offline) ) && !wcscmp( offline, L"0" ))
++    {
++        *value = NetworkConnectivityLevel_InternetAccess;
++        return S_OK;
++    }
+     if (FAILED(hr = INetworkListManager_GetConnectivity( impl->network_list_manager, &connectivity ))) return hr;
+ 
+     if (connectivity == NLM_CONNECTIVITY_DISCONNECTED)
+diff --git a/dlls/ws2_32/protocol.c b/dlls/ws2_32/protocol.c
+--- a/dlls/ws2_32/protocol.c
++++ b/dlls/ws2_32/protocol.c
+@@ -226,30 +226,70 @@
+     if (prev && (DWORD)(now - prev) < 10000) Sleep( 5000 );
+ }
+ 
++/* Waits until the app has stopped loading: at least min_ms, then until it has read less than 256 KB in the last
++ * second, and no longer than 20 s. */
++static void wait_for_loading( DWORD min_ms )
++{
++    ULONGLONG start = GetTickCount64(), read[4] = {0};
++    DWORD max_ms = max( min_ms, 20000 ), elapsed;
++    unsigned int n = 0;
++    IO_COUNTERS io;
++
++    for (;;)
++    {
++        if (!GetProcessIoCounters( GetCurrentProcess(), &io ))
++        {
++            Sleep( min_ms );
++            return;
++        }
++        elapsed = GetTickCount64() - start;
++        if (elapsed >= max_ms) break;
++        /* read[n % 4] is the count from four samples (a second) ago */
++        if (n >= 4 && elapsed >= min_ms && io.ReadTransferCount - read[n % 4] < 256 * 1024) break;
++        read[n % 4] = io.ReadTransferCount;
++        n++;
++        Sleep( 250 );
++    }
++    TRACE( "the refused lookup took %lu ms.\n", elapsed );
++}
++
+ /* A lookup that fails because the network is blocked takes a moment to fail, as it does with a cable out, rather than
+- * at once: Microsoft's casual games open "Downloading Game Data" and close it as soon as their Xbox Live requests
+- * have failed, which, instantly, is before the prompt has finished opening, and it then never closes. Only the first
+- * failure for each name waits (WINE_UWP_NET_FAIL_MS, default 2000, 0 for none), so a game that then retries still
+- * gets on. */
++ * at once. Microsoft's casual games open "Downloading Game Data" and close it as soon as their Xbox Live requests
++ * have failed; a close that comes before the prompt has finished opening is ignored, and it then never closes. The
++ * prompt is open once the app has loaded what it was loading, which takes longer on a slower computer, so the first
++ * lookup of each name fails only when the app has stopped reading (at least WINE_UWP_NET_FAIL_MS, default 2000; 0 for
++ * no wait at all). Lookups of the same name made meanwhile wait with it; later ones fail at once, so retries don't
++ * slow the game. */
+ static void blocked_lookup_delay( const char *name )
+ {
+     static char seen[32][64];
++    static BOOL done[32];
+     static unsigned int count;
+     static SRWLOCK lock = SRWLOCK_INIT;
+     char value[16];
+     DWORD ms = 2000;
+     unsigned int i;
+-    BOOL first = TRUE;
++    BOOL first = FALSE;
+ 
+     realms_retry_delay( name );
+     if (!net_blocked() || !name) return;
++    if (GetEnvironmentVariableA( "WINE_UWP_NET_FAIL_MS", value, sizeof(value) )) ms = atoi( value );
++    if (!ms) return;
+     AcquireSRWLockExclusive( &lock );
+-    for (i = 0; i < count; i++) if (!_stricmp( seen[i], name )) first = FALSE;
+-    if (first && count < ARRAY_SIZE(seen)) { lstrcpynA( seen[count], name, sizeof(seen[0]) ); count++; }
++    for (i = 0; i < count; i++) if (!_strnicmp( seen[i], name, sizeof(seen[0]) - 1 )) break;
++    if (i == count && count < ARRAY_SIZE(seen))
++    {
++        lstrcpynA( seen[count++], name, sizeof(seen[0]) );
++        first = TRUE;
++    }
+     ReleaseSRWLockExclusive( &lock );
+-    if (!first) return;
+-    if (GetEnvironmentVariableA( "WINE_UWP_NET_FAIL_MS", value, sizeof(value) )) ms = atoi( value );
+-    if (ms) Sleep( ms );
++    if (i == ARRAY_SIZE(seen)) return;
++    if (first)
++    {
++        wait_for_loading( ms );
++        done[i] = TRUE;
++    }
++    else while (!ReadAcquire( (LONG *)&done[i] )) Sleep( 50 );
+ }
+ 
+ static BOOL net_blocked_name( const char *name )
