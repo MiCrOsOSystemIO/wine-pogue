@@ -824,7 +824,8 @@ class Parser {
     if (!this.begun && !docInfo(this.doc).xml) text = text.replace(/^(\s*(?:<!--[^]*?-->\s*)+<!doctype\s+html)\s*>/i, '$1 PUBLIC "-//W3C//DTD HTML 3.2//EN">');
     this.begun = true;
     this.writing = true;
-    if (!docInfo(this.doc).xml && !(this.open && !/<\/script/i.test(text))) text = oldTags(this.doc, htmlUrls(text), docInfo(this.doc).mode || 5);
+    /* the rest of a script that came in parts is no HTML */
+    if (!docInfo(this.doc).xml && !this.open) text = oldTags(this.doc, htmlUrls(text), docInfo(this.doc).mode || 5);
     try { this.doc.defaultView.Document.prototype.write.call(this.doc, text); } catch (e) { log(1, 'write', e.stack); }
     flushRecords(); 
     this.writing = false;
