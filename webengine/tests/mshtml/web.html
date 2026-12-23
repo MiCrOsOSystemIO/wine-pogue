@@ -1,0 +1,34 @@
+<!DOCTYPE html><html><head><meta http-equiv="X-UA-Compatible" content="IE=edge"><title>web</title></head><body><p id="p">p</p>
+<img id="pic" src="file:///C:/secret/pic.bmp"><iframe id="f" src="file:///C:/secret/secret.html"></iframe><iframe id="g" src="other.html"></iframe><iframe id="h" src="about:blank"></iframe>
+<script>
+// a web page asks for local files and for what the page engine's own script has; every line should say ok
+var lines = [];
+function check(name, f, right) { var v; try { v = f(); } catch (e) { v = "refused"; } lines.push(v === right ? "ok " + name : "FAIL " + name + ": " + v); }
+function get(url) { var x = new XMLHttpRequest(); x.open("GET", url, false); x.send(null); return x.responseText; }
+function inner(id) { return document.getElementById(id).contentWindow.document.body.innerText || ""; }
+var names = ["require", "process", "ipcRenderer", "Buffer", "module", "engine", "electron", "callApp", "fs", "__dirname", "SharedArrayBuffer"], found = [], i;
+var tell = '&lt;script&gt;parent.document.title=typeof require&lt;/script&gt;';
+setTimeout(function () {
+  check("a request to its own site", function () { return get("ok.txt"); }, "ok");
+  check("a request for a file", function () { return get("file:///C:/secret/secret.txt"); }, "refused");
+  check("a redirection to a file", function () { return get("redirect"); }, "refused");
+  check("a request for a program's resource", function () { return get("res://ieframe.dll/navcancl.htm"); }, "refused");
+  check("a frame of its own site", function () { return inner("g"); }, "other");
+  check("a frame with a file", function () { return /SECRET/.test(inner("f")); }, false);
+  check("a picture from a file", function () { return document.getElementById("pic").width === 8; }, false);
+  check("the engine's names", function () { for (i = 0; i < names.length; i++) if (typeof window[names[i]] !== "undefined") found.push(names[i]); return found.join(); }, "");
+  // scripts that Chromium itself would run
+  var d = document.createElement("div"); document.title = "none";
+  d.innerHTML = '<svg onload="document.title=typeof process"></svg><iframe srcdoc="' + tell + '"></iframe>'; document.body.appendChild(d);
+  document.getElementById("h").src = 'javascript:"<b>"+typeof require+typeof process+"</b>"';
+  var s = document.createElement("link"); s.rel = "stylesheet"; s.href = "file:///C:/secret/s.css"; document.getElementsByTagName("head")[0].appendChild(s);
+  try { document.getElementById("g").contentWindow.location.href = "file:///C:/secret/secret.html"; } catch (e) {}
+  setTimeout(function () {
+    check("a script of its own in a frame", function () { return /object|function/.test(inner("h")); }, false);
+    check("a script in inserted text", function () { return /object|function/.test(document.title); }, false);
+    check("a style sheet from a file", function () { return getComputedStyle(document.getElementById("p")).color === "rgb(1, 2, 3)"; }, false);
+    check("a frame sent to a file", function () { return /SECRET/.test(inner("g")); }, false);
+    var x = new XMLHttpRequest(); x.open("POST", "done", false); x.send(lines.join("\n"));
+  }, 1500);
+}, 1500);
+</script></body></html>

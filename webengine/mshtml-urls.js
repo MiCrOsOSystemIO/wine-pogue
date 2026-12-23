@@ -3,6 +3,8 @@
  * be relative to them: pages have them as wine-url://<kind>.<what holds the page, in hex>/<path> */
 const KNOWN = /^(https?|ftp|file|about|data|javascript|jscript|vbscript|blob|mailto|tel|wine-url):/i;
 const FOREIGN = /^\s*[a-z][\w+.-]+:/i;
+const hexOf = text => Array.from(new TextEncoder().encode(text), b => b.toString(16).padStart(2, '0')).join('');
+const ofHex = hex => new TextDecoder().decode(Uint8Array.from(hex.replace(/\./g, '').match(/../g) || [], b => parseInt(b, 16)));
 function toEngine(url) {
   if (KNOWN.test(url)) return url;
   let m = /^(mk|ms-its|its):(@msitstore:)?(.*?::)\/?(.*)$/i.exec(url);
@@ -10,11 +12,11 @@ function toEngine(url) {
   else if ((m = /^(res:\/\/.*?\.[a-z]{2,4})(\/)(.*)$/i.exec(url) || /^([a-z][\w+.-]*:(?:\/\/+[^/?#]*)?)(\/?)(.*)$/i.exec(url))) m = [m[1], m[2], m[3]];
   else return url;
   /* y: there was no slash after the first part (for kind:path, there is none after the colon) */
-  return `wine-url://${m[1] ? 'x' : 'y'}.${Buffer.from(m[0]).toString('hex').replace(/.{60}/g, '$&.').replace(/\.$/, '')}/${m[2]}`;
+  return `wine-url://${m[1] ? 'x' : 'y'}.${hexOf(m[0]).replace(/.{60}/g, '$&.').replace(/\.$/, '')}/${m[2]}`;
 }
 const OURS = /wine-url:\/\/([xy])\.([0-9a-f.]+)(?:\/([^\s"'<>)]*))?/gi;
 const fromEngine = text => text.replace(OURS, (all, slash, hex, rest) => {
-  const first = Buffer.from(hex.replace(/\./g, ''), 'hex').toString();
+  const first = ofHex(hex);
   return first + (slash === 'x' || rest && !/^[?#]/.test(rest) && !first.endsWith(':') ? '/' : '') + (rest || '');
 });
 

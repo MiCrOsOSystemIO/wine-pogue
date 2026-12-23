@@ -3,84 +3,194 @@
  * mshtml calls (Gecko's DOM interfaces, mshtml-ops.js), and tells it what happens in the pages, waiting for its answers.
  * Scripts of pages don't run here but in the app, in Wine's jscript and vbscript.
  *
- * Every message is its size (32 bits) and: type, id or flags, ... The app's process and this one take turns: while one
- * waits for an answer it also serves the other's calls. When the app starts to call it wakes us up and we stay with it,
- * reading its calls, until it is back in its message loop and says so (IDLE). */
+ * Every message is: type, id or flags, ... The app's process and this one take turns: while one waits for an answer it also
+ * serves the other's calls. When the app starts to call it wakes us up and we stay with it, reading its calls, until it is
+ * back in its message loop and says so (IDLE).
+ *
+ * This process is in Chromium's sandbox, without Node: it reaches the app through Electron's own process (mshtml-main.js),
+ * which takes 100 times as long as a pipe, so once it can, through a file that mshtml-worker.js reads and writes (see there).
+ * Messages are numbered, as each may take either way; big ones always take the first. */
 if (location.href !== 'http://page.wine/') return;
 
-const fs = require('fs'), path = require('path');
-const dir = process.argv.find(a => a.startsWith('--engine-dir=')).slice(13);
 const { ops, classes } = require('./mshtml-ops.js');
 const { KNOWN, FOREIGN, toEngine, fromEngine, attrUrl, cssUrls } = require('./mshtml-urls.js');
 const { ipcRenderer } = require('electron');
 
-const CALL = 1, RESULT = 2, CALLBACK = 3, ANSWER = 4, RELEASE = 5, IDLE = 6, WAKE = 0x100;
+const CALL = 1, RESULT = 2, CALLBACK = 3, ANSWER = 4, RELEASE = 5, IDLE = 6, POSTS = 7, WAKE = 0x100;
 const PAGE = { EVENT: 1, RECORDS: 2, PARSED: 3, LOADED: 4, FRAME_ADDED: 5, FRAME_GONE: 6, LOAD_FRAME: 7, NAVIGATE: 8, MEDIA: 9,
   CONTEXT_MENU: 10, DROP_LISTENERS: 11, LOG: 12, TOOLTIP: 13, PLUGIN: 14, PLUGIN_GONE: 15, PLUGIN_RECT: 16, CARET: 17 };
 const REC_BIND = 0, REC_SCRIPT = 1, REC_PARSER_SCRIPT = 2, REC_ATTR = 3;
 const NS_OK = 0, E_FAIL = 0x80004005, E_INVALIDARG = 0x80070057, E_NOTIMPL = 0x80004001;
 
-const DEBUG = process.env.WINE_MSHTML_ENGINE_DEBUG;
-const debug = DEBUG ? (...a) => fs.writeSync(2, a.map(x => typeof x === 'string' ? x.slice(0, 150) : String(x)).join(' ') + '\n') : () => {};
+const DEBUG = process.argv.includes('--engine-debug');
+const debug = DEBUG ? (...a) => ipcRenderer.send('debug', a.map(x => typeof x === 'string' ? x.slice(0, 150) : String(x)).join(' ')) : () => {};
+
+/* ---- bytes ---- */
+
+const NONE = new Uint8Array(0), encoder = new TextEncoder();
+const utf8 = text => encoder.encode(text);
+function concat(list) {
+  const all = new Uint8Array(list.reduce((n, b) => n + b.length, 0));
+  let at = 0;
+  for (const b of list) { all.set(b, at); at += b.length; }
+  return all;
+}
+/* also of 16-bit units, which needn't be valid UTF-16 */
+function charsOf(units) {
+  if (units.length <= 4096) return String.fromCharCode.apply(null, units);
+  let text = '';
+  for (let i = 0; i < units.length; i += 4096) text += String.fromCharCode.apply(null, units.subarray(i, i + 4096));
+  return text;
+}
+
+/* ---- the file that is shared with the app: see mshtml-worker.js ---- */
+
+const SLOTS = 8, SLOT = 65536, HEAD = 24, SHARED = 4096;
+const KICK = 0, SEEN = 1, RUNNING = 2, OUT = 3, DONE = 4, IN = 5, WAITING = 6, APP = 7, NAPPING = 8, EVENTS = 9, ELSEWHERE = 10;
+/* Chromium's main thread may not sleep, for pages' sake, but ours has to wait for the app anyway, and when it does so without a
+ * pause it gets its turn on a busy processor last. mshtml-main.js allows V8's own functions for this */
+%SetAllowAtomicsWait(true);
+let shared = null, memory = null, bytes = null, shared32 = null;   /* its numbers, and all of it */
+let fast = false;               /* the app uses it as well */
+let taken = 0, given = 0, theirs = 0, rung = 0;       /* records: that we took, that we made and that the app took; and the sleep it was rung from */
+
+function kick() {
+  Atomics.add(shared, KICK, 1);
+  if (!Atomics.load(shared, RUNNING) || Atomics.load(shared, NAPPING)) Atomics.notify(shared, KICK);
+}
+/* the worker sleeps, and has seen all there was */
+const asleep = () => !shared || !Atomics.load(shared, RUNNING) && Atomics.load(shared, SEEN) === Atomics.load(shared, KICK) && Atomics.load(shared, DONE) === given && Atomics.load(shared, IN) === taken;
+/* once our records are in the file: the app may have gone to sleep before */
+function ring() {
+  if (!shared || rung === given || Atomics.load(shared, DONE) !== given) return;
+  rung = given;
+  if (Atomics.load(shared, APP)) ipcRenderer.send('ring');
+}
+/* nobody waits for an answer to what we sent */
+function settle() {
+  if (!shared || rung === given) return;
+  for (const end = performance.now() + 2000; rung !== given && performance.now() < end;) {
+    const events = Atomics.load(shared, EVENTS);
+    ring();
+    if (rung !== given) Atomics.wait(shared, EVENTS, events, 1000);
+  }
+}
+
+/* The app waits for our first message until the file is open, as a page that works from its start on may leave us no time later */
+function startWorker() {
+  let worker, said = false;
+  const hello = () => { if (!said) { said = true; new Out().u32(CALLBACK).u32(0).u32(0).u32(PAGE.LOG).u32(0).str('hello').send(); } };
+  const failed = why => { log(1, 'no shared file:', why); hello(); };
+  setTimeout(hello, 5000);
+  try {
+    memory = new SharedArrayBuffer(SHARED + 2 * SLOTS * SLOT);
+    worker = new Worker('http://page.wine/worker.js');
+  } catch (e) { failed(e.message); return; }
+  worker.onerror = e => failed(e.message);
+  worker.onmessage = e => {
+    if (e.data === 'open') {
+      shared = new Int32Array(memory, 0, 16);
+      bytes = new Uint8Array(memory);
+      shared32 = new Int32Array(memory);
+      ipcRenderer.send('file', SHARED + 2 * SLOTS * SLOT);
+      hello();
+    } else if (e.data === 'message') turn(false);
+    else failed(e.data);
+  };
+  worker.postMessage(memory);
+}
 
 /* ---- messages ---- */
 
-const inFd = fs.openSync(path.join(dir, 'to-page'), 'r'), outFd = fs.openSync(path.join(dir, 'from-page'), 'w'),
-  wakeFd = fs.openSync(path.join(dir, 'wake'), 'r');
-let inBuf = Buffer.allocUnsafe(1 << 18), inPos = 0, inEnd = 0;
-
-function gone() { process.kill(process.pid, 'SIGKILL'); }
-
-function fillIn(need) {
-  if (inBuf.length - inPos < need) {
-    const next = need > inBuf.length ? Buffer.allocUnsafe(need * 2) : inBuf;
-    inBuf.copy(next, 0, inPos, inEnd);
-    inBuf = next; inEnd -= inPos; inPos = 0;
-  }
-  while (inEnd - inPos < need) {
-    let n;
-    try { n = fs.readSync(inFd, inBuf, inEnd, inBuf.length - inEnd, null); } catch (e) { if (e.code === 'EINTR') continue; gone(); }
-    if (!n) gone();
-    inEnd += n;
-  }
-}
+let inBuf = new Uint8Array(SLOT), inView = new DataView(inBuf.buffer), inUnits = new Uint16Array(inBuf.buffer), inEnd = 0;
+let lastIn = 0, lastOut = 0;    /* the messages' numbers */
+let slow = [];                  /* those that came through Electron's process: [number, records the app took, bytes] */
 
 /* the reading position in the message that is being taken apart; all of it is read before anything is carried out */
 let rp = 0;
-function nextMessage() {
-  if (inPos === inEnd) inPos = inEnd = 0;
-  if (inEnd - inPos < 4) fillIn(4);
-  const size = inBuf.readUInt32LE(inPos);
-  if (inEnd - inPos < size + 4) fillIn(size + 4);
-  rp = inPos + 4;
-  inPos += size + 4;
+function room(size) {
+  if (inBuf.length < size) { inBuf = new Uint8Array(size + 3 & ~3); inView = new DataView(inBuf.buffer); inUnits = new Uint16Array(inBuf.buffer); }
+  rp = 0;
+  inEnd = size;
 }
-const ru32 = () => { const v = inBuf.readUInt32LE(rp); rp += 4; return v; };
-const rf64 = () => { const v = inBuf.readDoubleLE(rp); rp += 8; return v; };
+function takeMessage() {
+  if (slow.length && slow[0][0] === lastIn + 1) {
+    const [number, ack, data] = slow.shift();
+    lastIn = number;
+    theirs = Math.max(theirs, ack);
+    room(data.length);
+    inBuf.set(data);
+    return true;
+  }
+  if (!shared || Atomics.load(shared, IN) === taken) return false;
+  const at = SHARED + (taken + 1) % SLOTS * SLOT, head = at >> 2;
+  if (shared32[head + 1] !== lastIn + 1) return false;       /* the one before it comes the other way */
+  const size = shared32[head + 2];
+  lastIn++;
+  theirs = Math.max(theirs, shared32[head + 3]);
+  room(size);
+  inBuf.set(bytes.subarray(at + HEAD, at + HEAD + size));
+  taken++;
+  fast = true;
+  return true;
+}
+/* false when there is none and we needn't wait for one */
+function nextMessage(wait) {
+  if (takeMessage()) return true;
+  if (shared) Atomics.store(shared, WAITING, wait ? 2 : 1);
+  try {
+    for (;;) {
+      const events = shared && Atomics.load(shared, EVENTS), there = shared && Atomics.load(shared, IN);
+      if (takeMessage()) return true;
+      ring();
+      /* the next one, or a later one, comes the other way */
+      const missing = shared && (there !== taken || Atomics.load(shared, ELSEWHERE) - (slow.length ? slow[slow.length - 1][0] : lastIn) > 0);
+      if (!missing && !asleep()) { Atomics.wait(shared, EVENTS, events, 1000); continue; }
+      settle();
+      const list = ipcRenderer.sendSync(wait ? 'wait' : 'take');
+      if (list.length) slow.push(...list);
+      if (shared) kick();       /* it may be in the file */
+      while (!wait) {
+        const now = shared && Atomics.load(shared, EVENTS);
+        if (takeMessage()) return true;
+        if (asleep()) return false;
+        Atomics.wait(shared, EVENTS, now, 1000);
+      }
+    }
+  } finally {
+    if (shared) {
+      Atomics.store(shared, WAITING, 0);
+      if (here()) turnLater();          /* it came while the worker still saw us wait */
+    }
+  }
+}
+const ru32 = () => { const v = rp + 4 <= inEnd ? inView.getUint32(rp, true) : 0; rp += 4; return v; };
+const rf64 = () => { const v = inView.getFloat64(rp, true); rp += 8; return v; };
 function rstr() {
   const n = ru32();
   if (n === 0xffffffff) return null;
-  const s = inBuf.ucs2Slice(rp, rp + n * 2);
+  const s = charsOf(inUnits.subarray(rp >> 1, (rp >> 1) + n));
   rp += (n * 2 + 3) & ~3;
   return s;
 }
-function rbytes() { const n = ru32(), b = Buffer.from(inBuf.subarray(rp, rp + n)); rp += (n + 3) & ~3; return b; }
+function rbytes() { const n = ru32(), b = inBuf.slice(rp, rp + n); rp += (n + 3) & ~3; return b; }
 
 class Out {
-  constructor() { this.buf = Buffer.allocUnsafe(1024); this.at = 4; }
-  need(n) { if (this.at + n > this.buf.length) { const b = Buffer.allocUnsafe((this.at + n) * 2); this.buf.copy(b, 0, 0, this.at); this.buf = b; } }
-  u32(v) { this.need(4); this.buf.writeUInt32LE(v >>> 0, this.at); this.at += 4; return this; }
-  f64(v) { this.need(8); this.buf.writeDoubleLE(v, this.at); this.at += 8; return this; }
+  constructor() { this.make(1024); this.at = 0; }
+  make(size) { this.buf = new Uint8Array(size); this.view = new DataView(this.buf.buffer); this.units = new Uint16Array(this.buf.buffer); }
+  need(n) { if (this.at + n > this.buf.length) { const old = this.buf; this.make((this.at + n) * 2 + 7 & ~7); this.buf.set(old.subarray(0, this.at)); } }
+  u32(v) { this.need(4); this.view.setUint32(this.at, v, true); this.at += 4; return this; }
+  f64(v) { this.need(8); this.view.setFloat64(this.at, v, true); this.at += 8; return this; }
   str(s) {
     if (s === null || s === undefined) return this.u32(0xffffffff);
     s = String(s);
-    const n = s.length * 2;
-    this.u32(s.length); this.need(n + 2);
-    this.buf.ucs2Write(s, this.at, n);
-    this.at += (n + 3) & ~3;
+    const n = s.length;
+    this.u32(n); this.need(n * 2 + 2);
+    for (let i = 0, at = this.at >> 1; i < n; i++) this.units[at + i] = s.charCodeAt(i);
+    this.at += (n * 2 + 3) & ~3;
     return this;
   }
-  bytes(b) { this.u32(b.length); this.need(b.length + 4); b.copy(this.buf, this.at); this.at += (b.length + 3) & ~3; return this; }
+  bytes(b) { this.u32(b.length); this.need(b.length + 4); this.buf.set(b, this.at); this.at += (b.length + 3) & ~3; return this; }
   obj(o) {
     if (o === null || o === undefined) return this.u32(0);
     const e = entryOf(o);
@@ -88,13 +198,21 @@ class Out {
     return this.u32(e.handle).u32(e.cls);
   }
   send() {
-    this.buf.writeUInt32LE(this.at - 4, 0);
-    let at = 0;
-    while (at < this.at) { try { at += fs.writeSync(outFd, this.buf, at, this.at - at); } catch (e) { if (e.code !== 'EINTR' && e.code !== 'EAGAIN') gone(); } }
+    lastOut = lastOut + 1 | 0;
+    if (!fast || this.at > SLOT - HEAD || given - theirs >= SLOTS - 1) { ipcRenderer.send('message', lastOut, taken, this.buf.slice(0, this.at)); return; }
+    const k = given + 1, at = SHARED + (SLOTS + k % SLOTS) * SLOT, head = at >> 2, words = this.at >> 2;
+    bytes.set(this.buf.subarray(0, this.at), at + HEAD);
+    shared32[head] = k; shared32[head + 1] = lastOut; shared32[head + 2] = this.at; shared32[head + 3] = taken; shared32[head + 5] = 0;
+    let sum = Math.imul(Math.imul(Math.imul(k, 31) + lastOut, 31) + this.at, 31) + taken | 0;
+    for (let i = head + 6, end = i + words; i < end; i++) sum = Math.imul(sum, 31) + shared32[i] | 0;
+    shared32[head + 4] = sum;
+    given = k;
+    Atomics.store(shared, OUT, k);
+    kick();
   }
 }
 
-function log(level, ...text) { new Out().u32(CALLBACK).u32(1).u32(0).u32(PAGE.LOG).u32(level).str(text.join(' ')).send(); }
+function log(level, ...text) { new Out().u32(CALLBACK).u32(1).u32(0).u32(PAGE.LOG).u32(level).str(text.join(' ')).send(); settle(); }
 
 /* ---- objects ---- */
 
@@ -162,7 +280,7 @@ function objectOf(handle) {
 /* ---- calls ---- */
 
 let serving = 0;                /* calls of the app that are being carried out */
-let held = false, wakes = 0, woken = 0, lastCallback = 0;
+let held = false, turning = false, lastCallback = 0;
 const answers = new Map();
 
 const readers = {
@@ -240,23 +358,42 @@ function serveCall() {
   } catch (e) {
     const status = statusOf(e);
     if (tagOf.call(e) !== '[object DOMException]' && typeof e.nsresult !== 'number') log(1, name || ops[op].join('.'), e && e.stack || e);
-    w.at = 12;
+    w.at = 8;         /* where the status is */
     w.u32(status);
   }
   serving--;
   w.send();
 }
 
-function serveMessage() {
-  nextMessage();
+/* calls the app doesn't wait for: all are read first, then carried out */
+const posted = { listen: 1, observe: 1 };
+function servePosts() {
+  const calls = [];
+  while (rp < inEnd) calls.push([ru32(), rstr(), rstr(), ru32(), ru32() !== 0]);
+  for (const [handle, name, text, number, flag] of calls) {
+    if (DEBUG) debug('>>', name, text, number, flag);
+    try { if (posted[name] === 1) engine[name](objectOf(handle), text, number, flag); }
+    catch (e) {
+      log(1, name, e && e.stack || e);
+      if (name === 'listen') notHeard(number);
+    }
+  }
+}
+/* the app counts how often we have a listener */
+function notHeard(id) { new Out().u32(CALLBACK).u32(1).u32(0).u32(PAGE.DROP_LISTENERS).u32(1).u32(id).send(); }
+
+function serveMessage(wait) {
+  if (!nextMessage(wait)) return false;
   let type = ru32();
-  if (type & WAKE) { woken++; held = true; type &= ~WAKE; }
+  if (type & WAKE) { held = true; type &= ~WAKE; }
   switch (type) {
   case CALL: serveCall(); break;
   case ANSWER: { const id = ru32(); answers.set(id, ru32()); break; }
-  case RELEASE: while (rp < inPos) release(ru32(), ru32()); break;
-  case IDLE: held = false; if (DEBUG) debug('idle', wakes, woken); break;
+  case RELEASE: while (rp < inEnd) release(ru32(), ru32()); break;
+  case POSTS: servePosts(); break;
+  case IDLE: held = false; if (DEBUG) debug('idle'); break;
   }
+  return true;
 }
 
 /* An event's handler that waits for a dialog to close (nsbridge.c's detach_callbacks) let the page go on. Following a link
@@ -285,23 +422,25 @@ function callApp(kind, fill) {
   const w = new Out().u32(CALLBACK).u32(serving ? 1 : 0).u32(id).u32(kind);
   fill(w);
   w.send();
-  while (!answers.has(id)) serveMessage();
+  while (!answers.has(id)) serveMessage(true);
   const status = answers.get(id);
   lastAnswered = id;
   answers.delete(id);
+  settle();
+  if (held && !serving) turnLater();    /* it began to call us just then */
   return status;
 }
 
-const wakeBuf = Buffer.alloc(64);
-function waitForApp() {
-  fs.read(wakeFd, wakeBuf, 0, 64, null, (error, n) => {
-    if (error && error.code !== 'EINTR' || !error && !n) return gone();
-    wakes += n || 0;
-    while (held || wakes > woken) serveMessage();
-    if (newPlugins.size) startPlugins();
-    if (plugins.size) placePlugins();
-    waitForApp();
-  });
+/* the app has something for us while we don't wait for it; there may be more in Electron's process when that says so */
+const here = () => slow.length > 0 || shared !== null && Atomics.load(shared, IN) !== taken;
+const laterOn = new MessageChannel();
+laterOn.port1.onmessage = () => { turning = false; turn(false); };
+function turnLater() { if (!turning) { turning = true; laterOn.port2.postMessage(0); } }
+function turn(look) {
+  if (look || held || here()) while (serveMessage(held) && (held || here()));
+  settle();
+  if (newPlugins.size) startPlugins();
+  if (plugins.size) placePlugins();
 }
 
 /* ---- documents and frames ---- */
@@ -622,7 +761,7 @@ function sniffUtf16(b) {
   return le ? 'utf-16le' : be ? 'utf-16be' : null;
 }
 function metaCharset(b, xml) {
-  const text = b.latin1Slice(0, Math.min(b.length, 4096));
+  const text = charsOf(b.subarray(0, 4096));
   const m = xml ? /^<\?xml[^>]*encoding\s*=\s*["']([^"']+)/i.exec(text) : /<meta[^>]*charset\s*=\s*["']?\s*([^\s"'/>;]+)/i.exec(text);
   const name = m && charsetOf(m[1]);
   return name && name.startsWith('utf-16') ? 'utf-8' : name;
@@ -647,14 +786,14 @@ class Parser {
   }
   data(bytes) {
     if (!this.decoder) {
-      this.bytes = this.bytes ? Buffer.concat([this.bytes, bytes]) : bytes;
+      this.bytes = this.bytes ? concat([this.bytes, bytes]) : bytes;
       if (this.bytes.length < 1024 && !this.ended && !this.charset) { return; }
       this.decode();
     } else this.text += this.decoder.decode(bytes, { stream: true });
     this.run();
   }
   decode() {
-    const b = this.bytes || Buffer.alloc(0), info = docInfo(this.doc);
+    const b = this.bytes || NONE, info = docInfo(this.doc);
     const charset = sniffCharset(b) || this.charset || sniffUtf16(b) || metaCharset(b, info.xml) || (info.xml ? 'utf-8' : 'windows-1252');
     info.charset = charset;
     this.decoder = new TextDecoder(charset);
@@ -1124,18 +1263,17 @@ const engine = {
     const parser = docInfo(frame.win.document).parser;
     if (parser) parser.end();
   },
-  observe(doc, on) {
+  observe(doc, text, number, on) {
     const info = docInfo(doc);
     info.observed = on;
     if (on) mo.observe(doc, observeOptions);
   },
   listen(o, type, id, capture) {
     const target = windowOf(o), doc = target.document || target.ownerDocument || target, info = docInfo(doc);
-    if (info.listeners.some(l => l.target === target && l.type === type && l.id === id && l.capture === capture)) return false;
+    if (info.listeners.some(l => l.target === target && l.type === type && l.id === id && l.capture === capture)) { notHeard(id); return; }
     const fn = e => { if (e.type !== replaying && callApp(PAGE.EVENT, w => w.u32(id).obj(e)) === ANSWER_LATER) wentOn(e, lastAnswered); };
     target.addEventListener(type, fn, capture);
     info.listeners.push({ target, type, id, capture, fn });
-    return true;
   },
   unlisten(o, type, id, capture) {
     const target = windowOf(o);
@@ -1159,16 +1297,16 @@ const engine = {
     return old ? old.id : 0;
   },
   groups(_, handles) {
-    const out = Buffer.allocUnsafe(handles.length * 2), ids = new Map();
+    const out = new Uint8Array(handles.length * 2), to = new DataView(out.buffer), from = new DataView(handles.buffer), ids = new Map();
     for (let i = 0; i < handles.length; i += 4) {
-      const node = objectOf(handles.readUInt32LE(i)), root = node.nodeType === 2 && node.ownerElement ? node.ownerElement.getRootNode() : node.getRootNode();
+      const node = objectOf(from.getUint32(i, true)), root = node.nodeType === 2 && node.ownerElement ? node.ownerElement.getRootNode() : node.getRootNode();
       let g = ids.get(root);
       if (!g) {
         const win = root.nodeType === 9 ? root.defaultView : null, frame = win && frames.get(win);
         ids.set(root, g = { id: ids.size, live: frame && !frame.gone && frame.win.document === root ? 1 : 0 });
       }
-      out.writeUInt32LE(g.id, i * 2);
-      out.writeUInt32LE(g.live, i * 2 + 4);
+      to.setUint32(i * 2, g.id, true);
+      to.setUint32(i * 2 + 4, g.live, true);
     }
     return out;
   },
@@ -1214,7 +1352,7 @@ const engine = {
   },
   formData(form, submitter) {
     const data = formEntries(form, submitter);
-    return [fromEngine(data.action), data.body && data.body.latin1Slice()];
+    return [fromEngine(data.action), data.body && charsOf(data.body)];
   },
   command(frame, name, value) { runCommand(frame, name, value); },
   commandState(frame, name) { return commandState(frame, name); },
@@ -1260,27 +1398,27 @@ function formEntries(form, submitter) {
     const boundary = '---------------------------' + Math.random().toString().slice(2, 16), parts = [];
     const quote = s => s.replace(/\r\n|\r|\n/g, ' ').replace(/"/g, '\\"');
     for (const [n, v] of data) {
-      parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${quote(n)}"`));
-      if (typeof v === 'string') parts.push(Buffer.from('\r\n\r\n'), encodeText(v.replace(/\r\n|\r|\n/g, '\r\n'), charset));
-      else parts.push(Buffer.from(`; filename="${quote(v.name)}"\r\nContent-Type: ${v.type || 'application/octet-stream'}\r\n\r\n`), readFile(v));
-      parts.push(Buffer.from('\r\n'));
+      parts.push(utf8(`--${boundary}\r\nContent-Disposition: form-data; name="${quote(n)}"`));
+      if (typeof v === 'string') parts.push(utf8('\r\n\r\n'), encodeText(v.replace(/\r\n|\r|\n/g, '\r\n'), charset));
+      else parts.push(utf8(`; filename="${quote(v.name)}"\r\nContent-Type: ${v.type || 'application/octet-stream'}\r\n\r\n`), readFile(v));
+      parts.push(utf8('\r\n'));
     }
-    parts.push(Buffer.from(`--${boundary}--\r\n`));
-    const body = Buffer.concat(parts);
-    return { action, body: Buffer.concat([Buffer.from(`Content-Type: multipart/form-data; boundary=${boundary}\r\nContent-Length: ${body.length}\r\n\r\n`), body]) };
+    parts.push(utf8(`--${boundary}--\r\n`));
+    const body = concat(parts);
+    return { action, body: concat([utf8(`Content-Type: multipart/form-data; boundary=${boundary}\r\nContent-Length: ${body.length}\r\n\r\n`), body]) };
   }
   if (enctype === 'text/plain') {
     const body = encodeText([...data].map(([n, v]) => `${n}=${typeof v === 'string' ? v : v.name}\r\n`).join(''), charset);
-    return { action, body: Buffer.concat([Buffer.from(`Content-Type: text/plain\r\nContent-Length: ${body.length}\r\n\r\n`), body]) };
+    return { action, body: concat([utf8(`Content-Type: text/plain\r\nContent-Length: ${body.length}\r\n\r\n`), body]) };
   }
-  const body = Buffer.from([...data].map(([n, v]) => `${escapeForm(n, charset)}=${escapeForm(typeof v === 'string' ? v : v.name, charset)}`).join('&'));
-  return { action, body: Buffer.concat([Buffer.from(`Content-Type: application/x-www-form-urlencoded\r\nContent-Length: ${body.length}\r\n\r\n`), body]) };
+  const body = utf8([...data].map(([n, v]) => `${escapeForm(n, charset)}=${escapeForm(typeof v === 'string' ? v : v.name, charset)}`).join('&'));
+  return { action, body: concat([utf8(`Content-Type: application/x-www-form-urlencoded\r\nContent-Length: ${body.length}\r\n\r\n`), body]) };
 }
 
 const encoders = new Map();
 /* text in an old character set; what it doesn't have becomes &#n; */
 function encodeText(text, charset) {
-  if (charset === 'utf-8' || charset.startsWith('utf-16')) return Buffer.from(text);
+  if (charset === 'utf-8' || charset.startsWith('utf-16')) return utf8(text);
   let map = encoders.get(charset);
   if (!map) {
     encoders.set(charset, map = new Map());
@@ -1290,8 +1428,8 @@ function encodeText(text, charset) {
       for (let i = 0x81; i < 0xff; i++) for (let j = 0x40; j < 0xff; j++) { const c = d.decode(Uint8Array.of(i, j)); if (c.length === 1 && c !== '\ufffd' && !map.has(c)) map.set(c, [i, j]); }
   }
   const out = [];
-  for (const c of text) { const b = map.get(c); if (b) out.push(...b); else out.push(...Buffer.from(`&#${c.codePointAt(0)};`)); }
-  return Buffer.from(out);
+  for (const c of text) { const b = map.get(c); if (b) out.push(...b); else out.push(...utf8(`&#${c.codePointAt(0)};`)); }
+  return Uint8Array.from(out);
 }
 function escapeForm(text, charset) {
   let out = '';
@@ -1301,8 +1439,15 @@ function escapeForm(text, charset) {
   }
   return out;
 }
+/* one that the user chose for a field: nothing here can read any other */
 function readFile(file) {
-  try { const { webUtils } = require('electron'), p = webUtils.getPathForFile(file); return p ? fs.readFileSync(p) : Buffer.alloc(0); } catch (e) { return Buffer.alloc(0); }
+  const url = URL.createObjectURL(file), request = new XMLHttpRequest();
+  try {
+    request.open('GET', url, false);
+    request.overrideMimeType('text/plain; charset=x-user-defined');
+    request.send();
+    return Uint8Array.from(request.responseText, c => c.charCodeAt(0));
+  } catch (e) { log(1, 'upload', e.message); return NONE; } finally { URL.revokeObjectURL(url); }
 }
 
 /* Chromium wants to go to another page: the app does that */
@@ -1312,7 +1457,7 @@ function navigated(frame, e) {
   let url = e.destination.url, body = null;
   const source = e.sourceElement, form = source && (source.localName === 'form' ? source : source.form);
   if (e.formData && form) { const data = formEntries(form, source === form ? null : source); url = data.action; body = data.body; }
-  callApp(PAGE.NAVIGATE, w => w.obj(frame).str(fromEngine(url)).str(null).bytes(body || Buffer.alloc(0)));
+  callApp(PAGE.NAVIGATE, w => w.obj(frame).str(fromEngine(url)).str(null).bytes(body || NONE));
 }
 
 /* ---- editing commands ---- */
@@ -1602,6 +1747,12 @@ window.addEventListener('error', e => log(1, 'error', e.message, e.error && e.er
 window.addEventListener('DOMContentLoaded', () => {
   document.documentElement.style.overflow = 'hidden';
   document.body.style.margin = '0';
-  new Out().u32(CALLBACK).u32(0).u32(0).u32(PAGE.LOG).u32(0).str('hello').send();
-  waitForApp();
+  /* always asks, as Electron's process sends no other until then */
+  ipcRenderer.on('wake', () => {
+    const list = ipcRenderer.sendSync('take');
+    if (list.length) slow.push(...list);
+    if (shared) kick();
+    turn(true);
+  });
+  startWorker();
 });

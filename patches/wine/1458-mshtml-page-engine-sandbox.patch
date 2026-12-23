@@ -1,0 +1,1292 @@
+Subject: mshtml: The process with the page runs in Chromium's sandbox, and web pages don't get at local files.
+
+The script that works on pages needed Node for its pipes to the app, so Electron was always started with --no-sandbox. Now
+that script has no Node. Its messages go through Electron's own process, which checks them, or, as there can be thousands in
+a moment and that way is slow, through a private file of the page's process which the app opens too. Whoever finds nothing
+there for a while sleeps and is then rung by way of Electron's process. Adding a listener or an observer has no
+answer to wait for: those go along with the next call.
+
+Electron starts with the sandbox. Where the system refuses it (no user namespaces for programs), Electron ends at its start;
+it is then started without, and the console says so. A start that merely takes long never leads to that.
+WINE_UWP_WEBENGINE_NO_SANDBOX is for tests, and is reported the same way.
+
+What the page's process sends is now read as something that may be wrong on purpose: sizes, handles, kinds of objects.
+
+A page of the Internet zone could read the user's files with XMLHttpRequest, in frames and through style sheets. It may no
+longer load file:, mk:, its: and ms-its: addresses, nor res: ones as documents; pictures and scripts of resources still work.
+Local pages, HTML applications and the pages of apps load what they did.
+
+diff --git a/dlls/mshtml/mshtml_private.h b/dlls/mshtml/mshtml_private.h
+--- a/dlls/mshtml/mshtml_private.h
++++ b/dlls/mshtml/mshtml_private.h
+@@ -1768,6 +1768,7 @@
+ HINSTANCE get_shdoclc(void);
+ void set_statustext(HTMLDocumentObj*,INT,LPCWSTR);
+ IInternetSecurityManager *get_security_manager(void);
++BOOL is_kept_from_page(HTMLOuterWindow*,IUri*,BOOL);
+ BOOL is_hta_window(HTMLOuterWindow*);
+ HWND get_hta_hwnd(HTMLOuterWindow*);
+ 
+diff --git a/dlls/mshtml/navigate.c b/dlls/mshtml/navigate.c
+--- a/dlls/mshtml/navigate.c
++++ b/dlls/mshtml/navigate.c
+@@ -2402,6 +2402,8 @@
+ 
+     if(!window->browser)
+         return E_UNEXPECTED;
++    if(is_kept_from_page(window, uri, TRUE))
++        return E_ACCESSDENIED;
+ 
+     if (window->browser->doc->client) {
+         hres = do_query_service((IUnknown*)window->browser->doc->client, &SID_SNewWindowManager,
+@@ -2675,6 +2677,9 @@
+     request_data_t request_data = {NULL};
+     HRESULT hres;
+ 
++    if(window && is_kept_from_page(window, submit_uri, TRUE))
++        return E_ACCESSDENIED;
++
+     hres = read_post_data_stream(post_stream, TRUE, NULL, &request_data);
+     if(FAILED(hres))
+         return hres;
+@@ -2716,6 +2721,10 @@
+         hres = create_uri(new_url, 0, &nav_uri);
+     if(FAILED(hres))
+         return hres;
++    if(is_kept_from_page(window, nav_uri, TRUE)) {
++        IUri_Release(nav_uri);
++        return E_ACCESSDENIED;
++    }
+     IHTMLWindow2_AddRef(&window->base.IHTMLWindow2_iface);
+ 
+     hres = translate_uri(window, nav_uri, &display_uri, &uri);
+diff --git a/dlls/mshtml/nsbridge.c b/dlls/mshtml/nsbridge.c
+--- a/dlls/mshtml/nsbridge.c
++++ b/dlls/mshtml/nsbridge.c
+@@ -43,7 +43,7 @@
+ #define WM_ENGINE_FREE   (WM_USER + 2)
+ #define WM_ENGINE_IDLE   (WM_USER + 3)
+ 
+-enum { MSG_CALL = 1, MSG_RESULT, MSG_CALLBACK, MSG_ANSWER, MSG_RELEASE, MSG_IDLE, MSG_WAKE = 0x100 };
++enum { MSG_CALL = 1, MSG_RESULT, MSG_CALLBACK, MSG_ANSWER, MSG_RELEASE, MSG_IDLE, MSG_POSTS, MSG_WAKE = 0x100 };
+ #define CALLBACK_WAITS 1        /* the page's process is in the middle of a call of ours */
+ 
+ static HWND engine_hwnd;
+@@ -245,19 +245,29 @@
+     w->len += (size + 3) & ~3;
+ }
+ 
++/* these keep within the message, whatever it says */
++static void rd_skip(nsreader *r, UINT32 size)
++{
++    r->p += min((size_t)((size + 3) & ~3), (size_t)(r->end - r->p));
++}
++
+ UINT32 rd_u32(nsreader *r)
+ {
+     UINT32 val = 0;
+-    if(r->end - r->p >= 4) memcpy(&val, r->p, 4);
+-    r->p += 4;
++    if(r->end - r->p >= 4) {
++        memcpy(&val, r->p, 4);
++        r->p += 4;
++    }else r->p = r->end;
+     return val;
+ }
+ 
+ double rd_double(nsreader *r)
+ {
+     double val = 0;
+-    if(r->end - r->p >= 8) memcpy(&val, r->p, 8);
+-    r->p += 8;
++    if(r->end - r->p >= 8) {
++        memcpy(&val, r->p, 8);
++        r->p += 8;
++    }else r->p = r->end;
+     return val;
+ }
+ 
+@@ -266,8 +276,8 @@
+     const BYTE *ret;
+     *size = rd_u32(r);
+     ret = r->p;
+-    if(*size > r->end - r->p) *size = 0;
+-    r->p += (*size + 3) & ~3;
++    if(*size > (size_t)(r->end - r->p)) *size = 0;
++    rd_skip(r, *size);
+     return ret;
+ }
+ 
+@@ -281,7 +291,7 @@
+     if(!(ret = malloc((len + 1) * sizeof(WCHAR)))) return NULL;
+     memcpy(ret, r->p, len * sizeof(WCHAR));
+     ret[len] = 0;
+-    r->p += (len * sizeof(WCHAR) + 3) & ~3;
++    rd_skip(r, len * sizeof(WCHAR));
+     if(ret_len) *ret_len = len;
+     return ret;
+ }
+@@ -308,7 +318,7 @@
+         return;
+     }
+     set_string(str, (const WCHAR*)r->p, len);
+-    r->p += (len * sizeof(WCHAR) + 3) & ~3;
++    rd_skip(r, len * sizeof(WCHAR));
+ }
+ 
+ /*
+@@ -317,6 +327,7 @@
+ static nsobj **objs;                /* by handle */
+ static UINT32 objs_size;
+ static nswriter releases;           /* handles to give back, sent with the next call */
++static nswriter posts;              /* calls nobody waits for, sent with the next one, before the releases */
+ static ExternalCycleCollectionParticipant proxy_ccp;
+ 
+ static const struct nsproxy_class *find_class(const char *name)
+@@ -357,6 +368,13 @@
+ 
+ static void send_releases(void);
+ 
++static UINT32 class_count(void)
++{
++    static UINT32 count;
++    if(!count) while(nsproxy_classes[count].name) count++;
++    return count;
++}
++
+ /* handle, class: the page process counts how often it sent a handle, so one that is on its way isn't freed there */
+ nsobj *rd_obj(nsreader *r)
+ {
+@@ -365,6 +383,10 @@
+ 
+     if(!handle) return NULL;
+     cls = rd_u32(r);
++    if(handle >= 1 << 26 || cls >= class_count()) {      /* the page process may say anything */
++        ERR("no object %u of class %u\n", (unsigned)handle, (unsigned)cls);
++        return NULL;
++    }
+     if(handle >= objs_size) {
+         UINT32 new_size = max(objs_size * 2, max(handle + 1, 1024));
+         nsobj **new_objs = realloc(objs, new_size * sizeof(*objs));
+@@ -555,7 +577,7 @@
+ 
+ static BOOL msg_send(nswriter *w, UINT32 chan, BOOL wake)
+ {
+-    struct engine_send_params params = { (UINT_PTR)w->buf, w->len, chan, wake && !page_held };
++    struct engine_send_params params = { (UINT_PTR)w->buf, w->len, chan };
+     UINT32 size = w->len - 4;
+ 
+     if(engine_dead) return FALSE;
+@@ -616,20 +638,26 @@
+     return NULL;
+ }
+ 
+-static void send_releases(void)
++static void send_collected(nswriter *from, UINT32 kind)
+ {
+     nswriter w = { 0 };
+ 
+-    if(!releases.len) return;
+-    msg_begin(&w, MSG_RELEASE);
+-    wr_need(&w, releases.len);
+-    memcpy(w.buf + w.len, releases.buf, releases.len);
+-    w.len += releases.len;
+-    releases.len = 0;
++    if(!from->len) return;
++    msg_begin(&w, kind);
++    wr_need(&w, from->len);
++    memcpy(w.buf + w.len, from->buf, from->len);
++    w.len += from->len;
++    from->len = 0;
+     msg_send(&w, CHAN_PAGE, !callback_depth);
+     free(w.buf);
+ }
+ 
++static void send_releases(void)
++{
++    send_collected(&posts, MSG_POSTS);
++    send_collected(&releases, MSG_RELEASE);
++}
++
+ /*
+  * A handler of the page may show a dialog and wait in a message loop of its own, while the page process waits for the
+  * handler. That's right for a message box, but once anything else needs the page process (the dialog has a page itself,
+@@ -944,6 +972,26 @@
+     return nsres;
+ }
+ 
++/* the same for a function that returns nothing, calls nothing back and takes a string, a number and a flag, or a flag: it
++ * goes to the page with the next message, so a series of them takes no time */
++nsresult ns_post(nsobj *obj, const char *name, const nsAString *str, UINT32 number, BOOL flag)
++{
++    WCHAR nameW[64];
++
++    if(GetCurrentThreadId() != engine_thread || engine_dead) return NS_ERROR_FAILURE;
++    MultiByteToWideChar(CP_ACP, 0, name, -1, nameW, ARRAY_SIZE(nameW));
++    wr_u32(&posts, obj->handle);
++    wr_str(&posts, nameW, -1);
++    if(str) wr_str(&posts, str->d1, str->d2);
++    else wr_str(&posts, L"", 0);
++    wr_u32(&posts, number);
++    wr_u32(&posts, flag);
++    if(posts.len >= 8192) send_releases();
++    else if(!idle_posted && !callback_depth && !call_depth) idle_posted = PostMessageW(engine_hwnd, WM_ENGINE_IDLE, 0, 0);
++    TRACE_(nsbridge)("%s %p %s\n", obj->cls->name, obj, name);
++    return NS_OK;
++}
++
+ static void read_channels(void)
+ {
+     UINT32 size;
+@@ -1017,7 +1065,10 @@
+     }
+     if(msg == WM_ENGINE_IDLE) {
+         idle_posted = FALSE;
+-        if(!callback_depth && !call_depth && !engine_dead) let_go();
++        if(!callback_depth && !call_depth && !engine_dead) {
++            send_releases();
++            let_go();
++        }
+         return 0;
+     }
+     if(msg == WM_TIMER && wparam == COLLECT_TIMER) {
+diff --git a/dlls/mshtml/nsengine.h b/dlls/mshtml/nsengine.h
+--- a/dlls/mshtml/nsengine.h
++++ b/dlls/mshtml/nsengine.h
+@@ -73,6 +73,7 @@
+ 
+ nsresult ns_call(void *iface, unsigned op, const char *sig, const IID *iid, ...);
+ nsresult ns_send(nsobj *obj, const char *name, const char *sig, ...);
++nsresult ns_post(nsobj *obj, const char *name, const nsAString *str, UINT32 number, BOOL flag);
+ nsresult NSAPI nsproxy_QueryInterface(nsISupports*,nsIIDRef,void**);
+ nsrefcnt NSAPI nsproxy_AddRef(nsISupports*);
+ nsrefcnt NSAPI nsproxy_Release(nsISupports*);
+@@ -158,6 +159,7 @@
+ nsIInputStream *create_mem_stream(const char *data, UINT32 size);
+ /* a channel of the load group of the frame that iface (a window) belongs to, not opened yet */
+ nsresult create_window_channel(nsISupports *iface, const WCHAR *url, nsIChannel **ret);
++BOOL window_may_read(nsISupports *iface, const WCHAR *url);
+ WCHAR *get_uri_spec(nsIURI *uri);
+ /* loops until *done, with the app's messages */
+ void wait_with_messages(const BOOL *done);
+diff --git a/dlls/mshtml/nsio.c b/dlls/mshtml/nsio.c
+--- a/dlls/mshtml/nsio.c
++++ b/dlls/mshtml/nsio.c
+@@ -1017,6 +1017,54 @@
+     return NS_OK;
+ }
+ 
++#define NS_ERROR_DOM_BAD_URI 0x805303f4
++
++static BOOL is_web_scheme(DWORD scheme)
++{
++    return scheme == URL_SCHEME_HTTP || scheme == URL_SCHEME_HTTPS || scheme == URL_SCHEME_FTP;
++}
++
++/* The user's files are not for pages of the Internet: what such a page (or a page without an address in its frames) loads
++ * can't be one of them, and neither can what it puts in a frame or goes to, whose contents it could read. Resources of
++ * programs it may only show. Pages from elsewhere and those of apps, which are local themselves, load what they like. */
++BOOL is_kept_from_page(HTMLOuterWindow *window, IUri *uri, BOOL is_document)
++{
++    DWORD scheme, page_scheme, zone;
++    BSTR str;
++    BOOL ret;
++
++    if(FAILED(IUri_GetScheme(uri, &scheme)))
++        return FALSE;
++    if(scheme != URL_SCHEME_FILE && scheme != URL_SCHEME_MK && (scheme != URL_SCHEME_RES || !is_document)) {
++        if(scheme != URL_SCHEME_WILDCARD && scheme != URL_SCHEME_UNKNOWN)
++            return FALSE;
++        if(FAILED(IUri_GetSchemeName(uri, &str)))
++            return FALSE;
++        ret = !wcsicmp(str, L"its") || !wcsicmp(str, L"ms-its");
++        SysFreeString(str);
++        if(!ret)
++            return FALSE;
++    }
++
++    for(; window; window = window->parent) {
++        if(!window->uri || FAILED(IUri_GetScheme(window->uri, &page_scheme)))
++            continue;
++        if(!is_web_scheme(page_scheme)) {
++            if(page_scheme == URL_SCHEME_ABOUT)
++                continue;
++            return FALSE;
++        }
++        if(FAILED(IUri_GetDisplayUri(window->uri, &str)))
++            return TRUE;
++        ret = FAILED(IInternetSecurityManager_MapUrlToZone(get_security_manager(), str, &zone, 0)) || zone >= URLZONE_INTERNET;
++        if(ret)
++            WARN("%s may not load a local file\n", debugstr_w(str));
++        SysFreeString(str);
++        return ret;
++    }
++    return FALSE;
++}
++
+ static nsresult async_open(nsChannel *This, HTMLOuterWindow *window, BOOL is_doc_channel, UINT32 load_type,
+         nsIStreamListener *listener, nsISupports *context)
+ {
+@@ -1101,6 +1149,12 @@
+ 
+     is_document_channel = !!(This->load_flags & LOAD_DOCUMENT_URI);
+ 
++    /* a new document of a frame is for the pages around it; where a window itself goes is looked at as it is asked for */
++    if(is_kept_from_page(is_document_channel ? window->parent : window, This->uri->uri, is_document_channel)) {
++        IHTMLWindow2_Release(&window->base.IHTMLWindow2_iface);
++        return NS_ERROR_DOM_BAD_URI;
++    }
++
+     if(is_document_channel) {
+         if(This->uri->channel_bsc) {
+             channelbsc_set_channel(This->uri->channel_bsc, This, aListener, aContext);
+diff --git a/dlls/mshtml/nsshell.c b/dlls/mshtml/nsshell.c
+--- a/dlls/mshtml/nsshell.c
++++ b/dlls/mshtml/nsshell.c
+@@ -88,6 +88,12 @@
+ }
+ 
+ /* a Frame or a Window of the page process */
++/* of an object that the page process named, which may be any */
++static struct docshell *frame_docshell(nsobj *obj)
++{
++    return obj && !strcmp(obj->cls->name, "Frame") ? obj->data : NULL;
++}
++
+ static struct docshell *docshell_of(void *iface)
+ {
+     nsobj *obj = obj_from_iface(iface), *frame = NULL;
+@@ -97,7 +103,7 @@
+     if(!strcmp(obj->cls->name, "WebBrowser")) return ((struct browser*)obj->data)->docshell;
+     if(!strcmp(obj->cls->name, "Frame")) return obj->data;
+     if(NS_FAILED(ns_send(obj, "frameOf", "O", &frame)) || !frame) return NULL;
+-    ret = frame->data;
++    ret = frame_docshell(frame);
+     nsproxy_Release((nsISupports*)&frame->tear[0]);
+     return ret;
+ }
+@@ -932,6 +938,22 @@
+     return NS_OK;
+ }
+ 
++/* whether a script of the window may see what is at an address: see is_kept_from_page */
++BOOL window_may_read(nsISupports *iface, const WCHAR *url)
++{
++    struct docshell *ds = docshell_of(iface);
++    HTMLOuterWindow *window = ds ? mozwindow_to_window(ns_iface(ds->frame, &IID_mozIDOMWindowProxy)) : NULL;
++    BOOL ret = TRUE;
++    IUri *uri;
++
++    if(!window) return FALSE;
++    if(SUCCEEDED(create_uri(url, 0, &uri))) {
++        ret = !is_kept_from_page(window, uri, TRUE);
++        IUri_Release(uri);
++    }
++    return ret;
++}
++
+ void wait_with_messages(const BOOL *done)
+ {
+     MSG msg;
+@@ -952,6 +974,7 @@
+ {
+     nsISupports *iface;     /* nsIDOMEventListener or nsIDOMMediaQueryListListener */
+     LONG uses;
++    BOOL media;             /* the latter */
+ };
+ 
+ static struct listener *listeners;
+@@ -976,6 +999,7 @@
+     nsISupports_AddRef(iface);
+     listeners[free_id].iface = iface;
+     listeners[free_id].uses = 0;
++    listeners[free_id].media = FALSE;
+     return free_id;
+ }
+ 
+@@ -993,12 +1017,12 @@
+ {
+     UINT32 id;
+     nsresult nsres;
+-    cpp_bool added = FALSE;
+ 
+     if(!strcmp(obj_from_iface(iface)->cls->name, "XMLHttpRequest")) return xhr_add_listener(iface, type, listener);
+     id = listener_id((nsISupports*)listener, TRUE);
+-    nsres = ns_send(obj_from_iface(iface), "listen", "SibB", type, id, capture, &added);
+-    if(added) listeners[id].uses++;
++    listeners[id].uses++;       /* the page gives one it has already back (PAGE_DROP_LISTENERS) */
++    nsres = ns_post(obj_from_iface(iface), "listen", type, id, capture);
++    if(NS_FAILED(nsres)) release_listener(id);
+     return nsres;
+ }
+ 
+@@ -1022,7 +1046,10 @@
+     nsresult nsres;
+ 
+     nsres = ns_send(obj_from_iface(iface), "mediaListen", "iN", id, &old);
+-    if(id) listeners[id].uses++;
++    if(id) {
++        listeners[id].uses++;
++        listeners[id].media = TRUE;
++    }
+     if(old) release_listener(old);
+     return nsres;
+ }
+@@ -1084,7 +1111,7 @@
+     o->doc = o->obj->handle;
+     o->observer = observer;
+     list_add_tail(&observers, &o->entry);
+-    return ns_send(o->obj, "observe", "b", TRUE);
++    return ns_post(o->obj, "observe", NULL, 0, TRUE);
+ }
+ 
+ nsresult NSAPI nsIContentUtils_RemoveDocumentObserver_local(nsIContentUtils *iface, nsIDocument *doc, nsIDocumentObserver *observer)
+@@ -1094,7 +1121,7 @@
+     LIST_FOR_EACH_ENTRY(o, &observers, struct doc_observer, entry) {
+         if(o->observer != observer) continue;
+         list_remove(&o->entry);
+-        ns_send(o->obj, "observe", "b", FALSE);
++        ns_post(o->obj, "observe", NULL, 0, FALSE);
+         free(o);
+         break;
+     }
+@@ -1559,7 +1586,7 @@
+ 
+     if(!doc) return;
+     nsdoc = ns_iface(doc, &IID_nsIDocument);
+-    for(i = 0; i < count; i++) {
++    for(i = 0; nsdoc && i < count && r->p < r->end; i++) {
+         nsIContent *content;
+         WCHAR *attr = NULL;
+ 
+@@ -1587,9 +1614,11 @@
+                 break;
+             }
+             case REC_ATTR: {
+-                nsobj *atom = ns_create("Atom", attr, NULL);
++                nsIDOMElement *element = ns_iface(node, &IID_nsIDOMElement);
++                nsobj *atom = element && attr ? ns_create("Atom", attr, NULL) : NULL;
++                if(!atom) break;
+                 runners_blocked++;
+-                nsIDocumentObserver_AttributeChanged(observer, nsdoc, ns_iface(node, &IID_nsIDOMElement), 0,
++                nsIDocumentObserver_AttributeChanged(observer, nsdoc, element, 0,
+                         ns_iface(atom, &IID_nsIAtom), 0, NULL);
+                 runners_blocked--;
+                 run_runners();
+@@ -1622,7 +1651,7 @@
+     WCHAR *url = rd_str(r, NULL), *target = rd_str(r, NULL);
+     UINT32 size;
+     const BYTE *data = rd_bytes(r, &size);
+-    struct docshell *ds = frame ? frame->data : NULL;
++    struct docshell *ds = frame_docshell(frame);
+     nsresult nsres = NS_ERROR_FAILURE;
+ 
+     if(ds && url) {
+@@ -1640,7 +1669,13 @@
+             }
+         }else {
+             nsIURI *uri;
+-            if(NS_SUCCEEDED(new_uri(url, NULL, NULL, &uri))) {
++            IUri *target_uri;
++            BOOL kept = window && SUCCEEDED(create_uri(url, 0, &target_uri));
++            if(kept) {
++                kept = is_kept_from_page(window, target_uri, TRUE);
++                IUri_Release(target_uri);
++            }
++            if(!kept && NS_SUCCEEDED(new_uri(url, NULL, NULL, &uri))) {
+                 nsres = start_load(ds, uri, stream, ds->uri, LOAD_CMD_NORMAL | (LOAD_FLAGS_IS_LINK << 16));
+                 nsIURI_Release(uri);
+             }
+@@ -1680,10 +1715,10 @@
+     switch(kind) {
+     case PAGE_EVENT: {
+         UINT32 id = rd_u32(r);
+-        nsIDOMEventListener *listener = id < listeners_size ? (nsIDOMEventListener*)listeners[id].iface : NULL;
++        nsIDOMEventListener *listener = id < listeners_size && !listeners[id].media ? (nsIDOMEventListener*)listeners[id].iface : NULL;
+         obj = rd_obj(r);
+         if(!obj) break;
+-        if(listener) {
++        if(listener && ns_iface(obj, &IID_nsIDOMEvent)) {
+             nsIDOMEventListener_AddRef(listener);
+             nsres = nsIDOMEventListener_HandleEvent(listener, ns_iface(obj, &IID_nsIDOMEvent));
+             nsIDOMEventListener_Release(listener);
+@@ -1693,10 +1728,10 @@
+     }
+     case PAGE_MEDIA: {
+         UINT32 id = rd_u32(r);
+-        nsIDOMMediaQueryListListener *listener = id < listeners_size ? (nsIDOMMediaQueryListListener*)listeners[id].iface : NULL;
++        nsIDOMMediaQueryListListener *listener = id < listeners_size && listeners[id].media ? (nsIDOMMediaQueryListListener*)listeners[id].iface : NULL;
+         obj = rd_obj(r);
+         if(!obj) break;
+-        if(listener) nsIDOMMediaQueryListListener_HandleChange(listener, ns_iface(obj, &IID_nsIDOMMediaQueryList));
++        if(listener && ns_iface(obj, &IID_nsIDOMMediaQueryList)) nsIDOMMediaQueryListListener_HandleChange(listener, ns_iface(obj, &IID_nsIDOMMediaQueryList));
+         nsproxy_Release((nsISupports*)&obj->tear[0]);
+         break;
+     }
+@@ -1707,7 +1742,7 @@
+         nsIDocumentObserver *observer;
+         obj = rd_obj(r);
+         obj2 = rd_obj(r);
+-        if(obj2 && (observer = find_observer(obj2))) {
++        if(obj2 && ns_iface(obj2, &IID_nsIDocument) && (observer = find_observer(obj2))) {
+             nsIDocumentObserver_AddRef(observer);
+             runners_blocked++;
+             nsIDocumentObserver_EndLoad(observer, ns_iface(obj2, &IID_nsIDocument));
+@@ -1715,7 +1750,7 @@
+             run_runners();
+             nsIDocumentObserver_Release(observer);
+         }
+-        if(obj && (ds = obj->data)) {
++        if((ds = frame_docshell(obj))) {
+             ds->parsed = TRUE;
+             update_load(ds);
+         }
+@@ -1725,19 +1760,19 @@
+     }
+     case PAGE_LOADED:
+         if(!(obj = rd_obj(r))) break;
+-        if((ds = obj->data)) load_done(ds);
++        if((ds = frame_docshell(obj))) load_done(ds);
+         nsproxy_Release((nsISupports*)&obj->tear[0]);
+         break;
+     case PAGE_FRAME_ADDED:
+         obj = rd_obj(r);
+         obj2 = rd_obj(r);
+-        if(obj && obj2 && obj2->data && !obj->data) create_docshell(obj, obj2->data);
++        if(obj && !strcmp(obj->cls->name, "Frame") && !obj->data && (ds = frame_docshell(obj2))) create_docshell(obj, ds);
+         else if(obj) nsproxy_Release((nsISupports*)&obj->tear[0]);
+         if(obj2) nsproxy_Release((nsISupports*)&obj2->tear[0]);
+         break;
+     case PAGE_FRAME_GONE:
+         if(!(obj = rd_obj(r))) break;
+-        if((ds = obj->data)) close_docshell(ds);
++        if((ds = frame_docshell(obj))) close_docshell(ds);
+         nsproxy_Release((nsISupports*)&obj->tear[0]);
+         break;
+     case PAGE_LOAD_FRAME: {
+@@ -1747,7 +1782,7 @@
+         url = rd_str(r, NULL);
+         base = rd_str(r, NULL);
+         nsres = NS_ERROR_FAILURE;
+-        if(obj && (ds = obj->data) && (uri = resolve_uri(url && *url ? url : L"about:blank", base))) {
++        if((ds = frame_docshell(obj)) && (uri = resolve_uri(url && *url ? url : L"about:blank", base))) {
+             nsres = start_load(ds, uri, NULL, ds->parent ? ds->parent->uri : NULL, LOAD_CMD_NORMAL);
+             nsIURI_Release(uri);
+         }
+@@ -1793,12 +1828,12 @@
+         obj = rd_obj(r);
+         obj2 = rd_obj(r);
+         flags = rd_u32(r);
+-        if(obj && obj2 && (ds = obj->data) && ds->browser && ds->browser->chrome &&
++        if(obj2 && (ds = frame_docshell(obj)) && ds->browser && ds->browser->chrome &&
+            NS_SUCCEEDED(nsIWebBrowserChrome_QueryInterface(ds->browser->chrome, &IID_nsIContextMenuListener, (void**)&listener))) {
+             nsIDOMEventTarget *target = NULL;
+             nsIDOMNode *node = NULL;
+             nsIDOMEvent *event = ns_iface(obj2, &IID_nsIDOMEvent);
+-            nsIDOMEvent_GetTarget(event, &target);
++            if(event) nsIDOMEvent_GetTarget(event, &target);
+             if(target) {
+                 nsIDOMEventTarget_QueryInterface(target, &IID_nsIDOMNode, (void**)&node);
+                 nsIDOMEventTarget_Release(target);
+@@ -1819,7 +1854,7 @@
+         x = rd_u32(r);
+         y = rd_u32(r);
+         text = rd_str(r, NULL);
+-        if(obj && (ds = obj->data) && ds->browser && ds->browser->chrome &&
++        if((ds = frame_docshell(obj)) && ds->browser && ds->browser->chrome &&
+            NS_SUCCEEDED(nsIWebBrowserChrome_QueryInterface(ds->browser->chrome, &IID_nsITooltipListener, (void**)&listener))) {
+             if(text) nsITooltipListener_OnShowTooltip(listener, x, y, text);
+             else nsITooltipListener_OnHideTooltip(listener);
+@@ -1831,7 +1866,7 @@
+     }
+     case PAGE_DROP_LISTENERS: {
+         UINT32 count = rd_u32(r);
+-        while(count--) release_listener(rd_u32(r));
++        while(count-- && r->p < r->end) release_listener(rd_u32(r));
+         break;
+     }
+     case PAGE_LOG: {
+@@ -2027,7 +2062,7 @@
+ 
+     nsAString_Init(&charset, NULL);
+     if(NS_SUCCEEDED(ns_send(NULL, "requestFrame", "WsO", page_url, &charset, &frame)) && frame) {
+-        ds = frame->data;
++        ds = frame_docshell(frame);
+         nsproxy_Release((nsISupports*)&frame->tear[0]);
+     }
+     free(page_url);
+diff --git a/dlls/mshtml/nsview.c b/dlls/mshtml/nsview.c
+--- a/dlls/mshtml/nsview.c
++++ b/dlls/mshtml/nsview.c
+@@ -239,6 +239,7 @@
+     POINT pt;
+     UINT i;
+ 
++    if(!type) return;
+     view->own_cursor = FALSE;
+     if(!wcscmp(type, L"custom")) view->own_cursor = (cursor = make_cursor(bits, size, width, height, hx, hy)) != NULL;
+     if(!cursor && wcscmp(type, L"none")) {
+diff --git a/dlls/mshtml/nsxhr.c b/dlls/mshtml/nsxhr.c
+--- a/dlls/mshtml/nsxhr.c
++++ b/dlls/mshtml/nsxhr.c
+@@ -48,6 +48,8 @@
+     WCHAR type[1];
+ };
+ 
++#define NS_ERROR_DOM_SECURITY 0x80530012
++
+ struct xhr_header
+ {
+     struct list entry;
+@@ -578,7 +580,7 @@
+     for(i = 0; i < ARRAY_SIZE(known); i++) if(!_wcsicmp(new_method, known[i])) wcscpy(new_method, known[i]);
+     if(!_wcsicmp(new_method, L"TRACE") || !_wcsicmp(new_method, L"CONNECT") || !_wcsicmp(new_method, L"TRACK")) {
+         free(new_method);
+-        return 0x80530012;      /* a security error */
++        return NS_ERROR_DOM_SECURITY;
+     }
+     nsACString_GetData(url, &str);
+     new_url = strdupUtoW(str);
+@@ -589,6 +591,18 @@
+         else nsIChannel_Release(channel);
+         nsres = NS_OK;
+     }
++    if(NS_SUCCEEDED(nsres)) {
++        nsIURI *uri = NULL;
++        WCHAR *spec;
++        nsIHttpChannel_GetURI(http, &uri);
++        spec = get_uri_spec(uri);
++        if(!spec || !window_may_read((nsISupports*)xhr->global, spec)) {
++            nsIHttpChannel_Release(http);
++            nsres = NS_ERROR_DOM_SECURITY;
++        }
++        free(spec);
++        if(uri) nsIURI_Release(uri);
++    }
+     if(NS_FAILED(nsres)) {
+         free(new_method);
+         free(new_url);
+diff --git a/dlls/mshtml/script.c b/dlls/mshtml/script.c
+--- a/dlls/mshtml/script.c
++++ b/dlls/mshtml/script.c
+@@ -1256,6 +1256,11 @@
+     if(FAILED(hres))
+         return hres;
+ 
++    if(is_kept_from_page(window->base.outer_window, uri, FALSE)) {
++        IUri_Release(uri);
++        return E_ACCESSDENIED;
++    }
++
+     hres = CreateURLMonikerEx2(NULL, uri, &mon, URL_MK_UNIFORM);
+     if(FAILED(hres)) {
+         IUri_Release(uri);
+diff --git a/dlls/mshtml/unixlib.c b/dlls/mshtml/unixlib.c
+--- a/dlls/mshtml/unixlib.c
++++ b/dlls/mshtml/unixlib.c
+@@ -35,7 +35,12 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/mman.h>
++#ifdef __linux__
++#include <sys/prctl.h>
++#endif
++#include <sys/resource.h>
+ #include <sys/socket.h>
++#include <sys/syscall.h>
+ #include <sys/stat.h>
+ #include <sys/file.h>
+ #include <sys/wait.h>
+@@ -53,6 +58,32 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(mshtml);
+ 
++/*
++ * The page channel's messages are numbered, as each may take one of two ways: small ones go through records of a file that
++ * the page process has open as well, all others through the socket to Electron's own process, which passes them on. There a
++ * message has its number and the count of records we took from the other side before it; number 0 tells to look into the
++ * file, as who sleeps doesn't (what it holds then is the file's name, once). The file is only read and written, not mapped:
++ * the page process could make it shorter.
++ */
++#define SLOTS       8
++#define SLOT        65536
++#define FILE_HEAD   4096
++#define APP_SLEEPS  0
++#define PAGE_SLEEPS 64
++#define APP_SLOW    128         /* our last message that isn't in the file */
++
++struct record
++{
++    INT32 count;                /* the record's number */
++    INT32 number;               /* the message's */
++    INT32 size;
++    INT32 taken;                /* the records the sender took from the other side */
++    INT32 sum;                  /* over all but itself, as the other side may still be writing */
++    INT32 unused;
++    char data[SLOT - 24];
++};
++C_ASSERT( sizeof(struct record) == SLOT );
++
+ struct channel
+ {
+     int in, out;
+@@ -67,9 +98,20 @@
+     { -1, -1, .lock = PTHREAD_MUTEX_INITIALIZER },
+     { -1, -1, .lock = PTHREAD_MUTEX_INITIALIZER },
+ };
+-static int wake_fd = -1, stop_pipe[2] = { -1, -1 };
++static int stop_pipe[2] = { -1, -1 };
+ static char engine_dir[256];
+ 
++/* of the page channel, with its lock held */
++static int shared_fd = -1;
++static INT32 last_in, last_out;             /* messages */
++static INT32 given, taken, their_taken;     /* records */
++static INT32 page_rung;                     /* the sleep it was rung from */
++static struct record in_record, out_record;
++static BOOL in_ready;                       /* in_record is the next one */
++
++static pthread_mutex_t sleep_lock = PTHREAD_MUTEX_INITIALIZER;
++static INT32 sleeps, sleepers;
++
+ static inline void *ptr( UINT64 p ) { return (void *)(UINT_PTR)p; }
+ 
+ static UINT64 now_us(void)
+@@ -112,24 +154,100 @@
+     else if (!ret || errno != EAGAIN) c->closed = TRUE;
+ }
+ 
++static INT32 sum_of( const struct record *r )
++{
++    const UINT32 *data = (const UINT32 *)r->data;
++    UINT32 sum = ((((UINT32)r->count * 31 + r->number) * 31) + r->size) * 31 + r->taken;
++    unsigned int i, words = (r->size + 3) / 4;
++
++    for (i = 0; i < words; i++) sum = sum * 31 + data[i];
++    return sum;
++}
++
++/* the file of the page process' worker; its name is Chromium's */
++static void open_shared( const char *name, size_t len )
++{
++    char path[1024];
++    struct stat st;
++    int fd;
++
++    if (shared_fd != -1 || !len || len > 512 || memchr( name, 0, len ) || name[0] == '/' || memmem( name, len, "..", 2 )) return;
++    snprintf( path, sizeof(path), "%s/%.*s", engine_dir, (int)len, name );
++    if ((fd = open( path, O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK )) == -1) return;
++    if (fstat( fd, &st ) || !S_ISREG( st.st_mode )) close( fd );
++    else shared_fd = fd;
++}
++
++/* the next record, if it is there and complete */
++#define TIMER_SLACK 2000     /* ns that a nap may take longer */
++
++static BOOL look( void )
++{
++    off_t at = FILE_HEAD + (off_t)(SLOTS + (taken + 1) % SLOTS) * SLOT;
++
++    if (in_ready) return TRUE;
++    if (shared_fd == -1 || pread( shared_fd, &in_record, 512, at ) != 512 || in_record.count != taken + 1) return FALSE;
++    if (in_record.size < 0 || in_record.size > sizeof(in_record.data)) return FALSE;
++    if (in_record.size > 512 - FIELD_OFFSET( struct record, data ) &&
++        pread( shared_fd, (char *)&in_record + 512, FIELD_OFFSET( struct record, data[in_record.size] ) + 3 - 512, at + 512 ) < (ssize_t)FIELD_OFFSET( struct record, data[in_record.size] ) - 512)
++        return FALSE;
++    in_ready = sum_of( &in_record ) == in_record.sum;
++    return in_ready;
++}
++
+ /* the size of the first message when all of it is there, or -1 */
+-static ssize_t complete( const struct channel *c )
++static ssize_t complete( struct channel *c )
+ {
+-    UINT32 size;
+-    if (c->end - c->pos < 4) return -1;
+-    memcpy( &size, c->buf + c->pos, 4 );
+-    if (c->end - c->pos - 4 < size) return -1;
+-    return size;
++    INT32 head[3];
++
++    for (;;)
++    {
++        UINT32 size;
++
++        if (c == &channels[CHAN_PAGE] && look() && in_record.number == last_in + 1) return in_record.size;
++        if (c->end - c->pos < 4) return -1;
++        memcpy( &size, c->buf + c->pos, 4 );
++        if (c->end - c->pos - 4 < size) return -1;
++        if (c != &channels[CHAN_PAGE]) return size;
++        if (size < 8) { c->closed = TRUE; return -1; }
++        memcpy( head, c->buf + c->pos, sizeof(head) );
++        if (head[1] == last_in + 1) return size - 8;
++        if (head[1]) return -1;         /* the one before it comes through the file */
++        if (size > 8) open_shared( c->buf + c->pos + 12, size - 8 );
++        c->pos += size + 4;
++    }
+ }
+ 
+-static NTSTATUS engine_send( void *args )
++/* takes the message that complete() found */
++static void take( struct channel *c, void *data, ssize_t size )
+ {
+-    struct engine_send_params *params = args;
+-    struct channel *c = &channels[params->chan];
+-    const char *data = ptr( params->data );
+-    size_t left = params->size;
++    if (c == &channels[CHAN_PAGE])
++    {
++        INT32 theirs;
+ 
+-    pthread_mutex_lock( &c->lock );
++        last_in++;
++        if (in_ready && in_record.number == last_in)
++        {
++            memcpy( data, in_record.data, size );
++            theirs = in_record.taken;
++            taken++;
++            in_ready = FALSE;
++        }
++        else
++        {
++            memcpy( &theirs, c->buf + c->pos + 8, 4 );
++            memcpy( data, c->buf + c->pos + 12, size );
++            c->pos += size + 12;
++        }
++        if (theirs - their_taken > 0 && given - theirs >= 0) their_taken = theirs;
++        return;
++    }
++    memcpy( data, c->buf + c->pos + 4, size );
++    c->pos += size + 4;
++}
++
++static void write_all( struct channel *c, const char *data, size_t left )
++{
+     while (left && !c->closed)
+     {
+         ssize_t ret = write( c->out, data, left );
+@@ -139,18 +257,104 @@
+         {
+             /* the other side may itself be waiting for us to read */
+             struct pollfd fds[2] = { { c->in, POLLIN }, { c->out, POLLOUT } };
+-            if (params->wake && wake_fd != -1) { if (write( wake_fd, "", 1 ) == 1) params->wake = 0; }
+             poll( fds, 2, 1000 );
+             if (fds[0].revents) fill( c );
+             continue;
+         }
+         c->closed = TRUE;
+     }
+-    if (params->wake && wake_fd != -1 && write( wake_fd, "", 1 ) < 0) WARN( "wake: %s\n", strerror( errno ));
++}
++
++/* data: the size, which is that of what follows it, and the message */
++static NTSTATUS engine_send( void *args )
++{
++    struct engine_send_params *params = args;
++    struct channel *c = &channels[params->chan];
++    const char *data = ptr( params->data );
++    size_t size = params->size - 4;
++
++    pthread_mutex_lock( &c->lock );
++    if (c != &channels[CHAN_PAGE]) write_all( c, data, params->size );
++    else
++    {
++        INT32 head[3] = { size + 8, ++last_out, taken }, page = 0;
++
++        if (shared_fd != -1 && size <= sizeof(out_record.data) && given - their_taken < SLOTS - 1)
++        {
++            size_t len = FIELD_OFFSET( struct record, data[(size + 3) & ~3] );
++
++            out_record.count = given + 1;
++            out_record.number = last_out;
++            out_record.size = size;
++            out_record.taken = taken;
++            memset( out_record.data + (size & ~3), 0, 4 * !!(size & 3) );
++            memcpy( out_record.data, data + 4, size );
++            out_record.sum = sum_of( &out_record );
++            if (pwrite( shared_fd, &out_record, len, FILE_HEAD + (off_t)(out_record.count % SLOTS) * SLOT ) == len)
++            {
++                given++;
++                if (pread( shared_fd, &page, 4, PAGE_SLEEPS ) == 4 && page && page != page_rung)
++                {
++                    INT32 ring[3] = { 8, 0, 0 };
++                    page_rung = page;
++                    write_all( c, (char *)ring, sizeof(ring) );
++                }
++                goto done;
++            }
++        }
++        /* the page looks at the file: it is told there to look elsewhere */
++        if (shared_fd != -1 && pwrite( shared_fd, &last_out, 4, APP_SLOW ) != 4) WARN( "%s\n", strerror( errno ));
++        write_all( c, (char *)head, sizeof(head) );
++        write_all( c, data + 4, size );
++    }
++done:
+     pthread_mutex_unlock( &c->lock );
+     return c->closed ? STATUS_PIPE_BROKEN : STATUS_SUCCESS;
+ }
+ 
++/* From here on the page process rings when it has written a record, so look once more after this. Each sleep has a number of
++ * its own, as it rings only once for each */
++static void go_to_sleep(void)
++{
++    INT32 number;
++
++    pthread_mutex_lock( &sleep_lock );
++    sleepers++;
++    if (!(number = ++sleeps)) number = sleeps = 1;
++    if (shared_fd != -1 && pwrite( shared_fd, &number, 4, APP_SLEEPS ) != 4) WARN( "%s\n", strerror( errno ));
++    pthread_mutex_unlock( &sleep_lock );
++}
++
++static void woke_up(void)
++{
++    INT32 number = 0;
++
++    pthread_mutex_lock( &sleep_lock );
++    if (!--sleepers && shared_fd != -1 && pwrite( shared_fd, &number, 4, APP_SLEEPS ) != 4) WARN( "%s\n", strerror( errno ));
++    pthread_mutex_unlock( &sleep_lock );
++}
++
++/* Being rung goes through Electron's own process and takes a while, so look again a few times before a real sleep: at first
++ * after naps as short as they get, then after longer and longer ones. FALSE: it's time for that sleep */
++static BOOL nap( UINT64 waited )
++{
++    struct timespec ts = { 0, waited < 10000 ? 20000 : waited < 60000 ? 250000 : 1000000 };
++#ifdef __linux__
++    int slack;
++#endif
++
++    if (waited > 400000) return FALSE;
++#ifdef __linux__
++    slack = prctl( PR_GET_TIMERSLACK );
++    if (slack > TIMER_SLACK) prctl( PR_SET_TIMERSLACK, TIMER_SLACK );
++    nanosleep( &ts, NULL );
++    if (slack > TIMER_SLACK) prctl( PR_SET_TIMERSLACK, slack );
++#else
++    nanosleep( &ts, NULL );
++#endif
++    return TRUE;
++}
++
+ static NTSTATUS engine_recv( void *args )
+ {
+     struct engine_recv_params *params = args;
+@@ -164,22 +368,34 @@
+     while ((size = complete( c )) < 0 && !c->closed)
+     {
+         struct pollfd fd = { c->in, POLLIN };
++        int wait = params->timeout;
++        BOOL shared = params->chan == CHAN_PAGE && shared_fd != -1;
++        UINT64 waited;
++
+         if (poll( &fd, 1, 0 ) > 0) { fill( c ); continue; }
+         if (!params->timeout) break;
+         if (!start) start = now_us();
+-        if (now_us() - start < 60) continue;    /* most answers come within this, without a sleep */
+-        if (params->timeout > 0 && now_us() - start > params->timeout * (UINT64)1000) break;
+-        poll( &fd, 1, params->timeout < 0 ? -1 : params->timeout );
++        waited = now_us() - start;
++        if (waited < 60) continue;      /* most answers come within this, without a sleep */
++        if (params->timeout > 0)
++        {
++            if (waited > params->timeout * (UINT64)1000) break;
++            wait = params->timeout - waited / 1000;
++        }
++        if (shared && nap( waited )) continue;
++        if (shared)
++        {
++            go_to_sleep();
++            if (!look()) poll( &fd, 1, wait );
++            woke_up();
++        }
++        else poll( &fd, 1, wait );
+     }
+     if (size >= 0)
+     {
+         params->needed = size;
+         if (size > params->size) status = STATUS_BUFFER_TOO_SMALL;
+-        else
+-        {
+-            memcpy( ptr( params->data ), c->buf + c->pos + 4, size );
+-            c->pos += size + 4;
+-        }
++        else take( c, ptr( params->data ), size );
+     }
+     else status = c->closed ? STATUS_PIPE_BROKEN : STATUS_TIMEOUT;
+     pthread_mutex_unlock( &c->lock );
+@@ -190,22 +406,32 @@
+ {
+     struct engine_wait_params *params = args;
+     struct pollfd fds[CHAN_COUNT + 1];
++    UINT64 start = now_us();
+     unsigned int i;
+ 
+     params->mask = 0;
+-    for (i = 0; i < CHAN_COUNT; i++)
+-    {
+-        pthread_mutex_lock( &channels[i].lock );
+-        fds[i].fd = channels[i].closed ? -1 : channels[i].in;
+-        fds[i].events = POLLIN;
+-        if (complete( &channels[i] ) >= 0) params->mask |= 1 << i;
+-        pthread_mutex_unlock( &channels[i].lock );
+-    }
+     fds[CHAN_COUNT].fd = stop_pipe[0];
+     fds[CHAN_COUNT].events = POLLIN;
++    do
++    {
++        for (i = 0; i < CHAN_COUNT; i++)
++        {
++            pthread_mutex_lock( &channels[i].lock );
++            fds[i].fd = channels[i].closed ? -1 : channels[i].in;
++            fds[i].events = POLLIN;
++            if (complete( &channels[i] ) >= 0) params->mask |= 1 << i;
++            pthread_mutex_unlock( &channels[i].lock );
++        }
++        if (params->mask) return STATUS_SUCCESS;
++        if (channels[CHAN_PAGE].closed) { params->mask = ~0u; return STATUS_SUCCESS; }
++    } while (shared_fd != -1 && poll( fds, CHAN_COUNT + 1, 0 ) <= 0 && nap( now_us() - start ));
++    go_to_sleep();
++    pthread_mutex_lock( &channels[CHAN_PAGE].lock );
++    if (look()) params->mask |= 1 << CHAN_PAGE;
++    pthread_mutex_unlock( &channels[CHAN_PAGE].lock );
++    if (!params->mask) while (poll( fds, CHAN_COUNT + 1, -1 ) < 0) if (errno != EINTR) break;
++    woke_up();
+     if (params->mask) return STATUS_SUCCESS;
+-    if (channels[CHAN_PAGE].closed) { params->mask = ~0u; return STATUS_SUCCESS; }
+-    while (poll( fds, CHAN_COUNT + 1, -1 ) < 0) if (errno != EINTR) break;
+     for (i = 0; i < CHAN_COUNT; i++) if (fds[i].revents) params->mask |= 1 << i;
+     if (fds[CHAN_COUNT].revents) params->mask = ~0u;
+     return STATUS_SUCCESS;
+@@ -326,31 +552,101 @@
+     return WIFEXITED(status) && !WEXITSTATUS(status);
+ }
+ 
+-static void remove_dir(void)
++/* Calls go back and forth between the app and the page all the time, in many short pieces of work. Ask for short turns on the
++ * processors, which come around sooner when there is more to do than there are processors (Linux 6.12 and newer) */
++static void short_turns(void)
++{
++#if defined(__linux__) && defined(SYS_sched_setattr)
++    struct
++    {
++        UINT32 size, policy;
++        UINT64 flags;
++        INT32 nice;
++        UINT32 priority;
++        UINT64 runtime, deadline, period;
++    } attr = { sizeof(attr) };
++
++    attr.nice = getpriority( PRIO_PROCESS, 0 );
++    attr.runtime = 100000;      /* ns */
++    syscall( SYS_sched_setattr, 0, &attr, 0 );
++    prctl( PR_SET_TIMERSLACK, TIMER_SLACK );     /* and naps as short as they are meant to be */
++#endif
++}
++
++enum { STARTED, NOT_STARTED, ENDED };
++
++/* starts it and waits until its page process says something */
++static int start_electron( const char *exe, const char *app, const char *arg_dir, const char *arg_user, const char *screen, const char *lock, BOOL sandbox )
+ {
+-    static const char * const names[] = { "to-page", "from-page", "wake" };
+-    char path[300];
+-    unsigned int i;
++    const char *argv[] = { exe, app, arg_dir, arg_user, "--ozone-platform=headless", screen, "--force-device-scale-factor=1", "--disable-gpu", sandbox ? NULL : "--no-sandbox", NULL };
++    struct pollfd wait;
++    int sv[CHAN_COUNT][2], lock_fd, i, ret;
++    pid_t pid;
++    char c;
+ 
+-    for (i = 0; i < ARRAY_SIZE(names); i++)
++    if (socketpair( AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv[CHAN_PAGE] )) return NOT_STARTED;
++    if (socketpair( AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv[CHAN_MAIN] ))
+     {
+-        snprintf( path, sizeof(path), "%s/%s", engine_dir, names[i] );
+-        unlink( path );
++        close( sv[CHAN_PAGE][0] );
++        close( sv[CHAN_PAGE][1] );
++        return NOT_STARTED;
+     }
+-}
++    lock_fd = open( lock, O_RDONLY | O_CLOEXEC );   /* held by the engine, so that this Electron isn't removed under it */
++    if (lock_fd != -1) flock( lock_fd, LOCK_SH | LOCK_NB );
+ 
+-static int open_fifo( const char *name, int flags )
+-{
+-    char path[300];
+-    int fd;
++    if (!(pid = fork()))
++    {
++        sigset_t set;
++        int fd, main_fd, page_fd, null;
+ 
+-    snprintf( path, sizeof(path), "%s/%s", engine_dir, name );
+-    if (mkfifo( path, 0600 )) return -1;
+-    fd = open( path, flags | O_NONBLOCK | O_CLOEXEC );
+-#ifdef F_SETPIPE_SZ
+-    if (fd != -1) fcntl( fd, F_SETPIPE_SZ, 1 << 20 );
+-#endif
+-    return fd;
++        if (fork()) _exit( 0 );     /* not a child of ours: nobody has to wait for it */
++        setsid();
++        short_turns();
++        sigemptyset( &set );
++        sigprocmask( SIG_SETMASK, &set, NULL );
++        for (fd = 1; fd < 32; fd++) signal( fd, SIG_DFL );
++        if ((null = open( "/dev/null", O_RDWR )) != -1)
++        {
++            dup2( null, 0 );
++            if (!getenv( "WINE_MSHTML_ENGINE_LOG" )) { dup2( null, 1 ); dup2( null, 2 ); }
++            else if ((fd = open( getenv( "WINE_MSHTML_ENGINE_LOG" ), O_WRONLY | O_CREAT | O_APPEND, 0644 )) != -1) { dup2( fd, 1 ); dup2( fd, 2 ); }
++        }
++        main_fd = fcntl( sv[CHAN_MAIN][1], F_DUPFD, 10 );
++        page_fd = fcntl( sv[CHAN_PAGE][1], F_DUPFD, 10 );
++        if (lock_fd != -1) lock_fd = fcntl( lock_fd, F_DUPFD, 10 );
++        dup2( main_fd, 3 );
++        dup2( lock_fd != -1 ? lock_fd : null, 4 );
++        dup2( page_fd, 5 );
++        for (fd = 6; fd < 1024; fd++) close( fd );
++        unsetenv( "LD_LIBRARY_PATH" );
++        unsetenv( "LD_PRELOAD" );
++        unsetenv( "WAYLAND_DISPLAY" );
++        unsetenv( "DBUS_SESSION_BUS_ADDRESS" );
++        unsetenv( "ELECTRON_RUN_AS_NODE" );
++        execv( exe, (char **)argv );
++        _exit( 1 );
++    }
++    for (i = 0; i < CHAN_COUNT; i++) close( sv[i][1] );
++    if (lock_fd != -1) close( lock_fd );
++    if (pid != -1)
++    {
++        waitpid( pid, NULL, 0 );
++        wait.fd = sv[CHAN_PAGE][0];
++        wait.events = POLLIN;
++        do ret = poll( &wait, 1, 60000 ); while (ret < 0 && errno == EINTR);
++        if (ret > 0 && recv( wait.fd, &c, 1, MSG_PEEK ) == 1)
++        {
++            for (i = 0; i < CHAN_COUNT; i++)
++            {
++                fcntl( sv[i][0], F_SETFL, O_NONBLOCK );
++                channels[i].in = channels[i].out = sv[i][0];
++            }
++            return STARTED;
++        }
++    }
++    else ret = 0;
++    for (i = 0; i < CHAN_COUNT; i++) close( sv[i][0] );    /* it ends itself when it sees this */
++    return ret > 0 ? ENDED : NOT_STARTED;
+ }
+ 
+ static NTSTATUS engine_start( void *args )
+@@ -358,8 +654,6 @@
+     struct engine_start_params *params = args;
+     const char *datadir = ptr( params->datadir ), *runtime = getenv( "XDG_RUNTIME_DIR" ), *script = getenv( "WINE_UWP_MSHTML_SCRIPT" );
+     char dir[1024], exe[1100], app[1100], arg_dir[320], arg_user[330], lock[1100], screen[60];
+-    int sv[2], lock_fd;
+-    pid_t pid;
+ 
+     if (find_electron( datadir, dir, sizeof(dir) )) fetch_electron( datadir, FALSE );
+     else if (!params->fetch || !fetch_electron( datadir, TRUE ) || !find_electron( datadir, dir, sizeof(dir) ))
+@@ -377,21 +671,13 @@
+ 
+     snprintf( engine_dir, sizeof(engine_dir), "%s/wine-page-XXXXXX", runtime && *runtime && !access( runtime, W_OK ) ? runtime : "/tmp" );
+     if (!mkdtemp( engine_dir )) return STATUS_UNSUCCESSFUL;
+-    channels[CHAN_PAGE].out = open_fifo( "to-page", O_RDWR );
+-    channels[CHAN_PAGE].in = open_fifo( "from-page", O_RDONLY );
+-    wake_fd = open_fifo( "wake", O_RDWR );
+-    if (channels[CHAN_PAGE].out == -1 || channels[CHAN_PAGE].in == -1 || wake_fd == -1 || pipe( stop_pipe ) ||
+-        socketpair( AF_UNIX, SOCK_STREAM, 0, sv ))
++    if (pipe( stop_pipe ))
+     {
+-        remove_dir();
+         rmdir( engine_dir );
+         return STATUS_UNSUCCESSFUL;
+     }
+-    fcntl( sv[0], F_SETFD, FD_CLOEXEC );
+-    fcntl( sv[0], F_SETFL, O_NONBLOCK );
+     fcntl( stop_pipe[0], F_SETFD, FD_CLOEXEC );
+     fcntl( stop_pipe[1], F_SETFD, FD_CLOEXEC );
+-    channels[CHAN_MAIN].in = channels[CHAN_MAIN].out = sv[0];
+ 
+     snprintf( app, sizeof(app), "%s", exe );
+     snprintf( exe, sizeof(exe), "%s/electron", dir );
+@@ -399,44 +685,20 @@
+     snprintf( arg_user, sizeof(arg_user), "--user-data-dir=%s/profile", engine_dir );
+     snprintf( screen, sizeof(screen), "--screen-info={%ux%u}", params->width ? params->width : 1280, params->height ? params->height : 800 );
+     snprintf( lock, sizeof(lock), "%s/.pogue-lock", dir );
+-    lock_fd = open( lock, O_RDONLY );   /* held by the engine, so that this Electron isn't removed under it */
+-    if (lock_fd != -1) flock( lock_fd, LOCK_SH | LOCK_NB );
+ 
+-    if (!(pid = fork()))
++    if (!getenv( "WINE_UWP_WEBENGINE_NO_SANDBOX" ))
+     {
+-        const char *argv[] = { exe, app, arg_dir, arg_user, "--no-sandbox", "--ozone-platform=headless", screen, "--force-device-scale-factor=1", "--disable-gpu", NULL };
+-        sigset_t set;
+-        int fd, null;
+-
+-        if (fork()) _exit( 0 );     /* not a child of ours: nobody has to wait for it */
+-        setsid();
+-        sigemptyset( &set );
+-        sigprocmask( SIG_SETMASK, &set, NULL );
+-        for (fd = 1; fd < 32; fd++) signal( fd, SIG_DFL );
+-        if ((null = open( "/dev/null", O_RDWR )) != -1)
+-        {
+-            dup2( null, 0 );
+-            if (!getenv( "WINE_MSHTML_ENGINE_LOG" )) { dup2( null, 1 ); dup2( null, 2 ); }
+-            else if ((fd = open( getenv( "WINE_MSHTML_ENGINE_LOG" ), O_WRONLY | O_CREAT | O_APPEND, 0644 )) != -1) { dup2( fd, 1 ); dup2( fd, 2 ); }
+-        }
+-        fd = fcntl( sv[1], F_DUPFD, 10 );
+-        if (lock_fd != -1) lock_fd = fcntl( lock_fd, F_DUPFD, 10 );
+-        dup2( fd, 3 );
+-        if (lock_fd != -1) dup2( lock_fd, 4 );
+-        for (fd = lock_fd != -1 ? 5 : 4; fd < 1024; fd++) close( fd );
+-        unsetenv( "LD_LIBRARY_PATH" );
+-        unsetenv( "LD_PRELOAD" );
+-        unsetenv( "WAYLAND_DISPLAY" );
+-        unsetenv( "DBUS_SESSION_BUS_ADDRESS" );
+-        unsetenv( "ELECTRON_RUN_AS_NODE" );
+-        execv( exe, (char **)argv );
+-        _exit( 1 );
+-    }
+-    close( sv[1] );
+-    if (lock_fd != -1) close( lock_fd );
+-    if (pid == -1) return STATUS_UNSUCCESSFUL;
+-    waitpid( pid, NULL, 0 );
+-    return STATUS_SUCCESS;
++        int ret = start_electron( exe, app, arg_dir, arg_user, screen, lock, TRUE );
++        if (ret == STARTED) return STATUS_SUCCESS;
++        if (ret == NOT_STARTED) return STATUS_UNSUCCESSFUL;     /* that's no reason to go without */
++        mkdir( engine_dir, 0700 );
++        /* Chromium's sandbox needs user namespaces, which some systems keep from programs (Ubuntu 23.10 and newer) */
++        MESSAGE( "wine: web pages are shown without Chromium's sandbox: this system doesn't let it start.\n" );
++    }
++    else MESSAGE( "wine: web pages are shown without Chromium's sandbox: WINE_UWP_WEBENGINE_NO_SANDBOX is set.\n" );
++    if (start_electron( exe, app, arg_dir, arg_user, screen, lock, FALSE ) == STARTED) return STATUS_SUCCESS;
++    rmdir( engine_dir );
++    return STATUS_UNSUCCESSFUL;
+ }
+ 
+ /* a part of the page's picture, from the file its pictures are written to */
+diff --git a/dlls/mshtml/unixlib.h b/dlls/mshtml/unixlib.h
+--- a/dlls/mshtml/unixlib.h
++++ b/dlls/mshtml/unixlib.h
+@@ -20,7 +20,9 @@
+ 
+ /* The page engine: Electron, off-screen. Two channels: CHAN_PAGE to the page process' script (webengine/mshtml-page.js), over
+  * which calls wait for their answers, and CHAN_MAIN to Electron's own process (webengine/mshtml-main.js), for resources,
+- * pictures and input. A message is a 32-bit size and that many bytes. Pointers are 64-bit so that the same functions
++ * pictures and input. The page process is in Chromium's sandbox: Electron's own process passes its messages on, but most
++ * take a shorter way, through a file that both sides have open (see webengine/mshtml-worker.js). A message is a 32-bit size
++ * and that many bytes, from CHAN_PAGE to be taken as untrusted. Pointers are 64-bit so that the same functions
+  * serve 32-bit apps. */
+ 
+ enum { CHAN_PAGE, CHAN_MAIN, CHAN_COUNT };
+@@ -37,7 +39,6 @@
+     UINT64 data;
+     UINT32 size;
+     UINT32 chan;
+-    UINT32 wake;        /* the page process may be idle: wake it up */
+ };
+ 
+ struct engine_recv_params

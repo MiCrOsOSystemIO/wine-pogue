@@ -1,0 +1,5 @@
+<html><head><title>wait</title><script>
+var fso = new ActiveXObject("Scripting.FileSystemObject");
+function end() { if (!fso.FileExists("C:\\go.txt")) return setTimeout(end, 100); window.close(); }
+window.onload = function () { var o = fso.CreateTextFile("C:\\ready.txt", true); o.WriteLine(document.getElementById("p").innerText); o.Close(); end(); };
+</script></head><body><p id="p">shown</p></body></html>

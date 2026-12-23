@@ -1,17 +1,22 @@
 'use strict';
 /* mshtml's page engine: Electron's own process. All pages of the app live in one page process whose first page, the
- * root, runs mshtml-page.js; that talks to the app by itself (named pipes in the engine's folder) and opens a window for each
- * view. Here are the windows, what pages load (asked of the app, over descriptor 3), pictures and input. */
+ * root, runs mshtml-page.js, in Chromium's sandbox. Here are the window, what pages load (asked of the app, over descriptor
+ * 3), pictures, input, and that script's way to the app (descriptor 5). What the page process says is not trusted. */
 const { app, BrowserWindow, ClipboardItem, clipboard, ipcMain, protocol, session } = require('electron');
 const fs = require('fs'), net = require('net'), path = require('path');
 const { cssUrls } = require('./mshtml-urls.js');
 
-const ROOT = 'http://page.wine/';
+const ROOT = 'http://page.wine/', WORKER = ROOT + 'worker.js';
 const dir = (process.argv.find(a => a.startsWith('--engine-dir=')) || '').slice(13);
 const log = (...a) => console.log('[main]', ...a);
 
 const socket = new net.Socket({ fd: 3, readable: true, writable: true });
-const done = () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {} process.kill(process.pid, 'SIGKILL'); };
+const done = () => {
+  /* the others first: they would still write in there */
+  try { for (const { pid } of app.getAppMetrics()) if (pid !== process.pid) process.kill(pid, 'SIGKILL'); } catch (e) {}
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }); } catch (e) {}
+  process.kill(process.pid, 'SIGKILL');
+};
 socket.on('end', done);
 socket.on('error', done);
 socket.on('close', done);
@@ -23,7 +28,9 @@ for (const [name, value] of Object.entries({
   'disable-background-networking': '', 'disable-component-update': '', 'disable-domain-reliability': '', 'disable-sync': '',
   'disable-breakpad': '', 'no-default-browser-check': '', 'no-pings': '',
   'disable-web-security': '', 'disable-site-isolation-trials': '', 'allow-file-access-from-files': '',
+  'enable-features': 'SharedArrayBuffer', 'unsafely-treat-insecure-origin-as-secure': 'http://page.wine',      /* for mshtml-worker.js */
   'disable-features': 'IsolateOrigins,site-per-process,ProactivelySwapBrowsingInstance,BackForwardCache,OptimizationHints,MediaRouter,Translate,SpareRendererForSitePerProcess,HardwareMediaKeyHandling',
+  'js-flags': '--allow-natives-syntax',      /* for mshtml-page.js, which waits; nobody else's script runs there */
   'autoplay-policy': 'no-user-gesture-required',
   'disable-renderer-backgrounding': '', 'disable-backgrounding-occluded-windows': '',
 })) app.commandLine.appendSwitch(name, value);
@@ -33,9 +40,15 @@ const SCHEMES = ['res', 'its', 'ms-its', 'mk'];
 const allowed = { supportFetchAPI: true, corsEnabled: true, stream: true, secure: true };
 protocol.registerSchemesAsPrivileged([{ scheme: 'wine-url', privileges: { standard: true, ...allowed } }, ...SCHEMES.map(scheme => ({ scheme, privileges: allowed }))]);
 
+/* a script in the sandbox can't load others: they go into one */
+const preload = path.join(dir, 'page.js');
+const source = name => fs.readFileSync(path.join(__dirname, name), 'utf8');
+const part = name => `'./${name}': (() => { const exports = {}, module = { exports };\n${source(name)}\nreturn module.exports; })(),\n`;
+fs.writeFileSync(preload, `((require) => {\n${source('mshtml-page.js')}\n})((parts => name => parts[name] || require(name))({ ${part('mshtml-ops.js')}${part('mshtml-urls.js')} }));\n`, { mode: 0o600 });
+
 const prefs = {
-  preload: path.join(__dirname, 'mshtml-page.js'), offscreen: true, sandbox: false, contextIsolation: false, nodeIntegration: false,
-  webSecurity: false, backgroundThrottling: false, spellcheck: false, allowRunningInsecureContent: true, additionalArguments: ['--engine-dir=' + dir],
+  preload, offscreen: true, sandbox: true, contextIsolation: false, nodeIntegration: false,
+  webSecurity: false, backgroundThrottling: false, spellcheck: false, allowRunningInsecureContent: true, additionalArguments: process.env.WINE_MSHTML_ENGINE_DEBUG ? ['--engine-debug'] : [],
 };
 
 /* ---- messages: their size and kind, then as mshtml-page.js has them ---- */
@@ -69,6 +82,73 @@ socket.on('data', chunk => {
   }
 });
 
+/* ---- the page script's messages ---- */
+
+/* on the wire: size, the message's number, how many of the other side's records in the shared file were taken, the message.
+ * Number 0: the other side has to look into that file (it sleeps); to the app also: the file's name */
+const pageSocket = new net.Socket({ fd: 5, readable: true, writable: true });
+pageSocket.on('end', done);
+pageSocket.on('error', done);
+const forPage = [];             /* messages it hasn't taken yet */
+let waiting = null, rung = false, woken = false, fromApp = [], fromAppSize = 0;
+
+function toApp(number, taken, data) {
+  const head = Buffer.alloc(12);
+  head.writeUInt32LE(8 + data.length, 0);
+  head.writeInt32LE(number, 4);
+  head.writeInt32LE(taken, 8);
+  pageSocket.cork();
+  pageSocket.write(head);
+  if (data.length) pageSocket.write(data);
+  pageSocket.uncork();
+}
+function tellPage() {
+  if (!forPage.length && !rung) return;
+  if (!waiting) { if (!woken) { woken = true; contents.send('wake'); } return; }
+  const event = waiting;
+  waiting = null;
+  answer(event);
+}
+function answer(event) {
+  rung = false;
+  event.returnValue = forPage.splice(0);
+}
+pageSocket.on('data', chunk => {
+  fromApp.push(chunk);
+  fromAppSize += chunk.length;
+  while (fromAppSize >= 4) {
+    if (fromApp[0].length < 4) fromApp = [Buffer.concat(fromApp)];
+    const size = fromApp[0].readUInt32LE(0) + 4;
+    if (fromAppSize < size) break;
+    const all = fromApp.length > 1 ? Buffer.concat(fromApp) : fromApp[0], number = all.readInt32LE(4);
+    if (number) forPage.push([number, all.readInt32LE(8), new Uint8Array(all.subarray(12, size))]); else rung = true;
+    fromAppSize -= size;
+    fromApp = fromAppSize ? [all.subarray(size)] : [];
+  }
+  tellPage();
+});
+
+/* the script of our own page, and nobody else */
+const fromPage = (name, handler) => ipcMain.on(name, (event, ...args) => {
+  if (contents && event.sender === contents && event.senderFrame === contents.mainFrame && event.senderFrame.url === ROOT) handler(event, ...args);
+  else { log('refused', name); event.returnValue = null; }
+});
+const isNumber = v => Number.isInteger(v) && v >= -0x80000000 && v <= 0x7fffffff;
+fromPage('message', (event, number, taken, data) => { if (isNumber(number) && number && isNumber(taken) && data instanceof Uint8Array) toApp(number, taken, data); });
+fromPage('ring', () => toApp(0, 0, []));
+fromPage('take', event => { woken = false; answer(event); });
+fromPage('wait', event => { woken = false; if (forPage.length || rung) answer(event); else waiting = event; });
+if (process.env.WINE_MSHTML_ENGINE_DEBUG) fromPage('debug', (event, text) => process.stderr.write(text + '\n'));
+/* the file the worker made, which has a name of Chromium's own choice: the only one of its size in there */
+fromPage('file', (event, size) => {
+  const walk = at => fs.readdirSync(at, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(path.join(at, e.name)) : e.isFile() ? [path.join(at, e.name)] : []);
+  try {
+    const found = walk(path.join(dir, 'profile', 'File System')).filter(f => fs.statSync(f).size >= size);
+    if (found.length === 1) toApp(0, 0, Buffer.from(path.relative(dir, found[0])));
+    else log('no shared file', found.length);
+  } catch (e) { log('no shared file', e.message); }
+});
+
 /* ---- what pages load ---- */
 const requests = new Map();
 let lastRequest = 0;
@@ -83,7 +163,8 @@ function handle(request) {
   const url = request.url;
   if (url === ROOT)
     return new Response('<!DOCTYPE html><html><head></head><body></body></html>', { headers: {
-      'content-type': 'text/html', 'content-security-policy': "script-src 'none'; object-src 'none'; worker-src 'none'" } });
+      'content-type': 'text/html', 'content-security-policy': `script-src 'none'; object-src 'none'; worker-src ${WORKER}` } });
+  if (url === WORKER) return new Response(source('mshtml-worker.js'), { headers: { 'content-type': 'text/javascript' } });
   if (printing.has(url)) {
     const html = printing.get(url);
     return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': "script-src 'none'" } });
@@ -300,7 +381,9 @@ async function setClipboard(text, html) {
   if (html) parts['text/html'] = new Blob([html], { type: 'text/html' });
   await clipboard.write([new ClipboardItem(parts)]);
 }
-ipcMain.on('views', (event, width, height, list) => {
+const isSize = v => Number.isInteger(v) && v >= 0 && v <= 0xffff;
+fromPage('views', (event, width, height, list) => {
+  if (!isSize(width) || !isSize(height) || !Array.isArray(list) || !list.every(v => Array.isArray(v) && v.length === 4 && isNumber(v[0]) && v.slice(1).every(isSize))) return;
   if (DEBUG) log('views', width, height, JSON.stringify(list));
   window_.setContentSize(width, height);
   for (const [id, view] of views) if (!list.some(v => v[0] === id)) { view.close(); views.delete(id); }
@@ -316,9 +399,10 @@ function painted(event, dirty, image) {
   if (DEBUG) log('paint', JSON.stringify(picture.size), JSON.stringify(dirty));
   for (const view of views.values()) { view.changed(dirty); view.draw(); view.snapped(); }
 }
-ipcMain.on('snapshot', (event, id) => { const view = views.get(id); if (!view) return; view.snap = 2; view.moved = true; view.dirty = { x: 0, y: 0, right: view.width, bottom: view.height }; contents.invalidate(); });
-ipcMain.on('redraw', () => contents.invalidate());
-ipcMain.on('copied', (event, id) => setTimeout(async () => {
+fromPage('snapshot', (event, id) => { const view = views.get(id); if (!view) return; view.snap = 2; view.moved = true; view.dirty = { x: 0, y: 0, right: view.width, bottom: view.height }; contents.invalidate(); });
+fromPage('redraw', () => contents.invalidate());
+fromPage('copied', (event, id) => setTimeout(async () => {
+  if (!views.has(id)) return;
   const text = await clipboard.readText();
   let html = '';
   for (const item of await clipboard.read()) if (item.types.includes('text/html')) html = await (await item.getType('text/html')).text();
