@@ -10,8 +10,8 @@
  * Copyright 2026 wine-pogue contributors
  *
  * This library is free software; you can redistribute it and/or modify it under the terms of the GNU Lesser
- * General Public License as published by the Free Software Foundation; either version 2.1 of the License, or (at
- * your option) any later version.
+ * General Public License as published by the Free Software Foundation; either version 3 of the License, or (at
+ * your option) any later version. See NOTICE in wine-pogue: an attribution must be kept.
  */
 #include <cstdint>
 #include <cstring>
