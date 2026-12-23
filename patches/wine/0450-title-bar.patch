@@ -814,7 +814,7 @@ diff --git a/dlls/windows.ui.xaml/window.c b/dlls/windows.ui.xaml/window.c
 --- a/dlls/windows.ui.xaml/window.c
 +++ b/dlls/windows.ui.xaml/window.c
 @@ -17,6 +17,8 @@
-  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  * Geoff Woollams, https://github.com/geoffwoollams/wine-pogue"
   */
  
 +#include <math.h>

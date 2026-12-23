@@ -11,7 +11,7 @@ diff --git a/dlls/windows.ui/animation.c b/dlls/windows.ui/animation.c
 --- a/dlls/windows.ui/animation.c
 +++ b/dlls/windows.ui/animation.c
 @@ -17,9 +17,11 @@
-  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  * Geoff Woollams, https://github.com/geoffwoollams/wine-pogue"
   */
  
 -/* Animations keep their key frames, timing and parameters. Starting one on a visual (composition.c) gives the property

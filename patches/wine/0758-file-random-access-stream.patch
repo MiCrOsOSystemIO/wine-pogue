@@ -9,7 +9,7 @@ diff --git a/dlls/twinapi.appcore/data_paths.c b/dlls/twinapi.appcore/data_paths
 --- a/dlls/twinapi.appcore/data_paths.c
 +++ b/dlls/twinapi.appcore/data_paths.c
 @@ -19,7 +19,10 @@
-  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  * Geoff Woollams, https://github.com/geoffwoollams/wine-pogue"
   */
  
 +#define WIDL_using_Windows_Storage

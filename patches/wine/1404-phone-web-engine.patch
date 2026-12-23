@@ -16,7 +16,7 @@ diff --git a/programs/uwpwebhost/main.c b/programs/uwpwebhost/main.c
   * Copyright 2026 wine-uwp contributors
   *
 @@ -18,7 +18,7 @@
-  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  * Geoff Woollams, https://github.com/geoffwoollams/wine-pogue"
   */
  
 -/* Phone apps run in an ARM process and Wine Gecko exists only for x86 and x86-64, so their web pages live here. The

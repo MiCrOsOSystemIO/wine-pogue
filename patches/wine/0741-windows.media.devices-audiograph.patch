@@ -16,7 +16,7 @@ diff --git a/dlls/windows.media.devices/audio.c b/dlls/windows.media.devices/aud
 --- a/dlls/windows.media.devices/audio.c
 +++ b/dlls/windows.media.devices/audio.c
 @@ -18,30 +18,35 @@
-  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  * Geoff Woollams, https://github.com/geoffwoollams/wine-pogue"
   */
  
 -#include <stdarg.h>
