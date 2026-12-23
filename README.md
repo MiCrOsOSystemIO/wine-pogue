@@ -89,7 +89,7 @@ wine-pogue is also a Wine runner: add it to Lutris or Heroic like any other Wine
 | Runner | For |
 | --- | --- |
 | **`wine-pogue-runner-x86_64.tar.xz`** | x86-64 computers: 64-bit, 32-bit and ARM apps, with web pages in them |
-| `wine-pogue-runner-aarch64.tar.xz` | ARM64 (aarch64) computers: the same apps, x86 ones through FEX. Tested only under emulation so far, never on a real ARM64 computer. Its folder ends in `-aarch64` |
+| `wine-pogue-runner-aarch64.tar.xz` | ARM64 (aarch64) computers: the same apps, x86 ones through FEX, and DOS games in an ARM64 build of our DOSBox-X; only Windows 3.x (16-bit) programs don't run there. Tested only under emulation so far, never on a real ARM64 computer. Its folder ends in `-aarch64` |
 
 Everything is in the runner, Electron for web pages included; no Wine Gecko is needed. Wine doesn't offer to download Mono when it's missing; `WINE_UWP_ADDON_DOWNLOAD=1` brings the dialog back.
 
