@@ -1,5 +1,5 @@
 <!DOCTYPE html><html><head><meta http-equiv="X-UA-Compatible" content="IE=edge"><title>web</title></head><body><p id="p">p</p>
-<img id="pic" src="file:///C:/secret/pic.bmp"><iframe id="f" src="file:///C:/secret/secret.html"></iframe><iframe id="g" src="other.html"></iframe><iframe id="h" src="about:blank"></iframe>
+<img id="pic" src="file:///C:/secret/pic.bmp"><iframe id="f" src="file:///C:/secret/secret.html"></iframe><iframe id="g" src="other.html"></iframe><iframe id="h" src="about:blank"></iframe><iframe id="k" src="parts.html"></iframe>
 <script>
 // a web page asks for local files and for what the page engine's own script has; every line should say ok
 var lines = [];
@@ -17,6 +17,28 @@ setTimeout(function () {
   check("a frame with a file", function () { return /SECRET/.test(inner("f")); }, false);
   check("a picture from a file", function () { return document.getElementById("pic").width === 8; }, false);
   check("the engine's names", function () { for (i = 0; i < names.length; i++) if (typeof window[names[i]] !== "undefined") found.push(names[i]); return found.join(); }, "");
+  check("a script that came in two parts", function () { return document.getElementById("k").contentWindow.s; }, '<x:a><x:b c="1"/></x:a><img src="mk:@a">');
+  // msxml's objects, which load by themselves; what a page gets from them must be kept from files too
+  function dom(xml) { var d = new ActiveXObject("MSXML2.DOMDocument"); d.async = false; if (xml) d.loadXML(xml); return d; }
+  function load(d, url) { return d.load(url) ? d.xml.replace(/\s+$/, "") : "refused"; }
+  function http(url) { var x = new ActiveXObject("MSXML2.XMLHTTP"); x.open("GET", url, false); x.send(); return x; }
+  function sheet(top, value) {
+    return dom("<a/>").transformNode(dom('<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:msxsl="urn:schemas-microsoft-com:xslt" xmlns:u="urn:u">' +
+      top + '<xsl:template match="/"><r><xsl:value-of select="' + value + '"/></r></xsl:template></xsl:stylesheet>'));
+  }
+  var secret = "file:///C:/secret/secret.xml", site = location.href.replace(/[^\/]*$/, "");
+  check("msxml's request to its own site", function () { return http("own.xml").responseText; }, "<own/>");
+  check("msxml's request for a file", function () { return http(secret).responseText; }, "refused");
+  check("an XML document of its own site", function () { return load(dom(), "own.xml"); }, "<own/>");
+  check("an XML document from a file", function () { return load(dom(), secret); }, "refused");
+  check("an XML document from a path", function () { return load(dom(), "C:\\secret\\secret.xml"); }, "refused");
+  check("the document of an answer, from a file", function () { return load(http("own.xml").responseXML, secret); }, "refused");
+  check("the document of a node, from a file", function () { return load(dom("<a/>").documentElement.ownerDocument, secret); }, "refused");
+  check("the copy of a document, from a file", function () { return load(dom("<a/>").cloneNode(true), secret); }, "refused");
+  check("an XML document written to a file", function () { dom("<a/>").save("C:\\secret\\written.xml"); return "written"; }, "refused");
+  check("a stylesheet with a document of its own site", function () { return /true/.test(sheet("", "name(document('" + site + "own.xml')/*)='own'")); }, true);
+  check("a stylesheet with a file", function () { return /SECRET/.test(sheet("", "document('" + secret + "')")); }, false);
+  check("a stylesheet's script", function () { return /SECRET/.test(sheet('<msxsl:script implements-prefix="u" language="JScript"><![CDATA[function f() { return new ActiveXObject("Scripting.FileSystemObject").OpenTextFile("C:/secret/secret.txt").ReadAll(); }]]></msxsl:script>', "u:f()")); }, false);
   // scripts that Chromium itself would run
   var d = document.createElement("div"); document.title = "none";
   d.innerHTML = '<svg onload="document.title=typeof process"></svg><iframe srcdoc="' + tell + '"></iframe>'; document.body.appendChild(d);

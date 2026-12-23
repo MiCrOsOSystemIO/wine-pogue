@@ -41,7 +41,7 @@ else echo "note: no filter here to refuse the sandbox with"; fi
 
 # a web page, which isn't to be trusted
 for dir in "${dirs[@]}"; do run 60 "C:\\windows\\$dir\\regsvr32.exe" /s mshtml.dll; done      # wine.sh made the prefix without it
-mkdir "$C/secret"; printf TOPSECRET > "$C/secret/secret.txt"; echo '<body>TOPSECRET</body>' > "$C/secret/secret.html"; echo '#p{color:rgb(1,2,3)}' > "$C/secret/s.css"
+mkdir "$C/secret"; printf TOPSECRET > "$C/secret/secret.txt"; echo '<s>TOPSECRET</s>' > "$C/secret/secret.xml"; echo '<body>TOPSECRET</body>' > "$C/secret/secret.html"; echo '#p{color:rgb(1,2,3)}' > "$C/secret/s.css"
 python3 -c "import struct,sys;open(sys.argv[1],'wb').write(b'BM'+struct.pack('<IHHIIiiHHIIiiII',150,0,0,54,40,4,8,1,24,0,96,0,0,0,0)+b'\x10'*96)" "$C/secret/pic.bmp"
 python3 "$H/mshtml/web.py" "$H/mshtml/web.html" port.txt web.txt & site=$!; for ((i = 0; i < 50; i++)); do [ -s port.txt ] && break; sleep 0.1; done
 for ie in "Program Files" "Program Files (x86)"; do
@@ -49,7 +49,7 @@ for ie in "Program Files" "Program Files (x86)"; do
     rm -f web.txt; echo "== a web page, $ie"
     timeout -k 3 90 "$WEB_TEST_WINE/bin/wine" "C:\\$ie\\Internet Explorer\\iexplore.exe" "http://127.0.0.1:$(cat port.txt)/" & app=$!
     for ((i = 0; i < 400; i++)); do [ -s web.txt ] && break; sleep 0.2; done; sleep 0.2
-    cat web.txt || fail "the page didn't report"; [ "$(grep -c '^ok' web.txt)" = 12 ] && ! grep -v '^ok' web.txt || bad=1
+    cat web.txt || fail "the page didn't report"; [ "$(grep -c '^ok' web.txt)" = 25 ] && ! grep -v '^ok' web.txt || bad=1
     "$WEB_TEST_WINE/bin/wineserver" -k; wait $app
 done
 kill $site

@@ -1,0 +1,502 @@
+Subject: msxml3: Web pages don't get at local files through its objects.
+
+A page of the Internet zone can create MSXML2.XMLHTTP and MSXML2.DOMDocument. Both load by themselves, not through mshtml, which
+keeps pages from local files. XMLHTTP's check looked at INTERFACESAFE_FOR_UNTRUSTED_DATA only, which hosts don't set for what a
+script creates, and the document had none, so that a page could read local files (load, responseXML, ownerDocument, and
+stylesheets with document() and xsl:import) and write them (save). The scripts in a stylesheet even ran without any safety
+options, as the script engines refuse all of them when INTERFACESAFE_FOR_UNTRUSTED_CALLER is among them: they could create
+Scripting.FileSystemObject.
+
+Now an object with safety options whose site is such a page is noted as the page's, and so is each document it leads to.
+These may load only what isn't local (file:, res:, mk:, its:, ms-its:), and write no files. A name without a scheme is on the page's
+site then, not a file's. Objects of apps, local pages and HTML applications do what they did.
+
+mshtml gives the document of an XMLHttpRequest's answer its site, which it didn't have.
+diff --git a/dlls/msxml3/bsc.c b/dlls/msxml3/bsc.c
+--- a/dlls/msxml3/bsc.c
++++ b/dlls/msxml3/bsc.c
+@@ -281,6 +281,34 @@
+     return hr;
+ }
+ 
++/* Is what the address names on this computer? A web page may not have its contents. */
++bool is_local_uri(IUri *uri)
++{
++    DWORD scheme;
++    BSTR name;
++    bool ret;
++
++    if (FAILED(IUri_GetScheme(uri, &scheme)))
++        return true;
++
++    switch (scheme)
++    {
++    case URL_SCHEME_FILE:
++    case URL_SCHEME_MK:
++    case URL_SCHEME_RES:
++        return true;
++    case URL_SCHEME_UNKNOWN:
++    case URL_SCHEME_WILDCARD:
++        if (IUri_GetSchemeName(uri, &name) != S_OK)
++            return true;
++        ret = !wcsicmp(name, L"its") || !wcsicmp(name, L"ms-its");
++        SysFreeString(name);
++        return ret;
++    default:
++        return false;
++    }
++}
++
+ HRESULT create_moniker_from_url(LPCWSTR url, IMoniker **mon)
+ {
+     HRESULT hr;
+diff --git a/dlls/msxml3/domdoc.c b/dlls/msxml3/domdoc.c
+--- a/dlls/msxml3/domdoc.c
++++ b/dlls/msxml3/domdoc.c
+@@ -114,6 +114,7 @@
+     /* IObjectWithSite */
+     IUnknown *site;
+     IUri *base_uri;
++    bool web_site;      /* a web page's; stays so */
+ 
+     /* IObjectSafety */
+     DWORD safeopt;
+@@ -1343,7 +1344,18 @@
+             doc->node->properties->uri = NULL;
+         }
+ 
+-        hr = create_uri(doc->base_uri, filename, &uri);
++        /* a name without a scheme is a file's, but for a web page it is on the page's site */
++        if (doc->node->properties->from_web && doc->base_uri && !PathIsURLW(filename))
++            hr = CoInternetCombineUrlEx(doc->base_uri, filename, 0, &uri, 0);
++        else
++            hr = create_uri(doc->base_uri, filename, &uri);
++        if (SUCCEEDED(hr) && doc->node->properties->from_web && is_local_uri(uri))
++        {
++            WARN("A web page may not load a local file.\n");
++            IUri_Release(uri);
++            doc->error.code = E_ACCESSDENIED;
++            return E_ACCESSDENIED;
++        }
+         if (SUCCEEDED(hr))
+             hr = CreateURLMonikerEx2(NULL, uri, &mon, 0);
+         if (SUCCEEDED(hr))
+@@ -1554,6 +1566,12 @@
+ 
+                 path = V_VT(&dest) & VT_BYREF ? *V_BSTRREF(&dest) : V_BSTR(&dest);
+ 
++                if (doc->node->properties->from_web)
++                {
++                    WARN("A web page may not write a file.\n");
++                    return E_ACCESSDENIED;
++                }
++
+                 hr = SHCreateStreamOnFileEx(path, STGM_CREATE | STGM_WRITE, FILE_ATTRIBUTE_NORMAL, TRUE, NULL, &stream);
+                 if (FAILED(hr))
+                 {
+@@ -2299,6 +2317,19 @@
+     return IXMLDOMDocument3_Release(&doc->IXMLDOMDocument3_iface);
+ }
+ 
++void domdoc_set_from_web(IXMLDOMDocument3 *iface)
++{
++    impl_from_IXMLDOMDocument3(iface)->node->properties->from_web = true;
++}
++
++/* Noted with the document itself, as the page can get another object for it (ownerDocument). A host that trusts its scripts
++ * (mshta) sets no safety options. */
++static void domdoc_check_web(domdoc *doc)
++{
++    if (doc->web_site && doc->safeopt)
++        domdoc_set_from_web(&doc->IXMLDOMDocument3_iface);
++}
++
+ static HRESULT WINAPI domdoc_ObjectWithSite_GetSite(IObjectWithSite *iface, REFIID iid, void **obj)
+ {
+     domdoc *doc = impl_from_IObjectWithSite(iface);
+@@ -2341,6 +2372,8 @@
+ 
+     doc->site = punk;
+     doc->base_uri = get_base_uri(doc->site);
++    doc->web_site = doc->web_site || (doc->base_uri && is_web_page(doc->site));
++    domdoc_check_web(doc);
+ 
+     return S_OK;
+ }
+@@ -2401,6 +2434,7 @@
+         return E_FAIL;
+ 
+     doc->safeopt = (doc->safeopt & ~mask) | (mask & enabled);
++    domdoc_check_web(doc);
+ 
+     return S_OK;
+ }
+diff --git a/dlls/msxml3/httprequest.c b/dlls/msxml3/httprequest.c
+--- a/dlls/msxml3/httprequest.c
++++ b/dlls/msxml3/httprequest.c
+@@ -72,6 +72,7 @@
+     BSTR custom;
+     IUri *uri;
+     IUri *base_uri;
++    bool web_site;      /* a web page's; stays so */
+     BOOL async;
+     struct list reqheaders;
+     /* cached resulting custom request headers string length in WCHARs */
+@@ -815,12 +816,24 @@
+     return hr;
+ }
+ 
++/* A host that trusts its scripts (mshta) sets no safety options */
++static bool is_from_web(const httprequest *This)
++{
++    return This->web_site && This->safeopt;
++}
++
+ static HRESULT verify_uri(httprequest *This, IUri *uri)
+ {
+     DWORD scheme, base_scheme;
+     BSTR host, base_host;
+     HRESULT hr;
+ 
++    if (is_from_web(This) && is_local_uri(uri))
++    {
++        WARN("A web page may not load a local file.\n");
++        return E_ACCESSDENIED;
++    }
++
+     if(!(This->safeopt & INTERFACESAFE_FOR_UNTRUSTED_DATA))
+         return S_OK;
+ 
+@@ -1214,6 +1227,9 @@
+     hr = dom_document_create(MSXML_DEFAULT, (void**)&doc);
+     if (hr != S_OK) return hr;
+ 
++    if (is_from_web(This))
++        domdoc_set_from_web(doc);
++
+     hr = httprequest_get_responseText(This, &str);
+     if (hr == S_OK)
+     {
+@@ -1650,6 +1666,78 @@
+     return uri;
+ }
+ 
++static IHTMLDocument2 *get_parent_document(IHTMLDocument2 *doc)
++{
++    IHTMLWindow2 *window, *parent = NULL;
++    IHTMLDocument2 *ret = NULL;
++
++    if (FAILED(IHTMLDocument2_get_parentWindow(doc, &window)) || !window)
++        return NULL;
++    if (SUCCEEDED(IHTMLWindow2_get_parent(window, &parent)) && parent)
++    {
++        /* the top one is its own parent */
++        if (parent != window && FAILED(IHTMLWindow2_get_document(parent, &ret)))
++            ret = NULL;
++        IHTMLWindow2_Release(parent);
++    }
++    IHTMLWindow2_Release(window);
++    return ret;
++}
++
++/* Does the object belong to a page of the Internet (or to one without an address in a frame of such a page)?
++ * mshtml has the same rule for what pages load: is_kept_from_page() in its nsio.c. */
++bool is_web_page(IUnknown *site)
++{
++    IInternetSecurityManager *secmgr;
++    IServiceProvider *provider;
++    IHTMLDocument2 *doc, *next;
++    DWORD scheme, zone;
++    bool ret = false;
++    IUri *uri;
++    HRESULT hr;
++    BSTR url;
++
++    if (FAILED(IUnknown_QueryInterface(site, &IID_IServiceProvider, (void **)&provider)))
++        return false;
++    hr = IServiceProvider_QueryService(provider, &SID_SContainerDispatch, &IID_IHTMLDocument2, (void **)&doc);
++    if (FAILED(hr))
++        hr = IServiceProvider_QueryService(provider, &SID_SInternetHostSecurityManager, &IID_IHTMLDocument2, (void **)&doc);
++    IServiceProvider_Release(provider);
++    if (FAILED(hr))
++        return false;
++
++    for (; doc; doc = next)
++    {
++        next = NULL;
++        scheme = URL_SCHEME_ABOUT;
++        url = NULL;
++
++        if (SUCCEEDED(IHTMLDocument2_get_URL(doc, &url)) && url && *url && SUCCEEDED(CreateUri(url, 0, 0, &uri)))
++        {
++            IUri_GetScheme(uri, &scheme);
++            IUri_Release(uri);
++        }
++
++        if (scheme == URL_SCHEME_HTTP || scheme == URL_SCHEME_HTTPS || scheme == URL_SCHEME_FTP)
++        {
++            ret = true;
++            if (SUCCEEDED(CoInternetCreateSecurityManager(NULL, &secmgr, 0)))
++            {
++                if (SUCCEEDED(IInternetSecurityManager_MapUrlToZone(secmgr, url, &zone, 0)))
++                    ret = zone >= URLZONE_INTERNET;
++                IInternetSecurityManager_Release(secmgr);
++            }
++        }
++        else if (scheme == URL_SCHEME_ABOUT)
++            next = get_parent_document(doc);
++
++        SysFreeString(url);
++        IHTMLDocument2_Release(doc);
++    }
++
++    return ret;
++}
++
+ static HRESULT WINAPI httprequest_ObjectWithSite_SetSite( IObjectWithSite *iface, IUnknown *punk )
+ {
+     httprequest *This = impl_from_IObjectWithSite(iface);
+@@ -1667,6 +1755,7 @@
+     {
+         IUnknown_AddRef( punk );
+         This->base_uri = get_base_uri(This->site);
++        This->web_site = This->web_site || (This->base_uri && is_web_page(This->site));
+     }
+ 
+     return S_OK;
+@@ -2056,6 +2145,7 @@
+     req->verb = -1;
+     req->custom = NULL;
+     req->uri = req->base_uri = NULL;
++    req->web_site = false;
+     req->user = req->password = NULL;
+ 
+     req->state = READYSTATE_UNINITIALIZED;
+diff --git a/dlls/msxml3/msxml_dispex.h b/dlls/msxml3/msxml_dispex.h
+--- a/dlls/msxml3/msxml_dispex.h
++++ b/dlls/msxml3/msxml_dispex.h
+@@ -148,6 +148,7 @@
+ }
+ 
+ extern HRESULT dom_document_create(MSXML_VERSION class_version, void **document);
++extern void domdoc_set_from_web(IXMLDOMDocument3 *iface);
+ 
+ typedef struct bsc_t bsc_t;
+ 
+@@ -156,5 +157,7 @@
+ HRESULT bind_url(IMoniker*, HRESULT (*onDataAvailable)(void*,char*,DWORD), void*, bsc_t**);
+ HRESULT detach_bsc(bsc_t*);
+ IUri *get_base_uri(IUnknown *site);
++bool is_web_page(IUnknown *site);
++bool is_local_uri(IUri *uri);
+ 
+ #endif /* __MSXML_DISPEX__ */
+diff --git a/dlls/msxml3/msxml_private.h b/dlls/msxml3/msxml_private.h
+--- a/dlls/msxml3/msxml_private.h
++++ b/dlls/msxml3/msxml_private.h
+@@ -230,6 +230,7 @@
+     bool prohibit_dtd;
+     bool normalize_attribute_values;
+     int max_element_depth;
++    bool from_web;      /* made for a script of a web page: may not get at local files */
+     IUri *uri;
+ };
+ 
+@@ -487,6 +488,7 @@
+ extern HRESULT variant_get_int_property(const VARIANT *v, int *ret);
+ 
+ #include <libxslt/documents.h>
++extern bool is_web_parser(xmlParserCtxtPtr ctxt);
+ extern xmlDocPtr xslt_doc_default_loader(const xmlChar *uri, xmlDictPtr dict, int options,
+     void *_ctxt, xsltLoadType type);
+ 
+diff --git a/dlls/msxml3/node.c b/dlls/msxml3/node.c
+--- a/dlls/msxml3/node.c
++++ b/dlls/msxml3/node.c
+@@ -35,6 +35,7 @@
+ #include <libxslt/xsltutils.h>
+ #include <libxslt/xsltInternals.h>
+ #include <libxslt/documents.h>
++#include <libxslt/security.h>
+ #include <libxslt/extensions.h>
+ #include <libxslt/xsltInternals.h>
+ 
+@@ -1363,6 +1364,7 @@
+             IXMLDOMSchemaCollection2_AddRef(pcopy->schemaCache);
+         pcopy->XPath = properties->XPath;
+         pcopy->max_element_depth = properties->max_element_depth;
++        pcopy->from_web = properties->from_web;
+         list_init(&pcopy->namespaces.entries);
+         pcopy->namespaces.value = SysAllocString(properties->namespaces.value);
+         if (pcopy->namespaces.value)
+@@ -2680,11 +2682,30 @@
+     return hr;
+ }
+ 
++/* What a web page transforms may not include local files. That is marked on the stylesheet's document, and from there on all
++ * that it loads. */
++static char web_mark;
++
++static bool is_web_transform(void *ctxt, xsltLoadType type)
++{
++    xsltStylesheetPtr style;
++
++    for (style = type == XSLT_LOAD_DOCUMENT ? ((xsltTransformContextPtr)ctxt)->style : ctxt; style; style = style->parent)
++        if (style->doc && style->doc->_private == &web_mark)
++            return true;
++    return false;
++}
++
++bool is_web_parser(xmlParserCtxtPtr ctxt)
++{
++    return ctxt && ctxt->_private == &web_mark;
++}
++
+ xmlDocPtr xslt_doc_default_loader(const xmlChar *uri, xmlDictPtr dict, int options,
+     void *_ctxt, xsltLoadType type)
+ {
+     IUri *import_uri = NULL;
+-    xmlParserInputPtr input;
++    xmlParserInputPtr input = NULL;
+     xmlParserCtxtPtr pctxt;
+     xmlDocPtr doc = NULL;
+     IMoniker *moniker;
+@@ -2716,6 +2737,16 @@
+     if (FAILED(hr))
+         goto failed;
+ 
++    if (is_web_transform(_ctxt, type))
++    {
++        if (is_local_uri(import_uri))
++        {
++            WARN("A web page may not load a local file.\n");
++            goto failed;
++        }
++        pctxt->_private = &web_mark;    /* for its external entities */
++    }
++
+     hr = CreateURLMonikerEx2(NULL, import_uri, &moniker, 0);
+     if (FAILED(hr))
+         goto failed;
+@@ -2737,6 +2768,7 @@
+     if (pctxt->wellFormed)
+     {
+         doc = pctxt->myDoc;
++        doc->_private = pctxt->_private;
+         /* Set imported uri, to give nested imports a chance. */
+         if (IUri_GetPropertyBSTR(import_uri, Uri_PROPERTY_ABSOLUTE_URI, &uriW, 0) == S_OK)
+         {
+@@ -3153,6 +3185,11 @@
+     IObjectSafety_GetInterfaceSafetyOptions(object_safety, NULL, &supported, &enabled);
+     IObjectSafety_Release(object_safety);
+ 
++    /* A web page's script may only do what those of the page itself may. The engines refuse all of the options when there is one
++     * they don't have, as INTERFACESAFE_FOR_UNTRUSTED_CALLER. */
++    if (sheet->_private == &web_mark)
++        enabled = INTERFACESAFE_FOR_UNTRUSTED_DATA | INTERFACE_USES_SECURITY_MANAGER;
++
+     if (FAILED(msxsl_create_script_site(owner_doc, &script_site)))
+         return;
+ 
+@@ -3207,9 +3244,18 @@
+                      continue;
+                  }
+ 
+-                 IActiveScript_QueryInterface(active_script, &IID_IObjectSafety, (void **)&object_safety);
+-                 IObjectSafety_SetInterfaceSafetyOptions(object_safety, NULL, enabled, enabled);
+-                 IObjectSafety_Release(object_safety);
++                 hr = IActiveScript_QueryInterface(active_script, &IID_IObjectSafety, (void **)&object_safety);
++                 if (SUCCEEDED(hr))
++                 {
++                     hr = IObjectSafety_SetInterfaceSafetyOptions(object_safety, NULL, enabled, enabled);
++                     IObjectSafety_Release(object_safety);
++                 }
++                 if (FAILED(hr) && sheet->_private == &web_mark)
++                 {
++                     WARN("The script engine has no safety options, not running a web page's script.\n");
++                     IActiveScript_Release(active_script);
++                     continue;
++                 }
+ 
+                  IActiveScript_QueryInterface(active_script, &IID_IActiveScriptParse, (void **)&parser);
+                  IActiveScript_SetScriptSite(active_script, script_site);
+@@ -3293,11 +3339,14 @@
+ 
+     sheet_doc = create_xmldoc_from_domdoc(sheet_domdoc, &xmlnode);
+     node_doc = create_xmldoc_from_domdoc(node, &xmlnode);
++    if (sheet_domdoc->properties->from_web || node_get_doc(node)->properties->from_web)
++        sheet_doc->_private = &web_mark;
+ 
+     xsltSS = xsltParseStylesheetDoc(sheet_doc);
+     if (xsltSS)
+     {
+         struct xsl_scripts scripts = { 0 };
++        xsltSecurityPrefsPtr security = NULL;
+         const char **xslparams = NULL;
+         xsltTransformContextPtr ctxt;
+         xmlDocPtr result;
+@@ -3323,6 +3372,15 @@
+         node_transform_bind_scripts(ctxt, owner_doc, sheet_doc, &scripts);
+         ctxt->userData = &scripts;
+ 
++        if (sheet_doc->_private == &web_mark && (security = xsltNewSecurityPrefs()))
++        {
++            /* libxslt has elements that write files */
++            xsltSetSecurityPrefs(security, XSLT_SECPREF_WRITE_FILE, xsltSecurityForbid);
++            xsltSetSecurityPrefs(security, XSLT_SECPREF_CREATE_DIRECTORY, xsltSecurityForbid);
++            xsltSetSecurityPrefs(security, XSLT_SECPREF_WRITE_NETWORK, xsltSecurityForbid);
++            xsltSetCtxtSecurityPrefs(security, ctxt);
++        }
++
+         if (xslparams)
+         {
+             /* push parameters to user context */
+@@ -3347,6 +3405,8 @@
+ 
+         ctxt->userData = NULL;
+         xsltFreeTransformContext(ctxt);
++        if (security)
++            xsltFreeSecurityPrefs(security);
+ 
+         if (result)
+         {
+diff --git a/dlls/msxml3/schema.c b/dlls/msxml3/schema.c
+--- a/dlls/msxml3/schema.c
++++ b/dlls/msxml3/schema.c
+@@ -605,6 +605,12 @@
+         TRACE("loading built-in schema for %s\n", URL);
+         input = xmlNewStringInputStream(ctxt, datatypes_src);
+     }
++    else if (is_web_parser(ctxt) && xmlStrncasecmp(BAD_CAST URL, BAD_CAST "http://", 7)
++            && xmlStrncasecmp(BAD_CAST URL, BAD_CAST "https://", 8))
++    {
++        WARN("A web page may not load %s.\n", debugstr_a(URL));
++        input = NULL;
++    }
+     else
+     {
+         input = _external_entity_loader(URL, ID, ctxt);
+diff --git a/dlls/mshtml/xmlhttprequest.c b/dlls/mshtml/xmlhttprequest.c
+--- a/dlls/mshtml/xmlhttprequest.c
++++ b/dlls/mshtml/xmlhttprequest.c
+@@ -586,6 +586,7 @@
+     BSTR str;
+     HRESULT hres;
+     VARIANT_BOOL vbool;
++    IObjectWithSite *obj_site;
+     IObjectSafety *safety;
+ 
+     TRACE("(%p)->(%p)\n", This, p);
+@@ -647,6 +648,12 @@
+     assert(SUCCEEDED(hres));
+     IObjectSafety_Release(safety);
+ 
++    /* tells msxml whose it is: a web page may not load a local file with it */
++    if(SUCCEEDED(IXMLDOMDocument_QueryInterface(xmldoc, &IID_IObjectWithSite, (void**)&obj_site))) {
++        IObjectWithSite_SetSite(obj_site, (IUnknown*)&This->xhr.window->doc->IServiceProvider_iface);
++        IObjectWithSite_Release(obj_site);
++    }
++
+     *p = (IDispatch*)xmldoc;
+     return S_OK;
+ }
