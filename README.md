@@ -320,13 +320,13 @@ Their licences are listed below and their notices are in [`licences/`](licences/
 
 Everything in a release is free software, and a release contains no Microsoft software and no app files. Framework packages (the VC++ runtime, .NET Native, WinUI) and the .NET Core runtime come from your own copies or Microsoft's public downloads at setup time and are never redistributed here.
 
-This repository's own work is licensed under the **GNU LGPL 3 or later** (the Wine patches) and the **GNU GPL 3 or later** (everything else of ours), with one additional term under section 7(b) of the GPL 3: the attribution **"Based on wine-pogue by Geoff Woollams, https://github.com/geoffwoollams/wine-pogue"** must be kept in every copy, modified version and work based on it, in its source (the [NOTICE](NOTICE) file), in the documentation or licence files of its binaries, and among the legal notices of any user interface that shows them. See [NOTICE](NOTICE), [LICENCE](LICENCE) (LGPL 3) and [COPYING](COPYING) (GPL 3). Wine, DXVK and the other parts keep their own licences.
+This repository's own work is licensed under the **GNU LGPL 3 or later** (the patches to Wine, OpenAL Soft and dynarmic, the Windows Phone runtime and the web engine's scripts) and the **GNU GPL 3 or later** (everything else of ours), with one additional term under section 7(b) of the GPL 3: the attribution **"Based on wine-pogue by Geoff Woollams, https://github.com/geoffwoollams/wine-pogue"** must be kept in every copy, modified version and work based on it, in its source (the [NOTICE](NOTICE) file), in the documentation or licence files of its binaries, and among the legal notices of any user interface that shows them. See [NOTICE](NOTICE), [LICENCE](LICENCE) (LGPL 3) and [COPYING](COPYING) (GPL 3). Wine, DXVK and the other parts keep their own licences.
 
 | Part | Licence |
 |---|---|
 | Wine itself | LGPL 2.1 or later |
-| The patches in `patches/wine/` | LGPL 3 or later, plus the attribution term in [NOTICE](NOTICE) |
-| The scripts, tests, docker files and app settings in this repository | GPL 3 or later, plus the attribution term in [NOTICE](NOTICE) |
+| The patches in `patches/wine/`, `patches/openal/` and `patches/dynarmic/`, the Windows Phone runtime (`phone/`) and the web engine's scripts (`webengine/`) | LGPL 3 or later, plus the attribution term in [NOTICE](NOTICE) |
+| The patches in `patches/dosbox-x/`, and the scripts, tests, docker files, lists and app settings in this repository | GPL 3 or later, plus the attribution term in [NOTICE](NOTICE) |
 | DXVK `dxgi.dll`, `d3d11.dll`, `d3d10core.dll` and the patches in `patches/dxvk/` | zlib |
 | vkd3d-proton `d3d12.dll`, `d3d12core.dll` and Wine's `wintypes.dll`, `windows.storage.dll` (from GE-Proton) | LGPL 2.1 or later |
 | FFmpeg (linked into `winedmo.so`, built without its GPL parts) | LGPL 2.1 or later |

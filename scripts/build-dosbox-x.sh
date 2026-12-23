@@ -8,7 +8,7 @@
 #   bin/dosbox-x            DOSBox-X, with DOSBox-X's own SDL2, FluidSynth (MIDI music) and SDL_net (IPX games) built in
 #   share/dosbox-x/         its shaders (CRT looks), languages and drive Z files: winevdm points XDG_DATA_HOME at share/
 #   soundfonts/             GeneralUser GS, the General MIDI sounds for FluidSynth
-#   LICENSES/               DOSBox-X's, FluidSynth's and GeneralUser GS's licences
+#   LICENSES/               DOSBox-X's, wine-pogue's, FluidSynth's and GeneralUser GS's licences
 #   FEATURES                what wine-pogue's patches (patches/dosbox-x/) add, which winevdm looks for
 #
 # Usage: scripts/build-dosbox-x.sh [--x86_64|--arm64] [-j jobs]     (both architectures without an option)
@@ -177,6 +177,9 @@ build() {   # architecture: x86_64, or aarch64 (cross-compiled)
     # "keys", pressing the keys it asks for (0014: the shut down keys of a Windows the PC boots)
     echo embed keys nt > "$out/FEATURES"
     cp "$SRC/dosbox-x/COPYING" "$out/LICENSES/DOSBox-X.txt"
+    # patches/dosbox-x/ are under the GPL 3 or later, with an attribution that must be kept
+    cp "$REPO/NOTICE" "$out/LICENSES/wine-pogue-NOTICE.txt"
+    cp "$REPO/COPYING" "$out/LICENSES/wine-pogue-GPL-3.txt"
     cp "$SRC/fluidsynth-$FLUIDSYNTH_VERSION/LICENSE" "$out/LICENSES/FluidSynth.txt"
     cp "$SRC/dl/$SOUNDFONT_FILE.LICENSE.txt" "$out/LICENSES/GeneralUser-GS.txt"
     printf 'DOSBox-X %s (%s)\nFluidSynth %s\nGeneralUser GS %s\n' "${DOSBOX_X_TAG#dosbox-x-v}" "$DOSBOX_X_COMMIT" \

@@ -2,11 +2,13 @@ wine-pogue (formerly wine-uwp)
 Copyright (C) Geoff Woollams
 https://github.com/geoffwoollams/wine-pogue
 
-The patches in patches/wine/ are licensed under the GNU Lesser General Public License, version 3 or (at your option)
-any later version (LICENCE, which incorporates the GNU General Public License version 3 in COPYING). The scripts,
-tests, docker files and app settings are licensed under the GNU General Public License, version 3 or (at your option)
-any later version (COPYING). The patches in patches/dxvk/ are licensed under the zlib licence, as DXVK is. Wine,
-DXVK, vkd3d-proton and the other parts keep their own licences.
+The patches in patches/wine/, patches/openal/ and patches/dynarmic/, the Windows Phone runtime (phone/) and the web
+engine's scripts (webengine/) are licensed under the GNU Lesser General Public License, version 3 or (at your option)
+any later version (LICENCE, which incorporates the GNU General Public License version 3 in COPYING). The patches in
+patches/dosbox-x/, the scripts, tests, docker files, lists and app settings are licensed under the GNU General Public
+License, version 3 or (at your option) any later version (COPYING). The patches in patches/dxvk/ are licensed under the
+zlib licence, as DXVK is. Wine, DXVK, DOSBox-X, OpenAL Soft, dynarmic, vkd3d-proton and the other parts keep their own
+licences.
 
 Additional term (section 7(b) of the GNU General Public License version 3, which also applies to the GNU Lesser
 General Public License version 3 through its section 1): the following attribution must be preserved in every
