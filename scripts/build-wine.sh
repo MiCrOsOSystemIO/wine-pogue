@@ -5,7 +5,7 @@ set -euo pipefail
 source "$(dirname "$0")/common.sh"
 JOBS="$(nproc)"
 [ "${1:-}" = "-j" ] && JOBS="$2"
-command -v docker >/dev/null || die "docker is required (or build Wine yourself from build/src/wine, see README)"
+command -v docker >/dev/null || die "docker is required"
 
 mkdir -p "$BUILD/src" "$BUILD/obj/wine"
 if [ ! -d "$BUILD/src/wine/.git" ]; then

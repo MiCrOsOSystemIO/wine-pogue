@@ -195,8 +195,6 @@ Microsoft's framework packages (VC++ runtimes, .NET Native, WinUI, the Windows A
 
 Everything wine-pogue downloads on your machine (framework packages, the Windows 3.x runtimes, S3's display driver and Creative's Sound Blaster 16 driver for Pogue's whole Windows 3.1, DOSBox-X, Microsoft's Visual C++ 2005 to 2022 runtimes for games that use MFC, the Visual Basic 5/6 runtime and controls, NVIDIA's PhysX legacy software, Wine Mono, the DirectX June 2010 redistributable, OpenH264, and a newer Electron than the runner's when there is one) is checked against a known SHA-256 before it is used. Where to find each file is built into wine-pogue, and [`downloads.txt`](https://github.com/geoffwoollams/wine-pogue-downloads/blob/main/downloads.txt) on [wine-pogue-downloads](https://github.com/geoffwoollams/wine-pogue-downloads)' main branch (and its copy here, for releases before pogue17) can add other sources, replace a file that moved, or offer a newer version (DOSBox-X builds, Electron), without waiting for a new wine-pogue release. `win16rt` and `uwptool.py` fetch it at most once a day into `~/.cache/wine-pogue/downloads.txt`, try its sources first and fall back to the built-in ones; `WINE_NO_RUNTIME_DOWNLOADS=1` keeps to what is already downloaded. Files of wine-pogue's own, such as its DOSBox-X build, are published in [wine-pogue-downloads](https://github.com/geoffwoollams/wine-pogue-downloads/releases), so they never become a wine-pogue release.
 
-Each line is `<name> <version> <sha256> <min-pogue> <source> [<source> ...]` (the file itself explains the fields); `scripts/check-downloads.sh` checks every source of every line.
-
 Fetching everything ahead of time for a computer without the internet, and mirrors: [Offline machines](https://github.com/geoffwoollams/wine-pogue/wiki/Offline-machines) in the wiki.
 
 ## Options
@@ -242,7 +240,7 @@ Fetching everything ahead of time for a computer without the internet, and mirro
 | `WINE_SCALE_GAME=1` | Show a 32-bit game's main window full screen and scaled up as a whole, in proportion, as Windows 3.x games are, with our title bar (for 640x480 games of the Windows 95 era, with `WINE_EMULATE_MODESET=2` and `WINE_256COLORS=1`) |
 | `WINE_MIDI_SOUNDFONT=/path/to/font.sf2` | The SoundFont MIDI music is played with (a Linux or Windows path); `none` turns the synthesizer off, so MIDI goes to the ALSA MIDI ports |
 | `WINE_CORE_SCALE=1.5` | Report a display scale (like Windows' 150% setting); leave unset for 100% |
-| `WINE_APP_STORE_ID=...` | The Store ID reported for the app (it is not in the package manifest); apps that care need it set in [`apps/<package name>.conf`](apps/README.md) |
+| `WINE_APP_STORE_ID=...` | The Store ID reported for the app (it is not in the package manifest); apps that care need it set in [`apps/<package name>.conf`](apps) |
 | `WINE_APP_STORE_PACKAGES=...` | Free add-ons (DLC) reported as owned: `StoreId:InAppOfferToken:Kind` entries separated by `;`, Kind `Durable` (default) or `Consumable` (`wine Game.exe --list-dlc` lists them). Pogue sets it from its Add-ons section |
 | `WINE_MESSAGEDIALOG_AUTO=Continue` | Answer an app's pop-up dialogs without showing them: the first button whose label starts with this text (or a button number). Set for Gears of War 4 and Forza Motorsport 7 and Horizon 3 in their `apps/` files, to get past their hardware warnings; `WINE_MESSAGEDIALOG_AUTO=` (empty) shows them again |
 | `WINE_UWP_PICKER_AUTO=cancel` | Answer file and folder pickers without a dialog: `cancel`, or the Windows path of the file or folder to pick |
@@ -285,7 +283,7 @@ Fetching everything ahead of time for a computer without the internet, and mirro
 | `WINEDEBUG=-all` | Turn off logging (a release logs errors only; a build from source also logs fixmes and the WinRT channel; `WINEDEBUG=err+all,fixme+all,+twinapi` gives a release the full log) |
 | `UWP_WRAPPER="mangohud gamemoderun"` | In Pogue, a command to start the game's Wine through, such as MangoHud or GameMode (other launchers have their own setting for this) |
 
-Set these per game in Pogue's options for the game (they are kept in `~/.local/share/wine-pogue/apps/<package name>.env`), or as environment variables in Lutris or Heroic. They win over the defaults in the runner's copy of [`apps/<package name>.conf`](apps/README.md). The wiki's [Options](https://github.com/geoffwoollams/wine-pogue/wiki/Options) page groups them by what they do, with examples.
+Set these per game in Pogue's options for the game (they are kept in `~/.local/share/wine-pogue/apps/<package name>.env`), or as environment variables in Lutris or Heroic. They win over the defaults in the runner's copy of [`apps/<package name>.conf`](apps). The wiki's [Options](https://github.com/geoffwoollams/wine-pogue/wiki/Options) page groups them by what they do, with examples.
 
 ## Saves and settings
 

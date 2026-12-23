@@ -2,7 +2,7 @@ Subject: mshtml: Pages are shown by the web engine (Electron) instead of Wine Ge
 
 Wine Gecko is Firefox 47 of 2016, no longer developed, and runs inside the app's process. The interfaces of Gecko's that
 mshtml calls stay; behind them is now a page process of Electron, off-screen, which wine-pogue has for apps' web views
-anyway. webengine/MSHTML.md describes it: calls and callbacks (nsbridge.c, and the table in nsproxy.c, which
+anyway: calls and callbacks (nsbridge.c, and the table in nsproxy.c, which
 webengine/mshtml-gen/gen.py writes from nsiface.idl), loading (nsshell.c), the window with its mouse, touch, pen, keyboard,
 input method and controllers (nsview.c), XMLHttpRequest (nsxhr.c), printing, as PDF (nsprint.c), and the start of Electron,
 which is fetched when there is none (unixlib.c). Pages' scripts still run in jscript and vbscript.
