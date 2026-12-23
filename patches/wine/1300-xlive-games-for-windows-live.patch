@@ -8,15 +8,372 @@ WINE_UWP_GFWL_DIR), XLiveProtectData / UnprotectData make and read protected sav
 overlapped calls and the Guide's windows finish at once, the XNet functions give a player's address on the network, and
 XSession / XLocator sessions are announced over UDP (port 47640) and found between wine-pogue players on the same
 network. Winsock is forwarded to ws2_32. It is used where a game's xlive is overridden to builtin (xlive=b); the game's
-own licence or key check is not touched. WINE_UWP_GFWL_FAKE=0 makes it report no sign-in. The functions are
-exported by ordinal.
+own licence or key check is not touched. WINE_UWP_GFWL_FAKE=0 makes it report no sign-in. The
+functions are exported by ordinal, with the argument counts of the real DLL; the few whose purpose is not known fail.
+Files a game opens through xlive (XLiveProtectedCreateFile) are opened as they are; downloadable content and licences are
+reported as not found, and lists from the servers are valid and empty.
+diff --git a/dlls/xlive/content.c b/dlls/xlive/content.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/xlive/content.c
+@@ -0,0 +1,350 @@
++/* The files of a title and what it asks the Live services for: protected files and buffers, downloadable content,
++ * title storage (kept on this computer), friends, presence, invites, the marketplace and leaderboards. There is no
++ * server: lists are valid and empty. Content that needs a licence is reported as not found; nothing here grants one. */
++#include "private.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(xlive);
++
++#define HR(e) HRESULT_FROM_WIN32(e)
++
++/* a call that answers with an HRESULT, also when it is overlapped */
++static HRESULT finish_hr(XOVERLAPPED_T *ov, DWORD result)
++{
++    return HRESULT_FROM_WIN32(xlive_finish(ov, result, 0));
++}
++
++/* ---- protected files: without a content handle they are files of the game itself, opened as they are ---- */
++
++HRESULT WINAPI XLiveProtectedCreateFile(HANDLE access, void *reserved, const WCHAR *path, DWORD rights, DWORD share,
++                                        SECURITY_ATTRIBUTES *sa, DWORD disposition, DWORD flags, HANDLE *out)
++{
++    TRACE("%p %s %#lx %#lx %lu %#lx\n", access, debugstr_w(path), rights, share, disposition, flags);
++    if (!path || !out) return E_INVALIDARG;
++    *out = CreateFileW(path, rights, share, sa, disposition, flags, NULL);
++    return *out == INVALID_HANDLE_VALUE ? HR(GetLastError()) : S_OK;
++}
++
++HRESULT WINAPI XLiveProtectedLoadLibrary(HANDLE access, void *reserved, const WCHAR *path, DWORD flags, HMODULE *out)
++{
++    TRACE("%p %s %#lx\n", access, debugstr_w(path), flags);
++    if (!path || !out) return E_INVALIDARG;
++    return (*out = LoadLibraryExW(path, NULL, flags)) ? S_OK : HR(GetLastError());
++}
++
++HRESULT WINAPI XLiveProtectedVerifyFile(HANDLE access, void *reserved, const WCHAR *path)
++{
++    if (!path) return E_INVALIDARG;
++    return GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES ? HR(GetLastError()) : S_OK;
++}
++
++HRESULT WINAPI XLiveVerifyDataFile(const WCHAR *path) { return XLiveProtectedVerifyFile(NULL, NULL, path); }
++
++HRESULT WINAPI XLiveLoadLibraryEx(const WCHAR *path, HMODULE *out, DWORD flags)
++{
++    return XLiveProtectedLoadLibrary(NULL, NULL, path, flags, out);
++}
++
++HRESULT WINAPI XLiveFreeLibrary(HMODULE module) { return FreeLibrary(module) ? S_OK : HR(GetLastError()); }
++
++/* ---- protected buffers ---- */
++
++struct pbuffer { DWORD magic, size; BYTE data[1]; };
++#define PBUFFER_MAGIC 0x46554250
++
++static BOOL pbuffer_ok(const struct pbuffer *b, DWORD offset, DWORD len)
++{
++    return b && b->magic == PBUFFER_MAGIC && offset <= b->size && len <= b->size - offset;
++}
++
++HRESULT WINAPI XLivePBufferAllocate(DWORD size, struct pbuffer **out)
++{
++    struct pbuffer *b;
++    if (!out || !size || size > 0x7fffffff) return E_INVALIDARG;
++    if (!(b = calloc(1, offsetof(struct pbuffer, data[size])))) return E_OUTOFMEMORY;
++    b->magic = PBUFFER_MAGIC; b->size = size;
++    *out = b;
++    return S_OK;
++}
++
++HRESULT WINAPI XLivePBufferFree(struct pbuffer *b)
++{
++    if (!pbuffer_ok(b, 0, 0)) return E_INVALIDARG;
++    b->magic = 0;
++    free(b);
++    return S_OK;
++}
++
++HRESULT WINAPI XLivePBufferGetByteArray(const struct pbuffer *b, DWORD offset, BYTE *out, DWORD len)
++{
++    if (!out || !pbuffer_ok(b, offset, len)) return E_INVALIDARG;
++    memcpy(out, b->data + offset, len);
++    return S_OK;
++}
++
++HRESULT WINAPI XLivePBufferSetByteArray(struct pbuffer *b, DWORD offset, const BYTE *in, DWORD len)
++{
++    if (!in || !pbuffer_ok(b, offset, len)) return E_INVALIDARG;
++    memcpy(b->data + offset, in, len);
++    return S_OK;
++}
++
++HRESULT WINAPI XLivePBufferGetByte(const struct pbuffer *b, DWORD offset, BYTE *out) { return XLivePBufferGetByteArray(b, offset, out, 1); }
++HRESULT WINAPI XLivePBufferSetByte(struct pbuffer *b, DWORD offset, BYTE value) { return XLivePBufferSetByteArray(b, offset, &value, 1); }
++HRESULT WINAPI XLivePBufferGetDWORD(const struct pbuffer *b, DWORD offset, DWORD *out) { return XLivePBufferGetByteArray(b, offset, (BYTE *)out, 4); }
++HRESULT WINAPI XLivePBufferSetDWORD(struct pbuffer *b, DWORD offset, DWORD value) { return XLivePBufferSetByteArray(b, offset, (BYTE *)&value, 4); }
++
++/* parts of the program the title wants watched for changes: nothing watches them */
++HRESULT WINAPI XLiveRegisterDataSection(const WCHAR *name, void *data, DWORD size) { return S_OK; }
++HRESULT WINAPI XLiveUnregisterDataSection(const WCHAR *name) { return S_OK; }
++HRESULT WINAPI XLiveUpdateHashes(void *data, DWORD size) { return S_OK; }
++
++/* ---- updates of the title: there are none ---- */
++
++struct update_info { DWORD size; BOOL system; DWORD from, to; WCHAR path[MAX_PATH]; };
++
++HRESULT WINAPI XLiveGetUpdateInformation(struct update_info *info)
++{
++    if (!info || info->size < sizeof(*info)) return E_INVALIDARG;
++    memset(&info->system, 0, sizeof(*info) - sizeof(info->size));
++    return S_FALSE;
++}
++
++HRESULT WINAPI XLiveUpdateSystem(const WCHAR *relaunch) { return S_FALSE; }
++HRESULT WINAPI XLiveSetSponsorToken(const WCHAR *token, DWORD title) { return S_OK; }
++HRESULT WINAPI XLiveUninstallTitle(DWORD title) { return S_OK; }
++
++/* ---- downloadable content ---- */
++
++HRESULT WINAPI XLiveVerifyArcadeLicense(void *buffer, DWORD offset) { return HR(ERROR_NOT_FOUND); }
++HRESULT WINAPI XLiveContentInstallLicense(const void *info, const WCHAR *file, const void *params) { return HR(ERROR_NOT_SUPPORTED); }
++HRESULT WINAPI XLiveContentInstallPackage(const void *info, const WCHAR *file, const void *params) { return HR(ERROR_NOT_SUPPORTED); }
++HRESULT WINAPI XLiveContentUninstall(const void *info, const void *xuid, const void *params) { return HR(ERROR_NOT_FOUND); }
++HRESULT WINAPI XLiveContentVerifyInstalledPackage(const void *info, const void *params) { return HR(ERROR_NOT_FOUND); }
++HRESULT WINAPI XLiveMarketplaceDoesContentIdMatch(const BYTE *id, const void *info) { return S_FALSE; }
++HRESULT WINAPI XLiveContentGetPath(DWORD user, const void *info, WCHAR *path, DWORD *cch) { return HR(ERROR_NOT_FOUND); }
++HRESULT WINAPI XLiveContentGetDisplayName(DWORD user, const void *info, WCHAR *name, DWORD *cch) { return HR(ERROR_NOT_FOUND); }
++HRESULT WINAPI XLiveContentGetThumbnail(DWORD user, const void *info, BYTE *data, DWORD *cb) { return HR(ERROR_NOT_FOUND); }
++
++HRESULT WINAPI XLiveContentCreateAccessHandle(DWORD title, const void *info, DWORD version, void *buffer, DWORD offset,
++                                              HANDLE *out, XOVERLAPPED_T *ov)
++{
++    if (out) *out = NULL;
++    return HR(ERROR_NOT_FOUND);
++}
++
++HRESULT WINAPI XLiveContentCreateEnumerator(DWORD max_items, const void *filter, DWORD *cb, HANDLE *out)
++{
++    if (!cb || !out) return E_INVALIDARG;
++    *cb = 256 * max(max_items, 1);
++    return (*out = xlive_make_enum(256, 0, NULL)) ? S_OK : E_OUTOFMEMORY;
++}
++
++HRESULT WINAPI XLiveContentRetrieveOffersByDate(DWORD user, DWORD version, const SYSTEMTIME *since, DWORD *offers, DWORD *count, XOVERLAPPED_T *ov)
++{
++    if (!count) return E_INVALIDARG;
++    *count = 0;
++    return finish_hr(ov, ERROR_SUCCESS);
++}
++
++/* ---- lists from the services: valid and empty ---- */
++
++static DWORD empty_enum(DWORD item, DWORD count, DWORD *cb, HANDLE *out)
++{
++    if (!out) return ERROR_INVALID_PARAMETER;
++    if (cb) *cb = item * max(count, 1);
++    return (*out = xlive_make_enum(item, 0, NULL)) ? ERROR_SUCCESS : ERROR_OUTOFMEMORY;
++}
++
++DWORD WINAPI XMarketplaceCreateOfferEnumerator(DWORD user, DWORD type, DWORD categories, DWORD count, DWORD *cb, HANDLE *out) { return empty_enum(512, count, cb, out); }
++DWORD WINAPI XMarketplaceCreateAssetEnumerator(DWORD user, DWORD count, DWORD *cb, HANDLE *out) { return empty_enum(16, count, cb, out); }
++DWORD WINAPI XMarketplaceConsumeAssets(DWORD user, DWORD count, const void *assets, XOVERLAPPED_T *ov) { return xlive_finish(ov, ERROR_NOT_FOUND, 0); }
++
++DWORD WINAPI XContentGetMarketplaceCounts(DWORD user, DWORD categories, DWORD cb, DWORD *counts, XOVERLAPPED_T *ov)
++{
++    if (!counts || cb < 8) return ERROR_INVALID_PARAMETER;
++    counts[0] = counts[1] = 0;   /* new offers, all offers */
++    return xlive_finish(ov, ERROR_SUCCESS, 0);
++}
++
++DWORD WINAPI XFriendsCreateEnumerator(DWORD user, DWORD start, DWORD count, DWORD *cb, HANDLE *out) { return empty_enum(200, count, cb, out); }
++DWORD WINAPI XTitleServerCreateEnumerator(const char *info, DWORD count, DWORD *cb, HANDLE *out) { return empty_enum(272, count, cb, out); }
++DWORD WINAPI XPresenceInitialize(DWORD peers) { return ERROR_SUCCESS; }
++DWORD WINAPI XPresenceSubscribe(DWORD user, DWORD count, const UINT64 *xuids) { return ERROR_SUCCESS; }
++DWORD WINAPI XPresenceUnsubscribe(DWORD user, DWORD count, const UINT64 *xuids) { return ERROR_SUCCESS; }
++DWORD WINAPI XPresenceCreateEnumerator(DWORD user, DWORD peers, const UINT64 *xuids, DWORD start, DWORD count, DWORD *cb, HANDLE *out) { return empty_enum(200, count, cb, out); }
++
++DWORD WINAPI XUserMuteListQuery(DWORD user, UINT64 xuid, BOOL *muted)
++{
++    if (!muted) return ERROR_INVALID_PARAMETER;
++    *muted = FALSE;
++    return ERROR_SUCCESS;
++}
++
++DWORD WINAPI XInviteGetAcceptedInfo(DWORD user, void *info) { return ERROR_NOT_FOUND; }
++DWORD WINAPI XInviteSend(DWORD user, DWORD count, const UINT64 *xuids, const WCHAR *text, XOVERLAPPED_T *ov) { return xlive_finish(ov, ERROR_NOT_FOUND, 0); }
++DWORD WINAPI XOnlineGetServiceInfo(DWORD id, void *info) { return ERROR_NOT_FOUND; }
++DWORD WINAPI XOnlineGetNatType(void) { return 1; }   /* open */
++INT WINAPI XOnlineStartup(void) { return 0; }
++INT WINAPI XOnlineCleanup(void) { return 0; }
++
++/* buttons a title adds to the Guide: none is ever pressed */
++DWORD WINAPI XCustomSetAction(DWORD index, const WCHAR *text, DWORD flags) { return ERROR_SUCCESS; }
++DWORD WINAPI XCustomSetDynamicActions(DWORD user, UINT64 xuid, const void *actions, WORD count) { return ERROR_SUCCESS; }
++DWORD WINAPI XCustomGetLastActionPress(DWORD *user, DWORD *action, UINT64 *xuid) { return ERROR_NOT_FOUND; }
++DWORD WINAPI XCustomGetLastActionPressEx(DWORD *user, DWORD *action, UINT64 *xuid, BYTE *payload, WORD *size) { return ERROR_NOT_FOUND; }
++DWORD WINAPI XCustomRegisterDynamicActions(void) { return ERROR_SUCCESS; }
++DWORD WINAPI XCustomUnregisterDynamicActions(void) { return ERROR_SUCCESS; }
++BOOL WINAPI XCustomGetCurrentGamercard(DWORD *user, UINT64 *xuid) { return FALSE; }
++
++/* ---- leaderboards: the views a title asks for, in which nobody has a rank ---- */
++
++struct stats_spec { DWORD view, ncolumns; WORD columns[64]; };
++struct stats_column { WORD id; BYTE pad[6]; BYTE type; BYTE pad2[7]; UINT64 DECLSPEC_ALIGN(8) value; };
++struct stats_row { UINT64 DECLSPEC_ALIGN(8) xuid; DWORD rank; INT64 DECLSPEC_ALIGN(8) rating; char name[16]; DWORD ncolumns; struct stats_column *columns; };
++struct stats_view { DWORD view, total, nrows; struct stats_row *rows; };
++struct stats_results { DWORD nviews; struct stats_view *views; };
++
++DWORD WINAPI XUserReadStats(DWORD title, DWORD count, const UINT64 *xuids, DWORD nspecs, const struct stats_spec *specs, DWORD *cb,
++                            struct stats_results *res, XOVERLAPPED_T *ov)
++{
++    DWORD need, ncols = 0, i, j, k;
++    struct stats_view *view;
++    struct stats_row *row;
++    struct stats_column *col;
++
++    if (!cb || !nspecs || !specs || (count && !xuids)) return ERROR_INVALID_PARAMETER;
++    for (i = 0; i < nspecs; i++) ncols += min(specs[i].ncolumns, 64);
++    /* the rows need an address that is a multiple of 8, whatever the buffer's is */
++    need = sizeof(*res) + 8 + nspecs * (sizeof(*view) + count * sizeof(*row)) + count * ncols * sizeof(*col);
++    if (!res || *cb < need) { *cb = need; return ERROR_INSUFFICIENT_BUFFER; }
++    memset(res, 0, need);
++    row = (struct stats_row *)(((ULONG_PTR)(res + 1) + 7) & ~(ULONG_PTR)7);
++    col = (struct stats_column *)(row + nspecs * count);
++    view = (struct stats_view *)(col + count * ncols);
++    res->nviews = nspecs;
++    res->views = view;
++    for (i = 0; i < nspecs; i++, view++)
++    {
++        view->view = specs[i].view;
++        view->nrows = count;
++        view->rows = row;
++        for (j = 0; j < count; j++, row++)
++        {
++            row->xuid = xuids[j];
++            if (row->xuid == xlive_xuid()) lstrcpynA(row->name, xlive_name(), sizeof(row->name));
++            row->ncolumns = min(specs[i].ncolumns, 64);
++            row->columns = col;
++            for (k = 0; k < row->ncolumns; k++, col++) { col->id = specs[i].columns[k]; col->type = 0xff; }
++        }
++    }
++    return xlive_finish(ov, ERROR_SUCCESS, need);
++}
++
++static DWORD stats_enum(DWORD rows, DWORD nspecs, DWORD *cb, HANDLE *out)
++{
++    DWORD size = sizeof(struct stats_results) + nspecs * (sizeof(struct stats_view) + rows * sizeof(struct stats_row));
++    return empty_enum(size, 1, cb, out);
++}
++
++DWORD WINAPI XUserCreateStatsEnumeratorByRank(DWORD title, DWORD start, DWORD rows, DWORD n, const struct stats_spec *specs, DWORD *cb, HANDLE *out) { return stats_enum(rows, n, cb, out); }
++DWORD WINAPI XUserCreateStatsEnumeratorByRating(DWORD title, INT64 rating, DWORD rows, DWORD n, const struct stats_spec *specs, DWORD *cb, HANDLE *out) { return stats_enum(rows, n, cb, out); }
++DWORD WINAPI XUserCreateStatsEnumeratorByXuid(DWORD title, UINT64 xuid, DWORD rows, DWORD n, const struct stats_spec *specs, DWORD *cb, HANDLE *out) { return stats_enum(rows, n, cb, out); }
++
++/* ---- title storage: files a title keeps on the service are kept in the player's folder on this computer ---- */
++
++static DWORD storage_path(DWORD facility, UINT64 xuid, const WCHAR *item, WCHAR *path, DWORD *cch)
++{
++    WCHAR buf[MAX_PATH];
++    int n;
++    if (!item || !cch) return ERROR_INVALID_PARAMETER;
++    n = swprintf(buf, ARRAY_SIZE(buf), L"//local/%u/%016I64x/%s", (unsigned int)facility, facility == 3 ? xuid : 0, item);
++    if (n < 0) return ERROR_INVALID_PARAMETER;
++    if (!path || *cch < n + 1) { *cch = n + 1; return ERROR_INSUFFICIENT_BUFFER; }
++    wcscpy(path, buf);
++    *cch = n + 1;
++    return ERROR_SUCCESS;
++}
++
++DWORD WINAPI XStorageBuildServerPath(DWORD user, DWORD facility, const void *info, DWORD size, const WCHAR *item, WCHAR *path, DWORD *cch)
++{
++    return storage_path(facility, xlive_xuid(), item, path, cch);
++}
++
++DWORD WINAPI XStorageBuildServerPathByXuid(UINT64 xuid, DWORD facility, const void *info, DWORD size, const WCHAR *item, WCHAR *path, DWORD *cch)
++{
++    return storage_path(facility, xuid, item, path, cch);
++}
++
++/* the file for a server path: one name, so that no path can lead out of the folder */
++static BOOL storage_file(const WCHAR *server, WCHAR *file)
++{
++    WCHAR name[MAX_PATH];
++    int i, n = swprintf(name, ARRAY_SIZE(name), L"storage\\%s", server ? server : L"");
++    if (!server || !server[0] || n < 0) return FALSE;
++    for (i = 8; name[i]; i++) if (wcschr(L"\\/:*?\"<>|", name[i]) || name[i] < 32) name[i] = '_';
++    xlive_data_dir(file, MAX_PATH * 2, name);
++    return TRUE;
++}
++
++#define XONLINE_E_STORAGE_FILE_NOT_FOUND 0x8015c004
++
++static DWORD storage_missing(XOVERLAPPED_T *ov)
++{
++    DWORD r = xlive_finish(ov, ERROR_FUNCTION_FAILED, 0);
++    if (ov) ov->dwExtendedError = XONLINE_E_STORAGE_FILE_NOT_FOUND;
++    return r;
++}
++
++#pragma pack(push, 4)
++struct download_result { DWORD total; UINT64 owner; FILETIME created; };
++#pragma pack(pop)
++
++DWORD WINAPI XStorageDownloadToMemory(DWORD user, const WCHAR *server, DWORD size, BYTE *buf, DWORD cb, struct download_result *res, XOVERLAPPED_T *ov)
++{
++    WCHAR file[MAX_PATH * 2];
++    BYTE *data;
++    DWORD len;
++    TRACE("%s %lu\n", debugstr_w(server), size);
++    if (!buf || !res || cb < sizeof(*res)) return ERROR_INVALID_PARAMETER;
++    if (!storage_file(server, file) || !(data = xlive_read_file(file, &len))) return storage_missing(ov);
++    memset(res, 0, sizeof(*res));
++    res->total = len;
++    res->owner = xlive_xuid();
++    if (len <= size) memcpy(buf, data, len);
++    free(data);
++    return xlive_finish(ov, len <= size ? ERROR_SUCCESS : ERROR_INSUFFICIENT_BUFFER, len);
++}
++
++DWORD WINAPI XStorageUploadFromMemory(DWORD user, const WCHAR *server, DWORD size, const BYTE *data, XOVERLAPPED_T *ov)
++{
++    WCHAR file[MAX_PATH * 2];
++    if (!storage_file(server, file) || (size && !data)) return ERROR_INVALID_PARAMETER;
++    return xlive_finish(ov, xlive_write_file(file, data, size) ? ERROR_SUCCESS : ERROR_FUNCTION_FAILED, size);
++}
++
++DWORD WINAPI XStorageDelete(DWORD user, const WCHAR *server, XOVERLAPPED_T *ov)
++{
++    WCHAR file[MAX_PATH * 2];
++    if (!storage_file(server, file)) return ERROR_INVALID_PARAMETER;
++    return DeleteFileW(file) ? xlive_finish(ov, ERROR_SUCCESS, 0) : storage_missing(ov);
++}
++
++static DWORD storage_progress(const XOVERLAPPED_T *ov, DWORD *percent, UINT64 *done, UINT64 *total)
++{
++    if (!ov) return ERROR_INVALID_PARAMETER;
++    if (percent) *percent = 100;
++    if (done) *done = ov->InternalHigh;
++    if (total) *total = ov->InternalHigh;
++    return ERROR_SUCCESS;
++}
++
++DWORD WINAPI XStorageDownloadToMemoryGetProgress(XOVERLAPPED_T *ov, DWORD *percent, UINT64 *done, UINT64 *total) { return storage_progress(ov, percent, done, total); }
++DWORD WINAPI XStorageUploadFromMemoryGetProgress(XOVERLAPPED_T *ov, DWORD *percent, UINT64 *done, UINT64 *total) { return storage_progress(ov, percent, done, total); }
++
++DWORD WINAPI XStorageEnumerate(DWORD user, const WCHAR *server, DWORD start, DWORD count, DWORD cb, DWORD *res, XOVERLAPPED_T *ov)
++{
++    if (!res || cb < 3 * sizeof(DWORD)) return ERROR_INVALID_PARAMETER;
++    FIXME("%s: files kept here are not listed\n", debugstr_w(server));
++    memset(res, 0, 3 * sizeof(DWORD));   /* none in all, none returned, no list */
++    return xlive_finish(ov, ERROR_SUCCESS, 0);
++}
 diff --git a/dlls/xlive/main.c b/dlls/xlive/main.c
 new file mode 100644
 --- /dev/null
 +++ b/dlls/xlive/main.c
-@@ -0,0 +1,758 @@
+@@ -0,0 +1,955 @@
 +/* xlive.dll: sign-in, profile settings, achievements, data protection, overlapped calls, enumerators, notifications
-+ * and the Guide's windows. The networking is in net.c and session.c. */
++ * and the Guide's windows. The networking is in net.c and session.c, files and services in content.c. */
 +#include "private.h"
 +#include "../twinapi.appcore/xbox_identity.h"
 +
@@ -138,7 +495,7 @@ new file mode 100644
 +{
 +    if (!ov) return result;
 +    ov->InternalHigh = transferred;
-+    ov->dwExtendedError = result;
++    ov->dwExtendedError = HRESULT_FROM_WIN32(result);
 +    ov->InternalLow = result;
 +    if (ov->hEvent) SetEvent(ov->hEvent);
 +    if (ov->pCompletionRoutine) ov->pCompletionRoutine(result, transferred, ov);
@@ -160,6 +517,147 @@ new file mode 100644
 +}
 +
 +DWORD WINAPI XCancelOverlapped(XOVERLAPPED_T *ov) { return ERROR_SUCCESS; }
++
++/* ---- handles: real events, so that a title can close or wait for them like any other ---- */
++
++struct handle { struct list entry; HANDLE h; DWORD type; void *obj; void (*destroy)(void *); };
++static struct list handles = LIST_INIT(handles);
++
++static struct handle *find_handle(HANDLE h)
++{
++    struct handle *i;
++    LIST_FOR_EACH_ENTRY(i, &handles, struct handle, entry) if (i->h == h) return i;
++    return NULL;
++}
++
++/* outside xlive_cs, as the object may have a lock of its own */
++static void destroy_handle(struct handle *i)
++{
++    if (!i) return;
++    i->destroy(i->obj);
++    free(i);
++}
++
++HANDLE xlive_new_handle(DWORD type, void *obj, void (*destroy)(void *))
++{
++    struct handle *n = calloc(1, sizeof(*n)), *old;
++    HANDLE h = CreateEventW(NULL, TRUE, FALSE, NULL);
++    if (!n || !h) { free(n); if (h) CloseHandle(h); destroy(obj); return NULL; }
++    n->h = h; n->type = type; n->obj = obj; n->destroy = destroy;
++    EnterCriticalSection(&xlive_cs);
++    if ((old = find_handle(h))) list_remove(&old->entry);   /* the title closed that one with CloseHandle */
++    list_add_tail(&handles, &n->entry);
++    LeaveCriticalSection(&xlive_cs);
++    destroy_handle(old);
++    return h;
++}
++
++void *xlive_handle_object(HANDLE h, DWORD type)
++{
++    struct handle *i;
++    void *obj = NULL;
++    EnterCriticalSection(&xlive_cs);
++    if (h && (i = find_handle(h)) && i->type == type) obj = i->obj;
++    LeaveCriticalSection(&xlive_cs);
++    return obj;
++}
++
++BOOL WINAPI XCloseHandle(HANDLE h)
++{
++    struct handle *i;
++    if (!h || h == INVALID_HANDLE_VALUE) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
++    EnterCriticalSection(&xlive_cs);
++    if ((i = find_handle(h))) list_remove(&i->entry);
++    LeaveCriticalSection(&xlive_cs);
++    destroy_handle(i);
++    return CloseHandle(h);
++}
++
++/* ---- notifications: every listener has its own queue; its handle is signalled while something waits in it ---- */
++
++#define XNOTIFY_SYSTEM 1
++#define XNOTIFY_LIVE 2
++#define XN_SYS_UI 0x00000009
++#define XN_SYS_SIGNINCHANGED 0x0000000A
++#define XN_LIVE_CONNECTIONCHANGED 0x02000001
++#define XONLINE_S_LOGON_CONNECTION_ESTABLISHED 0x001510f0
++
++struct listener { struct list entry; HANDLE h; UINT64 areas; DWORD count; struct { DWORD id; ULONG_PTR param; } queue[32]; };
++static struct list listeners = LIST_INIT(listeners);
++
++static void queue_notify(struct listener *l, DWORD id, ULONG_PTR param)
++{
++    if (!(l->areas & ((UINT64)1 << ((id >> 25) & 63))) || l->count == ARRAY_SIZE(l->queue)) return;
++    l->queue[l->count].id = id;
++    l->queue[l->count++].param = param;
++    if (l->h) SetEvent(l->h);
++}
++
++static void notify_all(DWORD id, ULONG_PTR param)
++{
++    struct listener *l;
++    EnterCriticalSection(&xlive_cs);
++    LIST_FOR_EACH_ENTRY(l, &listeners, struct listener, entry) queue_notify(l, id, param);
++    LeaveCriticalSection(&xlive_cs);
++}
++
++/* a window of the Guide opened and closed again: a title that paused for it goes on */
++static void guide_shown(void) { notify_all(XN_SYS_UI, TRUE); notify_all(XN_SYS_UI, FALSE); }
++
++static void free_listener(void *obj)
++{
++    struct listener *l = obj;
++    EnterCriticalSection(&xlive_cs);
++    list_remove(&l->entry);
++    LeaveCriticalSection(&xlive_cs);
++    free(l);
++}
++
++HANDLE WINAPI XNotifyCreateListener(UINT64 areas)
++{
++    struct listener *l = calloc(1, sizeof(*l));
++    HANDLE h;
++    TRACE("areas %#I64x\n", areas);
++    if (!l) return NULL;
++    l->areas = areas;
++    list_init(&l->entry);
++    if (!(h = xlive_new_handle(XLIVE_LISTENER, l, free_listener))) return NULL;
++    EnterCriticalSection(&xlive_cs);
++    l->h = h;
++    list_add_tail(&listeners, &l->entry);
++    if (xlive_fake_enabled())
++    {
++        queue_notify(l, XN_SYS_SIGNINCHANGED, 1);   /* user 0 */
++        queue_notify(l, XN_LIVE_CONNECTIONCHANGED, XONLINE_S_LOGON_CONNECTION_ESTABLISHED);
++    }
++    LeaveCriticalSection(&xlive_cs);
++    return h;
++}
++
++BOOL WINAPI XNotifyGetNext(HANDLE h, DWORD filter, DWORD *id, ULONG_PTR *param)
++{
++    struct listener *l;
++    BOOL ret = FALSE;
++    DWORD i;
++    EnterCriticalSection(&xlive_cs);
++    if ((l = xlive_handle_object(h, XLIVE_LISTENER)))
++        for (i = 0; i < l->count; i++)
++        {
++            if (filter && l->queue[i].id != filter) continue;
++            TRACE("%#lx %#Ix\n", l->queue[i].id, l->queue[i].param);
++            if (id) *id = l->queue[i].id;
++            if (param) *param = l->queue[i].param;
++            memmove(&l->queue[i], &l->queue[i + 1], (l->count - i - 1) * sizeof(l->queue[0]));
++            if (!--l->count) ResetEvent(h);
++            ret = TRUE;
++            break;
++        }
++    LeaveCriticalSection(&xlive_cs);
++    return ret;
++}
++
++void WINAPI XNotifyPositionUI(DWORD position) {}
++void WINAPI XNotifyDelayUI(DWORD ms) {}
 +
 +/* ---- Live hooks ---- */
 +
@@ -197,14 +695,20 @@ new file mode 100644
 +HRESULT WINAPI XLiveOnCreateDevice(IUnknown *device, void *params) { return S_OK; }
 +HRESULT WINAPI XLiveOnDestroyDevice(void) { return S_OK; }
 +HRESULT WINAPI XLiveOnResetDevice(void *params) { return S_OK; }
-+HRESULT WINAPI XLiveSetDebugLevel(DWORD level, void *ptr) { return S_OK; }
-+HRESULT WINAPI XLiveGetDebugLevel(DWORD *level, void *ptr) { if (level) *level = 0; return S_OK; }
++HRESULT WINAPI XLiveSetDebugLevel(DWORD level, DWORD *old) { if (old) *old = 0; return S_OK; }
 +HRESULT WINAPI XHVCreateEngine(void *params, HANDLE *worker, void **engine) { if (engine) *engine = NULL; return E_NOTIMPL; }   /* voice: none */
 +
-+HRESULT WINAPI XLiveSignin(const WCHAR *provider, const WCHAR *url, DWORD flags, XOVERLAPPED_T *ov)
++HRESULT WINAPI XLiveSignin(const WCHAR *name, const WCHAR *password, DWORD flags, XOVERLAPPED_T *ov)
 +{
 +    return xlive_finish(ov, user_ok(0) ? ERROR_SUCCESS : ERROR_NOT_LOGGED_ON, 0) == ERROR_IO_PENDING ? HRESULT_FROM_WIN32(ERROR_IO_PENDING) : S_OK;
 +}
++
++HRESULT WINAPI XLiveManageCredentials(const WCHAR *name, const WCHAR *password, DWORD flags, XOVERLAPPED_T *ov)
++{
++    return HRESULT_FROM_WIN32(xlive_finish(ov, ERROR_SUCCESS, 0));   /* nothing is kept */
++}
++
++DWORD WINAPI XLiveGetGuideKey(void *keystroke) { return ERROR_EMPTY; }
 +
 +HRESULT WINAPI XLiveSignout(XOVERLAPPED_T *ov)
 +{
@@ -213,7 +717,7 @@ new file mode 100644
 +
 +/* ---- XUser: the one signed-in player, in slot 0 ---- */
 +
-+struct signin_info { UINT64 DECLSPEC_ALIGN(8) xuid; DWORD flags; DWORD state; char name[16]; };
++struct signin_info { UINT64 DECLSPEC_ALIGN(8) xuid; DWORD flags; DWORD state; DWORD guest, sponsor; char name[16]; };
 +
 +DWORD WINAPI XUserGetSigninState(DWORD index)
 +{
@@ -267,8 +771,83 @@ new file mode 100644
 +    return xlive_finish(ov, ERROR_SUCCESS, 0);
 +}
 +
-+DWORD WINAPI XUserSetContext(DWORD index, DWORD id, DWORD value) { TRACE("%lu %lu %lu\n", index, id, value); return ERROR_SUCCESS; }
-+DWORD WINAPI XUserSetProperty(DWORD index, DWORD id, DWORD size, const void *data) { TRACE("%lu %#lx %lu\n", index, id, size); return ERROR_SUCCESS; }
++static struct xlive_ctx contexts[XLIVE_MAX_PROPS];
++static struct xlive_prop properties[XLIVE_MAX_PROPS];
++static DWORD ncontexts, nproperties;
++
++DWORD xlive_get_contexts(struct xlive_ctx *out)
++{
++    DWORD n;
++    EnterCriticalSection(&xlive_cs);
++    memcpy(out, contexts, (n = ncontexts) * sizeof(*out));
++    LeaveCriticalSection(&xlive_cs);
++    return n;
++}
++
++DWORD xlive_get_properties(struct xlive_prop *out)
++{
++    DWORD n;
++    EnterCriticalSection(&xlive_cs);
++    memcpy(out, properties, (n = nproperties) * sizeof(*out));
++    LeaveCriticalSection(&xlive_cs);
++    return n;
++}
++
++DWORD WINAPI XUserSetContextEx(DWORD index, DWORD id, DWORD value, XOVERLAPPED_T *ov)
++{
++    DWORD i;
++    TRACE("%lu %#lx %lu\n", index, id, value);
++    EnterCriticalSection(&xlive_cs);
++    for (i = 0; i < ncontexts && contexts[i].id != id; i++);
++    if (i < ARRAY_SIZE(contexts))
++    {
++        contexts[i].id = id; contexts[i].value = value;
++        if (i == ncontexts) ncontexts++;
++    }
++    else WARN("no room for context %#lx\n", id);
++    LeaveCriticalSection(&xlive_cs);
++    return xlive_finish(ov, ERROR_SUCCESS, 0);
++}
++
++/* the type of a property is in the top four bits of its id; those of up to 8 bytes are announced with a session */
++DWORD WINAPI XUserSetPropertyEx(DWORD index, DWORD id, DWORD size, const void *data, XOVERLAPPED_T *ov)
++{
++    DWORD i;
++    TRACE("%lu %#lx %lu\n", index, id, size);
++    if (size && !data) return ERROR_INVALID_PARAMETER;
++    if (size <= 8)
++    {
++        EnterCriticalSection(&xlive_cs);
++        for (i = 0; i < nproperties && properties[i].id != id; i++);
++        if (i < ARRAY_SIZE(properties))
++        {
++            properties[i].id = id; properties[i].type = id >> 28; properties[i].value = 0;
++            memcpy(&properties[i].value, data, size);
++            if (i == nproperties) nproperties++;
++        }
++        else WARN("no room for property %#lx\n", id);
++        LeaveCriticalSection(&xlive_cs);
++    }
++    else FIXME("property %#lx of %lu bytes is not announced\n", id, size);
++    return xlive_finish(ov, ERROR_SUCCESS, 0);
++}
++
++DWORD WINAPI XUserSetContext(DWORD index, DWORD id, DWORD value) { return XUserSetContextEx(index, id, value, NULL); }
++DWORD WINAPI XUserSetProperty(DWORD index, DWORD id, DWORD size, const void *data) { return XUserSetPropertyEx(index, id, size, data, NULL); }
++
++/* pictures of players and achievements: a plain grey square, 64 pixels wide (32 for the small one), 32 bits a pixel */
++static DWORD grey_picture(BYTE *buf, DWORD pitch, DWORD height, DWORD width, XOVERLAPPED_T *ov)
++{
++    DWORD y;
++    if (!buf || pitch < width * 4) return ERROR_INVALID_PARAMETER;
++    for (y = 0; y < min(height, width); y++) memset(buf + y * pitch, 0x80, width * 4);
++    return xlive_finish(ov, ERROR_SUCCESS, 0);
++}
++
++DWORD WINAPI XUserReadGamerPicture(DWORD index, BOOL small_one, BYTE *buf, DWORD pitch, DWORD height, XOVERLAPPED_T *ov) { return grey_picture(buf, pitch, height, small_one ? 32 : 64, ov); }
++DWORD WINAPI XUserReadGamerpictureByKey(const void *key, BOOL small_one, BYTE *buf, DWORD pitch, DWORD height, XOVERLAPPED_T *ov) { return grey_picture(buf, pitch, height, small_one ? 32 : 64, ov); }
++DWORD WINAPI XUserReadAchievementPicture(DWORD index, DWORD title, DWORD image, BYTE *buf, DWORD pitch, DWORD height, XOVERLAPPED_T *ov) { return grey_picture(buf, pitch, height, 64, ov); }
++DWORD WINAPI XUserAwardGamerPicture(DWORD index, DWORD picture, DWORD reserved, XOVERLAPPED_T *ov) { return xlive_finish(ov, ERROR_SUCCESS, 0); }
 +
 +/* ---- the profile: settings and achievements in profile.txt, lines "set <id> <type> <hex bytes>" and "ach <id> <unix time>" ---- */
 +
@@ -374,7 +953,6 @@ new file mode 100644
 +#define XUSER_DATA_TYPE_DATETIME 7
 +#define XUSER_DATA_TYPE_NULL 0xff
 +
-+struct user_data { BYTE type; BYTE pad[7]; union { LONG l; INT64 DECLSPEC_ALIGN(8) i64; double d; float f; struct { DWORD cb; BYTE *pb; } bin; struct { DWORD cch; WCHAR *pwsz; } str; } u; };
 +struct profile_setting { DWORD source; DWORD pad; UINT64 DECLSPEC_ALIGN(8) user; DWORD id; DWORD pad2; struct user_data data; };
 +struct read_result { DWORD len; struct profile_setting *settings; };
 +
@@ -430,6 +1008,17 @@ new file mode 100644
 +    return xlive_finish(ov, ERROR_SUCCESS, 0);
 +}
 +
++DWORD WINAPI XUserReadProfileSettingsByXuid(DWORD title, DWORD index, DWORD nxuids, const UINT64 *xuids, DWORD count, const DWORD *ids,
++                                            DWORD *cb, struct read_result *res, XOVERLAPPED_T *ov)
++{
++    if (!nxuids || !xuids) return ERROR_INVALID_PARAMETER;
++    if (nxuids == 1 && xuids[0] == xlive_xuid()) return XUserReadProfileSettings(title, index, count, ids, cb, res, ov);
++    if (!cb) return ERROR_INVALID_PARAMETER;
++    if (!res || *cb < sizeof(*res)) { *cb = sizeof(*res); return ERROR_INSUFFICIENT_BUFFER; }
++    memset(res, 0, sizeof(*res));
++    return xlive_finish(ov, ERROR_SUCCESS, 0);
++}
++
 +DWORD WINAPI XUserWriteProfileSettings(DWORD index, DWORD count, const struct profile_setting *in, XOVERLAPPED_T *ov)
 +{
 +    DWORD i;
@@ -477,50 +1066,64 @@ new file mode 100644
 +
 +/* ---- enumerators: XEnumerate hands out the items of a list, then ERROR_NO_MORE_FILES ---- */
 +
-+#define ENUM_MAGIC 0x58454e4d
-+
-+struct enumerator { DWORD magic; BYTE *items; DWORD item_size, count, pos; };
++/* each item may start with pointers to text of its own, which must lead into the title's copy of it */
++struct enumerator { BYTE *items; DWORD item_size, count, pos; BOOL has_text; };
 +
 +static struct enumerator *new_enum(DWORD item_size, DWORD count)
 +{
 +    struct enumerator *e = calloc(1, sizeof(*e));
 +    if (!e) return NULL;
-+    e->magic = ENUM_MAGIC; e->item_size = item_size; e->count = count;
-+    e->items = calloc(count ? count : 1, item_size);
++    e->item_size = item_size; e->count = count;
++    if (!(e->items = calloc(max(count, 1), item_size))) { free(e); return NULL; }
 +    return e;
 +}
 +
++static void free_enum(void *obj) { struct enumerator *e = obj; free(e->items); free(e); }
++
++static void move_text(BYTE *item, const BYTE *from);
++
 +DWORD WINAPI XEnumerate(HANDLE h, void *buf, DWORD cb, DWORD *returned, XOVERLAPPED_T *ov)
 +{
-+    struct enumerator *e = (struct enumerator *)h;
-+    DWORD n;
-+    if (!e || e->magic != ENUM_MAGIC || !buf) return ERROR_INVALID_HANDLE;
-+    n = min(e->count - e->pos, e->item_size ? cb / e->item_size : 0);
-+    if (!n) { if (returned) *returned = 0; return xlive_finish(ov, ERROR_NO_MORE_FILES, 0) == ERROR_IO_PENDING ? ERROR_IO_PENDING : ERROR_NO_MORE_FILES; }
++    struct enumerator *e;
++    DWORD n, i;
++    if (!buf) return ERROR_INVALID_PARAMETER;
++    EnterCriticalSection(&xlive_cs);
++    if (!(e = xlive_handle_object(h, XLIVE_ENUM))) { LeaveCriticalSection(&xlive_cs); return ERROR_INVALID_HANDLE; }
++    n = min(e->count - e->pos, cb / e->item_size);
 +    memcpy(buf, e->items + e->pos * e->item_size, n * e->item_size);
++    if (e->has_text) for (i = 0; i < n; i++) move_text((BYTE *)buf + i * e->item_size, e->items + (e->pos + i) * e->item_size);
 +    e->pos += n;
++    LeaveCriticalSection(&xlive_cs);
 +    if (returned) *returned = n;
-+    return xlive_finish(ov, ERROR_SUCCESS, n) == ERROR_IO_PENDING ? ERROR_IO_PENDING : ERROR_SUCCESS;
++    return xlive_finish(ov, n ? ERROR_SUCCESS : ERROR_NO_MORE_FILES, n);
++}
++
++DWORD WINAPI XEnumerateBack(HANDLE h, void *buf, DWORD cb, DWORD *returned, XOVERLAPPED_T *ov)
++{
++    struct enumerator *e;
++    EnterCriticalSection(&xlive_cs);
++    if ((e = xlive_handle_object(h, XLIVE_ENUM))) e->pos -= min(e->pos, 2 * (cb / e->item_size));
++    LeaveCriticalSection(&xlive_cs);
++    return XEnumerate(h, buf, cb, returned, ov);
 +}
 +
 +HANDLE xlive_make_enum(DWORD item_size, DWORD count, const void *items)
 +{
 +    struct enumerator *e = new_enum(item_size, count);
-+    if (e && count) memcpy(e->items, items, item_size * count);
-+    return e;
-+}
-+
-+BOOL WINAPI XCloseHandle(HANDLE h)
-+{
-+    struct enumerator *e = (struct enumerator *)h;
-+    if (!e || IsBadReadPtr(e, sizeof(*e)) || e->magic != ENUM_MAGIC) return CloseHandle(h);
-+    e->magic = 0;
-+    free(e->items);
-+    free(e);
-+    return TRUE;
++    if (!e) return NULL;
++    if (count) memcpy(e->items, items, item_size * count);
++    return xlive_new_handle(XLIVE_ENUM, e, free_enum);
 +}
 +
 +struct achievement_details { DWORD id; WCHAR *label, *desc, *unachieved; DWORD image, cred; FILETIME achieved; DWORD flags; };
++
++static void move_text(BYTE *item, const BYTE *from)
++{
++    struct achievement_details *d = (struct achievement_details *)item;
++    WCHAR **p[] = { &d->label, &d->desc, &d->unachieved };
++    int i;
++    for (i = 0; i < ARRAY_SIZE(p); i++) *p[i] = (WCHAR *)(item + ((BYTE *)*p[i] - from));
++}
 +
 +DWORD WINAPI XUserCreateAchievementEnumerator(DWORD title, DWORD index, UINT64 xuid, DWORD flags, DWORD start, DWORD count, DWORD *cb, HANDLE *h)
 +{
@@ -554,20 +1157,10 @@ new file mode 100644
 +    }
 +    LeaveCriticalSection(&xlive_cs);
 +    if (!e) return ERROR_OUTOFMEMORY;
++    e->has_text = TRUE;
 +    *cb = max(count, 1) * (sizeof(*items) + 64);
-+    *h = e;
-+    return ERROR_SUCCESS;
++    return (*h = xlive_new_handle(XLIVE_ENUM, e, free_enum)) ? ERROR_SUCCESS : ERROR_OUTOFMEMORY;
 +}
-+
-+DWORD WINAPI XUserReadStats(DWORD title, DWORD count, const UINT64 *xuids, DWORD nspecs, const void *specs, DWORD *cb, void *res, XOVERLAPPED_T *ov)
-+{
-+    if (!cb) return ERROR_INVALID_PARAMETER;
-+    if (!res || *cb < 8) { *cb = 8; return ERROR_INSUFFICIENT_BUFFER; }
-+    memset(res, 0, 8);   /* no views: nobody has stats here */
-+    return xlive_finish(ov, ERROR_SUCCESS, 0);
-+}
-+
-+DWORD WINAPI XUserWriteStats(UINT64 xuid, DWORD count, const void *stats, XOVERLAPPED_T *ov) { return xlive_finish(ov, ERROR_SUCCESS, 0); }
 +
 +/* ---- protected data: saves are scrambled with a key made on this computer, so they can be read back by the game only ---- */
 +
@@ -653,63 +1246,6 @@ new file mode 100644
 +    return S_OK;
 +}
 +
-+HRESULT WINAPI XLiveVerifyDataFile(const WCHAR *file) { return S_OK; }
-+
-+/* ---- content: the packages of the game are not on a Live marketplace; the lists are empty ---- */
-+
-+HRESULT WINAPI XLiveContentCreateEnumerator(DWORD max_items, void *info, DWORD *cb, HANDLE *h)
-+{
-+    if (!h) return E_INVALIDARG;
-+    if (cb) *cb = 256 * max(max_items, 1);
-+    *h = xlive_make_enum(256, 0, NULL);
-+    return *h ? S_OK : E_OUTOFMEMORY;
-+}
-+
-+HRESULT WINAPI XLiveContentGetPath(DWORD index, const void *data, WCHAR *path, DWORD *cch)
-+{
-+    return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
-+}
-+
-+HRESULT WINAPI XLiveContentUninstall(const void *a, const void *b, XOVERLAPPED_T *ov)
-+{
-+    return xlive_finish(ov, ERROR_SUCCESS, 0) == ERROR_IO_PENDING ? HRESULT_FROM_WIN32(ERROR_IO_PENDING) : S_OK;
-+}
-+
-+HRESULT WINAPI XLiveContentInstallPackage(const void *a, const WCHAR *path, const void *b) { return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED); }
-+
-+/* ---- notifications: the sign-in of the player is announced once to a listener of the system area ---- */
-+
-+struct listener { DWORD magic; UINT64 areas; BOOL signin_sent; };
-+#define LISTENER_MAGIC 0x4e4f5459
-+#define XN_SYS_SIGNINCHANGED 0x0000000A
-+#define XN_LIVE_CONNECTIONCHANGED 0x02000001
-+#define XN_LIVE_LINK_STATE_CHANGED 0x02000009
-+
-+HANDLE WINAPI XNotifyCreateListener(UINT64 areas)
-+{
-+    struct listener *l = calloc(1, sizeof(*l));
-+    if (l) { l->magic = LISTENER_MAGIC; l->areas = areas; }
-+    return l;
-+}
-+
-+BOOL WINAPI XNotifyGetNext(HANDLE h, DWORD filter, DWORD *id, ULONG_PTR *param)
-+{
-+    static struct listener shared = { LISTENER_MAGIC, 0, FALSE };   /* a title whose listener could not be made still hears the sign-in */
-+    struct listener *l = h ? h : &shared;
-+    if (l->magic != LISTENER_MAGIC || !xlive_fake_enabled()) return FALSE;
-+    if (!l->signin_sent && (!filter || filter == XN_SYS_SIGNINCHANGED))
-+    {
-+        l->signin_sent = TRUE;
-+        if (id) *id = XN_SYS_SIGNINCHANGED;
-+        if (param) *param = 1;   /* user 0 */
-+        return TRUE;
-+    }
-+    return FALSE;
-+}
-+
-+void WINAPI XNotifyPositionUI(DWORD position) {}
-+void WINAPI XNotifyDelayUI(DWORD ms) {}
-+
 +/* ---- text a player typed (names, messages): all of it is allowed ---- */
 +
 +struct string_verify { WORD count; HRESULT *results; };
@@ -727,30 +1263,57 @@ new file mode 100644
 +
 +/* ---- the Guide: its windows are not shown; they finish at once ---- */
 +
-+DWORD WINAPI XShowGuideUI(DWORD index) { return ERROR_SUCCESS; }
-+DWORD WINAPI XShowSigninUI(DWORD panes, DWORD flags) { return ERROR_SUCCESS; }
-+DWORD WINAPI XShowFriendsUI(DWORD index) { return ERROR_SUCCESS; }
-+DWORD WINAPI XShowPlayersUI(DWORD index) { return ERROR_SUCCESS; }
-+DWORD WINAPI XShowMessagesUI(DWORD index) { return ERROR_SUCCESS; }
-+DWORD WINAPI XShowAchievementsUI(DWORD index) { return ERROR_SUCCESS; }
-+DWORD WINAPI XShowPartyUI(DWORD index) { return ERROR_SUCCESS; }
-+DWORD WINAPI XShowGamerCardUI(DWORD index, UINT64 xuid) { return ERROR_SUCCESS; }
-+DWORD WINAPI XShowFriendRequestUI(DWORD index, UINT64 xuid) { return ERROR_SUCCESS; }
-+DWORD WINAPI XShowPlayerReviewUI(DWORD index, UINT64 xuid) { return ERROR_SUCCESS; }
-+DWORD WINAPI XShowGameInviteUI(DWORD index, const UINT64 *xuids, DWORD count, const WCHAR *text) { return ERROR_SUCCESS; }
-+DWORD WINAPI XShowMessageComposeUI(DWORD index, const UINT64 *xuids, DWORD count, const WCHAR *text) { return ERROR_SUCCESS; }
++static DWORD guide(void) { guide_shown(); return ERROR_SUCCESS; }
++
++DWORD WINAPI XShowSigninUI(DWORD panes, DWORD flags) { guide_shown(); if (xlive_fake_enabled()) notify_all(XN_SYS_SIGNINCHANGED, 1); return ERROR_SUCCESS; }
++DWORD WINAPI XShowGuideUI(DWORD index) { return guide(); }
++DWORD WINAPI XShowFriendsUI(DWORD index) { return guide(); }
++DWORD WINAPI XShowPlayersUI(DWORD index) { return guide(); }
++DWORD WINAPI XShowMessagesUI(DWORD index) { return guide(); }
++DWORD WINAPI XShowAchievementsUI(DWORD index) { return guide(); }
++DWORD WINAPI XShowArcadeUI(DWORD index) { return guide(); }
++DWORD WINAPI XShowGamerCardUI(DWORD index, UINT64 xuid) { return guide(); }
++DWORD WINAPI XShowFriendRequestUI(DWORD index, UINT64 xuid) { return guide(); }
++DWORD WINAPI XShowPlayerReviewUI(DWORD index, UINT64 xuid) { return guide(); }
++DWORD WINAPI XShowGameInviteUI(DWORD index, const UINT64 *xuids, DWORD count, const WCHAR *text) { return guide(); }
++DWORD WINAPI XShowMessageComposeUI(DWORD index, const UINT64 *xuids, DWORD count, const WCHAR *text) { return guide(); }
++DWORD WINAPI XShowMarketplaceUI(DWORD index, DWORD entry, UINT64 offer, DWORD categories) { return guide(); }
++
++DWORD WINAPI XShowMarketplaceDownloadItemsUI(DWORD index, DWORD entry, const UINT64 *offers, DWORD count, HRESULT *result, XOVERLAPPED_T *ov)
++{
++    guide_shown();
++    if (result) *result = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
++    return xlive_finish(ov, ERROR_SUCCESS, 0);
++}
++
++DWORD WINAPI XShowCustomPlayerListUI(DWORD index, DWORD flags, const WCHAR *title, const WCHAR *desc, const BYTE *image, DWORD size, const void *players,
++                                     DWORD count, const void *x, const void *y, void *result, XOVERLAPPED_T *ov)
++{
++    guide_shown();
++    return xlive_finish(ov, ERROR_CANCELLED, 0);
++}
++
++/* a question of the title: answered with the button it has selected */
++DWORD WINAPI XShowMessageBoxUI(DWORD index, const WCHAR *title, const WCHAR *text, DWORD count, const WCHAR **buttons, DWORD focus, DWORD flags,
++                               DWORD *result, XOVERLAPPED_T *ov)
++{
++    FIXME("%s: %s: answered with button %lu\n", debugstr_w(title), debugstr_w(text), focus);
++    guide_shown();
++    if (result) *result = focus;
++    return xlive_finish(ov, ERROR_SUCCESS, 0);
++}
 +
 +/* the on-screen keyboard: the text offered as default is the answer, as if the player had accepted it */
 +DWORD WINAPI XShowKeyboardUI(DWORD index, DWORD flags, const WCHAR *def, const WCHAR *title, const WCHAR *desc, WCHAR *result, DWORD cch, XOVERLAPPED_T *ov)
 +{
 +    if (result && cch) { result[0] = 0; if (def) lstrcpynW(result, def, cch); }
++    guide_shown();
 +    return xlive_finish(ov, ERROR_SUCCESS, 0);
 +}
 +
-+/* ---- ordinals of the real xlive.dll that are not implemented: they take their arguments and answer 0 (success) ---- */
++/* ---- ordinals whose purpose is not known: they take their arguments and fail, as a success without a result misleads a title ---- */
 +
-+#define XLIVE_STUB(n, ...) DWORD WINAPI xlive_stub##n(__VA_ARGS__) { return 0; }
-+XLIVE_STUB(0, void)
++#define XLIVE_STUB(n, ...) DWORD WINAPI xlive_stub##n(__VA_ARGS__) { FIXME("unknown function called from %p\n", __builtin_return_address(0)); return E_NOTIMPL; }
 +XLIVE_STUB(1, DWORD a)
 +XLIVE_STUB(2, DWORD a, DWORD b)
 +XLIVE_STUB(3, DWORD a, DWORD b, DWORD c)
@@ -758,15 +1321,6 @@ new file mode 100644
 +XLIVE_STUB(5, DWORD a, DWORD b, DWORD c, DWORD d, DWORD e)
 +XLIVE_STUB(6, DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f)
 +XLIVE_STUB(7, DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g)
-+XLIVE_STUB(8, DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h)
-+XLIVE_STUB(9, DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h, DWORD i)
-+XLIVE_STUB(10, DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h, DWORD i, DWORD j)
-+XLIVE_STUB(11, DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h, DWORD i, DWORD j, DWORD k)
-+XLIVE_STUB(12, DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h, DWORD i, DWORD j, DWORD k, DWORD l)
-+XLIVE_STUB(13, DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h, DWORD i, DWORD j, DWORD k, DWORD l, DWORD m)
-+XLIVE_STUB(14, DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h, DWORD i, DWORD j, DWORD k, DWORD l, DWORD m, DWORD n)
-+XLIVE_STUB(15, DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h, DWORD i, DWORD j, DWORD k, DWORD l, DWORD m, DWORD n, DWORD o)
-+XLIVE_STUB(16, DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h, DWORD i, DWORD j, DWORD k, DWORD l, DWORD m, DWORD n, DWORD o, DWORD p)
 +
 +BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void *reserved)
 +{
@@ -777,12 +1331,13 @@ diff --git a/dlls/xlive/Makefile.in b/dlls/xlive/Makefile.in
 new file mode 100644
 --- /dev/null
 +++ b/dlls/xlive/Makefile.in
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,10 @@
 +MODULE    = xlive.dll
 +IMPORTS   = ws2_32 iphlpapi advapi32 user32 shell32 combase ole32 shlwapi uuid
 +PARENTSRC = ../twinapi.appcore
 +
 +SOURCES = \
++	content.c \
 +	main.c \
 +	net.c \
 +	session.c \
@@ -791,7 +1346,7 @@ diff --git a/dlls/xlive/net.c b/dlls/xlive/net.c
 new file mode 100644
 --- /dev/null
 +++ b/dlls/xlive/net.c
-@@ -0,0 +1,174 @@
+@@ -0,0 +1,198 @@
 +/* XNet: addresses of players, security associations, QoS probes and name lookups. There are no Live servers and no
 + * security gateway: a player's XNADDR is their address on the local network, so a title's "secure" address of another
 + * player is simply that address, and the title talks to it over its own sockets (XSocket*, forwarded to Winsock). */
@@ -836,6 +1391,32 @@ new file mode 100644
 +    *addr = cached;
 +}
 +
++/* ---- sockets: Winsock's, apart from the protocol and the options only Live has ---- */
++
++#define IPPROTO_VDP 254   /* UDP with voice in the clear beside the data */
++
++SOCKET WINAPI XSocketCreate(INT af, INT type, INT protocol) { return socket(af, type, protocol == IPPROTO_VDP ? IPPROTO_UDP : protocol); }
++
++INT WINAPI XSocketSetSockOpt(SOCKET s, INT level, INT opt, const char *val, INT len)
++{
++    if (level == SOL_SOCKET && (opt == 0x5801 || opt == 0x5802)) return 0;   /* SO_INSECURE, SO_GRANTINSECURE: every packet is */
++    return setsockopt(s, level, opt, val, len);
++}
++
++INT WINAPI XSocketWSACancelOverlappedIO(SOCKET s) { return CancelIoEx((HANDLE)s, NULL) || GetLastError() == ERROR_NOT_FOUND ? 0 : SOCKET_ERROR; }
++
++INT WINAPI XNetGetCurrentAdapter(char *name, ULONG *size)
++{
++    static const char adapter[] = "wine-pogue";
++    if (!size) return E_INVALIDARG;
++    if (!name || *size < sizeof(adapter)) { *size = sizeof(adapter); return HRESULT_FROM_WIN32(ERROR_BUFFER_OVERFLOW); }
++    strcpy(name, adapter);
++    *size = sizeof(adapter);
++    return S_OK;
++}
++
++HRESULT WINAPI XLiveGetLocalOnlinePort(WORD *port) { if (!port) return E_INVALIDARG; *port = htons(3074); return S_OK; }
++
 +INT WINAPI XNetStartup(const void *params) { return 0; }
 +INT WINAPI XNetCleanup(void) { return 0; }
 +INT WINAPI XNetRandom(BYTE *buf, UINT len) { if (buf) random_bytes(buf, len); return 0; }
@@ -859,7 +1440,6 @@ new file mode 100644
 +}
 +
 +INT WINAPI XNetServerToInAddr(DWORD server, DWORD service, DWORD *ina) { if (ina) *ina = server; return 0; }
-+INT WINAPI XNetTsAddrToInAddr(const DWORD *ts, DWORD service, const XNKID_T *id, DWORD *ina) { if (ina) *ina = ts ? ts[0] : 0; return 0; }
 +
 +INT WINAPI XNetInAddrToXnAddr(DWORD ina, XNADDR_T *xn, XNKID_T *id)
 +{
@@ -891,13 +1471,12 @@ new file mode 100644
 +{
 +    if (!addr) return 0;
 +    xlive_get_xnaddr(addr);
-+    return 0x4 | 0x8 | 0x40;   /* ethernet, static, online */
++    return 0x02 | 0x08 | 0x20 | 0x40 | 0x80;   /* ethernet, DHCP, gateway, DNS, online */
 +}
 +
-+DWORD WINAPI XNetGetDebugXnAddr(XNADDR_T *addr) { return XNetGetTitleXnAddr(addr); }
 +DWORD WINAPI XNetGetEthernetLinkStatus(void) { return 1 | 2 | 8; }   /* active, 100 Mbit, full duplex */
 +DWORD WINAPI XNetGetBroadcastVersionStatus(BOOL clear) { return 0; }
-+INT WINAPI XNetGetXnAddrPlatform(const XNADDR_T *addr, DWORD *platform) { if (platform) *platform = 4; return 0; }
++INT WINAPI XNetGetXnAddrPlatform(const XNADDR_T *addr, DWORD *platform) { if (platform) *platform = 2; return 0; }   /* a Windows PC */
 +INT WINAPI XNetGetSystemLinkPort(WORD *port) { if (port) *port = htons(3074); return 0; }
 +INT WINAPI XNetSetSystemLinkPort(WORD port) { return 0; }
 +INT WINAPI XNetGetOpt(DWORD opt, BYTE *buf, DWORD *size) { if (buf && size) memset(buf, 0, *size); return 0; }
@@ -970,12 +1549,12 @@ diff --git a/dlls/xlive/private.h b/dlls/xlive/private.h
 new file mode 100644
 --- /dev/null
 +++ b/dlls/xlive/private.h
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,80 @@
 +/* Games for Windows Live (xlive.dll) for wine-pogue: the PC games of 2008-2014 that call it start and play offline.
 + * The player is signed in to a local profile (the offline Xbox identity: WINE_UWP_GAMERTAG, WINE_UWP_XUID), saves are
 + * protected with a local key, profile settings and achievements are kept on this computer, and sessions are found
 + * between wine-pogue players on the local network. Nothing contacts Microsoft's servers. The exports are by ordinal,
-+ * see xlive.spec for the ordinals. */
++ * see xlive.spec. */
 +#ifndef __WINE_XLIVE_PRIVATE_H
 +#define __WINE_XLIVE_PRIVATE_H
 +
@@ -1025,6 +1604,23 @@ new file mode 100644
 +BYTE *xlive_read_file(const WCHAR *path, DWORD *size);
 +BOOL xlive_write_file(const WCHAR *path, const void *data, DWORD size);
 +
++/* what a title may close with XCloseHandle or CloseHandle: an event handle with an object of ours behind it */
++#define XLIVE_ENUM 0x58454e4d
++#define XLIVE_LISTENER 0x4e4f5459
++#define XLIVE_SESSION 0x53455353
++HANDLE xlive_new_handle(DWORD type, void *obj, void (*destroy)(void *));   /* frees obj when it fails */
++void *xlive_handle_object(HANDLE h, DWORD type);
++
++/* the contexts and properties the player set for a session */
++#define XLIVE_MAX_PROPS 16
++struct xlive_ctx { DWORD id, value; };
++struct xlive_prop { DWORD id, type; UINT64 DECLSPEC_ALIGN(8) value; };
++DWORD xlive_get_contexts(struct xlive_ctx *out);
++DWORD xlive_get_properties(struct xlive_prop *out);
++
++struct user_data { BYTE type; BYTE pad[7]; union { LONG l; INT64 DECLSPEC_ALIGN(8) i64; double d; float f; struct { DWORD cb; BYTE *pb; } bin; struct { DWORD cch; WCHAR *pwsz; } str; } u; };
++struct user_property { DWORD id; struct user_data data; };
++
 +/* net.c */
 +void xlive_get_xnaddr(XNADDR_T *addr);
 +HANDLE xlive_make_enum(DWORD item_size, DWORD count, const void *items);
@@ -1038,13 +1634,14 @@ diff --git a/dlls/xlive/session.c b/dlls/xlive/session.c
 new file mode 100644
 --- /dev/null
 +++ b/dlls/xlive/session.c
-@@ -0,0 +1,432 @@
+@@ -0,0 +1,558 @@
 +/* XSession and XLocator between wine-pogue players on the local network. A session someone hosts is announced by a UDP
 + * broadcast once a second (port 47640, WINE_UWP_GFWL_PORT); every xlive in the network keeps the announcements it
 + * hears for five seconds, and XSessionSearch / the server enumerator answer from them. Nothing leaves the network. */
 +#include "winsock2.h"
 +#include "ws2tcpip.h"
 +#include "private.h"
++#include <math.h>
 +
 +BOOLEAN WINAPI SystemFunction036(void *buf, ULONG len);
 +
@@ -1053,7 +1650,6 @@ new file mode 100644
 +#define BEACON_MAGIC 0x42465747   /* "GWFB" */
 +#define BEACON_PORT 47640
 +#define XSESSION_CREATE_HOST 0x01
-+#define SESSION_MAGIC 0x53455353
 +
 +#pragma pack(push, 1)
 +struct beacon
@@ -1065,13 +1661,16 @@ new file mode 100644
 +    XSESSION_INFO_T info;
 +    DWORD max_pub, max_priv, filled_pub, filled_priv, server_type;
 +    char host[16];
++    DWORD nctx, nprops;
++    struct xlive_ctx ctx[XLIVE_MAX_PROPS];
++    struct xlive_prop props[XLIVE_MAX_PROPS];
 +};
 +#pragma pack(pop)
 +
 +struct session
 +{
 +    struct list entry;
-+    DWORD magic, flags;
++    DWORD flags;
 +    BOOL host, started, advertised;
 +    DWORD max_pub, max_priv, filled_pub, filled_priv;
 +    DWORD kind, server_type;
@@ -1118,10 +1717,11 @@ new file mode 100644
 +    {
 +        if (!s->host || !s->advertised) continue;
 +        memset(&b, 0, sizeof(b));
-+        b.magic = BEACON_MAGIC; b.version = 1; b.instance = instance_id; b.title = title_id(); b.kind = s->kind;
++        b.magic = BEACON_MAGIC; b.version = 2; b.instance = instance_id; b.title = title_id(); b.kind = s->kind;
 +        b.server_id = s->server_id; b.info = s->info; b.info.hostAddress = me;
 +        b.max_pub = s->max_pub; b.max_priv = s->max_priv; b.filled_pub = s->filled_pub; b.filled_priv = s->filled_priv;
 +        b.server_type = s->server_type;
++        b.nctx = xlive_get_contexts(b.ctx); b.nprops = xlive_get_properties(b.props);
 +        lstrcpynA(b.host, xlive_name(), sizeof(b.host));
 +        to.sin_addr.s_addr = htonl(INADDR_BROADCAST);
 +        sendto(sock, (char *)&b, sizeof(b), 0, (struct sockaddr *)&to, sizeof(to));
@@ -1134,7 +1734,7 @@ new file mode 100644
 +static void got_beacon(const struct beacon *b)
 +{
 +    struct remote *r;
-+    if (b->magic != BEACON_MAGIC || b->version != 1 || b->instance == instance_id) return;
++    if (b->magic != BEACON_MAGIC || b->version != 2 || b->nctx > XLIVE_MAX_PROPS || b->nprops > XLIVE_MAX_PROPS || b->instance == instance_id) return;
 +    EnterCriticalSection(&cs);
 +    LIST_FOR_EACH_ENTRY(r, &remotes, struct remote, entry)
 +        if (r->b.instance == b->instance && !memcmp(&r->b.info.sessionID, &b->info.sessionID, 8) && r->b.kind == b->kind) goto found;
@@ -1219,9 +1819,17 @@ new file mode 100644
 +
 +static struct session *get_session(HANDLE h)
 +{
-+    struct session *s = h, *i;
-+    LIST_FOR_EACH_ENTRY(i, &sessions, struct session, entry) if (i == s) return s;
-+    return NULL;
++    return xlive_handle_object(h, XLIVE_SESSION);
++}
++
++/* a deleted session keeps its handle until the title closes it */
++static void free_session(void *obj)
++{
++    struct session *s = obj;
++    EnterCriticalSection(&cs);
++    list_remove(&s->entry);
++    LeaveCriticalSection(&cs);
++    free(s);
 +}
 +
 +DWORD WINAPI XSessionCreate(DWORD flags, DWORD user, DWORD max_pub, DWORD max_priv, UINT64 *nonce, XSESSION_INFO_T *info,
@@ -1232,7 +1840,7 @@ new file mode 100644
 +    if (!out) return ERROR_INVALID_PARAMETER;
 +    if (!xlive_fake_enabled()) return ERROR_NOT_LOGGED_ON;
 +    if (!(s = calloc(1, sizeof(*s)))) return ERROR_OUTOFMEMORY;
-+    s->magic = SESSION_MAGIC; s->flags = flags; s->host = (flags & XSESSION_CREATE_HOST) != 0;
++    s->flags = flags; s->host = (flags & XSESSION_CREATE_HOST) != 0;
 +    s->max_pub = max_pub; s->max_priv = max_priv;
 +    xlive_get_xnaddr(&me);
 +    if (s->host)
@@ -1251,7 +1859,7 @@ new file mode 100644
 +    EnterCriticalSection(&cs);
 +    list_add_tail(&sessions, &s->entry);
 +    LeaveCriticalSection(&cs);
-+    *out = s;
++    if (!(*out = xlive_new_handle(XLIVE_SESSION, s, free_session))) return ERROR_OUTOFMEMORY;
 +    return xlive_finish(ov, ERROR_SUCCESS, 0);
 +}
 +
@@ -1259,7 +1867,7 @@ new file mode 100644
 +{
 +    struct session *s;
 +    EnterCriticalSection(&cs);
-+    if ((s = get_session(h))) { list_remove(&s->entry); free(s); }
++    if ((s = get_session(h))) { list_remove(&s->entry); list_init(&s->entry); }
 +    LeaveCriticalSection(&cs);
 +    return xlive_finish(ov, s ? ERROR_SUCCESS : ERROR_INVALID_HANDLE, 0);
 +}
@@ -1281,8 +1889,8 @@ new file mode 100644
 +
 +DWORD WINAPI XSessionJoinLocal(HANDLE h, DWORD n, const DWORD *users, const BOOL *priv, XOVERLAPPED_T *ov) { return change_players(h, n, priv, ov, 1); }
 +DWORD WINAPI XSessionJoinRemote(HANDLE h, DWORD n, const UINT64 *xuids, const BOOL *priv, XOVERLAPPED_T *ov) { return change_players(h, n, priv, ov, 1); }
-+DWORD WINAPI XSessionLeaveLocal(HANDLE h, DWORD n, const DWORD *users, const BOOL *priv, XOVERLAPPED_T *ov) { return change_players(h, n, priv, ov, -1); }
-+DWORD WINAPI XSessionLeaveRemote(HANDLE h, DWORD n, const UINT64 *xuids, const BOOL *priv, XOVERLAPPED_T *ov) { return change_players(h, n, priv, ov, -1); }
++DWORD WINAPI XSessionLeaveLocal(HANDLE h, DWORD n, const DWORD *users, XOVERLAPPED_T *ov) { return change_players(h, n, NULL, ov, -1); }
++DWORD WINAPI XSessionLeaveRemote(HANDLE h, DWORD n, const UINT64 *xuids, XOVERLAPPED_T *ov) { return change_players(h, n, NULL, ov, -1); }
 +
 +DWORD WINAPI XSessionStart(HANDLE h, DWORD flags, XOVERLAPPED_T *ov)
 +{
@@ -1312,9 +1920,76 @@ new file mode 100644
 +}
 +
 +DWORD WINAPI XSessionModifySkill(HANDLE h, DWORD n, const UINT64 *xuids, XOVERLAPPED_T *ov) { return xlive_finish(ov, ERROR_SUCCESS, 0); }
-+DWORD WINAPI XSessionMigrateHost(HANDLE h, DWORD user, const XSESSION_INFO_T *info, XOVERLAPPED_T *ov) { return xlive_finish(ov, ERROR_SUCCESS, 0); }
 +DWORD WINAPI XSessionWriteStats(HANDLE h, UINT64 xuid, DWORD n, const void *views, XOVERLAPPED_T *ov) { return xlive_finish(ov, ERROR_SUCCESS, 0); }
 +DWORD WINAPI XSessionFlushStats(HANDLE h, XOVERLAPPED_T *ov) { return xlive_finish(ov, ERROR_SUCCESS, 0); }
++
++/* the player takes over a session whose host left: it is announced from here, under a new id */
++DWORD WINAPI XSessionMigrateHost(HANDLE h, DWORD user, XSESSION_INFO_T *info, XOVERLAPPED_T *ov)
++{
++    struct session *s;
++    XNADDR_T me;
++    xlive_get_xnaddr(&me);
++    EnterCriticalSection(&cs);
++    if ((s = get_session(h)))
++    {
++        if (user != 0xfe)   /* XUSER_INDEX_NONE: another player is the new host */
++        {
++            SystemFunction036(&s->info.sessionID, sizeof(s->info.sessionID));
++            s->info.sessionID.ab[0] &= 0x0f;
++            SystemFunction036(&s->info.keyExchangeKey, sizeof(s->info.keyExchangeKey));
++            s->info.hostAddress = me;
++            s->host = TRUE;
++            s->advertised = !s->started;
++            if (info) *info = s->info;
++        }
++        else
++        {
++            s->host = s->advertised = FALSE;
++            if (info) s->info = *info;
++        }
++    }
++    LeaveCriticalSection(&cs);
++    return xlive_finish(ov, s ? ERROR_SUCCESS : ERROR_INVALID_HANDLE, 0);
++}
++
++struct registrant { UINT64 DECLSPEC_ALIGN(8) machine; DWORD trust, nusers; UINT64 *users; };
++struct registration { DWORD count; struct registrant *machines; };
++
++DWORD WINAPI XSessionArbitrationRegister(HANDLE h, DWORD flags, UINT64 nonce, DWORD *cb, struct registration *res, XOVERLAPPED_T *ov)
++{
++    struct registrant *m;
++    DWORD need = sizeof(*res) + 8 + sizeof(*m) + sizeof(UINT64);
++    if (!cb) return ERROR_INVALID_PARAMETER;
++    if (!get_session(h)) return ERROR_INVALID_HANDLE;
++    if (!res || *cb < need) { *cb = need; return ERROR_INSUFFICIENT_BUFFER; }
++    memset(res, 0, need);
++    m = (struct registrant *)(((ULONG_PTR)(res + 1) + 7) & ~(ULONG_PTR)7);
++    res->count = 1;
++    res->machines = m;
++    m->machine = instance_id; m->trust = 1; m->nusers = 1;
++    m->users = (UINT64 *)(m + 1);
++    m->users[0] = xlive_xuid();
++    return xlive_finish(ov, ERROR_SUCCESS, need);
++}
++
++/* the skill of a team: the mean of its players', with the uncertainty of that mean */
++DWORD WINAPI XSessionCalculateSkill(DWORD count, const double *mu, const double *sigma, double *team_mu, double *team_sigma)
++{
++    double m = 0, v = 0;
++    DWORD i;
++    if (!count || !mu || !sigma || !team_mu || !team_sigma) return ERROR_INVALID_PARAMETER;
++    for (i = 0; i < count; i++) { m += mu[i]; v += sigma[i] * sigma[i]; }
++    *team_mu = m / count;
++    *team_sigma = sqrt(v) / count;
++    return ERROR_SUCCESS;
++}
++
++DWORD WINAPI XUserEstimateRankForRatings(DWORD count, const void *queries, DWORD cb, void *res, XOVERLAPPED_T *ov)
++{
++    if (!res || cb < 8) return ERROR_INVALID_PARAMETER;
++    memset(res, 0, 8);   /* no estimates */
++    return xlive_finish(ov, ERROR_SUCCESS, 0);
++}
 +
 +struct local_details
 +{
@@ -1356,15 +2031,20 @@ new file mode 100644
 +{
 +    struct remote *r;
 +    struct search_result *out;
-+    DWORD n = 0, need;
++    struct user_property *prop;
++    struct xlive_ctx *ctx;
++    DWORD n = 0, need, nprops = 0, nctx = 0, i;
 +
 +    EnterCriticalSection(&cs);
 +    LIST_FOR_EACH_ENTRY(r, &remotes, struct remote, entry)
-+        if (r->b.kind == 0 && r->b.title == title_id() && (!only || !memcmp(&r->b.info.sessionID, only, 8)) && (!max || n < max)) n++;
-+    need = sizeof(*hdr) + n * sizeof(*out);
++        if (r->b.kind == 0 && r->b.title == title_id() && (!only || !memcmp(&r->b.info.sessionID, only, 8)) && (!max || n < max))
++        { n++; nprops += r->b.nprops; nctx += r->b.nctx; }
++    need = sizeof(*hdr) + 8 + n * sizeof(*out) + nprops * sizeof(*prop) + nctx * sizeof(*ctx);
 +    if (!hdr || *cb < need) { *cb = need; LeaveCriticalSection(&cs); return ERROR_INSUFFICIENT_BUFFER; }
 +    out = (struct search_result *)(hdr + 1);
 +    hdr->count = 0; hdr->results = out;
++    prop = (struct user_property *)(((ULONG_PTR)(out + n) + 7) & ~(ULONG_PTR)7);
++    ctx = (struct xlive_ctx *)(prop + nprops);
 +    LIST_FOR_EACH_ENTRY(r, &remotes, struct remote, entry)
 +    {
 +        if (r->b.kind != 0 || r->b.title != title_id() || (only && memcmp(&r->b.info.sessionID, only, 8)) || (max && hdr->count >= max)) continue;
@@ -1373,19 +2053,34 @@ new file mode 100644
 +        out[hdr->count].filled_pub = r->b.filled_pub; out[hdr->count].filled_priv = r->b.filled_priv;
 +        out[hdr->count].open_pub = r->b.max_pub - min(r->b.filled_pub, r->b.max_pub);
 +        out[hdr->count].open_priv = r->b.max_priv - min(r->b.filled_priv, r->b.max_priv);
++        out[hdr->count].nprops = r->b.nprops; out[hdr->count].props = prop;
++        out[hdr->count].nctx = r->b.nctx; out[hdr->count].ctx = ctx;
++        for (i = 0; i < r->b.nprops; i++, prop++)
++        {
++            memset(prop, 0, sizeof(*prop));
++            prop->id = r->b.props[i].id; prop->data.type = r->b.props[i].type; prop->data.u.i64 = r->b.props[i].value;
++        }
++        memcpy(ctx, r->b.ctx, r->b.nctx * sizeof(*ctx));
++        ctx += r->b.nctx;
 +        hdr->count++;
 +    }
 +    LeaveCriticalSection(&cs);
 +    return ERROR_SUCCESS;
 +}
 +
-+DWORD WINAPI XSessionSearch(DWORD proc, DWORD user, DWORD max, DWORD users, WORD nprops, WORD nctx, const void *props, const void *ctx,
++DWORD WINAPI XSessionSearchEx(DWORD proc, DWORD user, DWORD max, DWORD users, WORD nprops, WORD nctx, const void *props, const void *ctx,
 +                            DWORD *cb, struct search_header *hdr, XOVERLAPPED_T *ov)
 +{
 +    DWORD r;
 +    if (!cb) return ERROR_INVALID_PARAMETER;
 +    r = fill_search(max, NULL, cb, hdr);
 +    return r ? r : xlive_finish(ov, ERROR_SUCCESS, *cb);
++}
++
++DWORD WINAPI XSessionSearch(DWORD proc, DWORD user, DWORD max, WORD nprops, WORD nctx, const void *props, const void *ctx,
++                            DWORD *cb, struct search_header *hdr, XOVERLAPPED_T *ov)
++{
++    return XSessionSearchEx(proc, user, max, 1, nprops, nctx, props, ctx, cb, hdr, ov);
 +}
 +
 +DWORD WINAPI XSessionSearchByID(XNKID_T id, DWORD user, DWORD *cb, struct search_header *hdr, XOVERLAPPED_T *ov)
@@ -1409,16 +2104,24 @@ new file mode 100644
 +    void *props;
 +};
 +
-+DWORD WINAPI XLocatorServerAdvertise(DWORD user, DWORD type, XNKID_T id, DWORD max_pub, DWORD max_priv, DWORD filled_pub,
++static void fill_locator(struct locator_result *l, const struct beacon *b)
++{
++    l->server_id = b->server_id; l->server_type = b->server_type;
++    l->address = b->info.hostAddress; l->id = b->info.sessionID; l->key = b->info.keyExchangeKey;
++    l->max_pub = b->max_pub; l->max_priv = b->max_priv;
++    l->filled_pub = b->filled_pub; l->filled_priv = b->filled_priv;
++}
++
++DWORD WINAPI XLocatorServerAdvertise(DWORD user, DWORD type, XNKID_T id, XNKEY_T key, DWORD max_pub, DWORD max_priv, DWORD filled_pub,
 +                                     DWORD filled_priv, DWORD nprops, const void *props, XOVERLAPPED_T *ov)
 +{
 +    struct session *s;
 +    XNADDR_T me;
 +    if (!(s = calloc(1, sizeof(*s)))) return ERROR_OUTOFMEMORY;
 +    xlive_get_xnaddr(&me);
-+    s->magic = SESSION_MAGIC; s->host = s->advertised = TRUE; s->kind = 1; s->server_type = type;
++    s->host = s->advertised = TRUE; s->kind = 1; s->server_type = type;
 +    SystemFunction036(&s->server_id, sizeof(s->server_id));
-+    s->info.sessionID = id; s->info.hostAddress = me;
++    s->info.sessionID = id; s->info.keyExchangeKey = key; s->info.hostAddress = me;
 +    s->max_pub = max_pub; s->max_priv = max_priv; s->filled_pub = filled_pub; s->filled_priv = filled_priv;
 +    EnterCriticalSection(&cs);
 +    list_add_tail(&sessions, &s->entry);
@@ -1451,10 +2154,7 @@ new file mode 100644
 +        LIST_FOR_EACH_ENTRY(r, &remotes, struct remote, entry)
 +        {
 +            if (r->b.kind != 1 || r->b.title != title_id()) continue;
-+            list[n].server_id = r->b.server_id; list[n].server_type = r->b.server_type;
-+            list[n].address = r->b.info.hostAddress; list[n].id = r->b.info.sessionID;
-+            list[n].max_pub = r->b.max_pub; list[n].max_priv = r->b.max_priv;
-+            list[n].filled_pub = r->b.filled_pub; list[n].filled_priv = r->b.filled_priv;
++            fill_locator(&list[n], &r->b);
 +            n++;
 +        }
 +    }
@@ -1464,6 +2164,28 @@ new file mode 100644
 +    free(list);
 +    return *out ? ERROR_SUCCESS : ERROR_OUTOFMEMORY;
 +}
++
++DWORD WINAPI XLocatorCreateServerEnumeratorByIDs(DWORD user, DWORD items, DWORD nreq, const DWORD *req, DWORD nids, const UINT64 *ids, DWORD *cb, HANDLE *out)
++{
++    struct locator_result *list;
++    struct remote *r;
++    DWORD n = 0, i;
++    if (!cb || !out || (nids && !ids)) return ERROR_INVALID_PARAMETER;
++    if (!(list = calloc(max(nids, 1), sizeof(*list)))) return ERROR_OUTOFMEMORY;
++    EnterCriticalSection(&cs);
++    for (i = 0; i < nids; i++)
++        LIST_FOR_EACH_ENTRY(r, &remotes, struct remote, entry)
++            if (r->b.kind == 1 && r->b.title == title_id() && r->b.server_id == ids[i]) { fill_locator(&list[n++], &r->b); break; }
++    LeaveCriticalSection(&cs);
++    *cb = max(items, 1) * sizeof(*list);
++    *out = xlive_make_enum(sizeof(*list), n, list);
++    free(list);
++    return *out ? ERROR_SUCCESS : ERROR_OUTOFMEMORY;
++}
++
++DWORD WINAPI XLocatorGetServiceProperty(DWORD user, DWORD count, void *props, XOVERLAPPED_T *ov) { return xlive_finish(ov, ERROR_NOT_FOUND, 0); }
++DWORD WINAPI XLocatorServiceInitialize(void *info, HANDLE *service) { if (service) *service = (HANDLE)1; return ERROR_SUCCESS; }
++DWORD WINAPI XLocatorServiceUnInitialize(HANDLE service) { return ERROR_SUCCESS; }
 +
 +DWORD WINAPI XLocatorCreateKey(XNKID_T *id, XNKEY_T *key)
 +{
@@ -1475,21 +2197,19 @@ diff --git a/dlls/xlive/xlive.spec b/dlls/xlive/xlive.spec
 new file mode 100644
 --- /dev/null
 +++ b/dlls/xlive/xlive.spec
-@@ -0,0 +1,255 @@
-+# Games for Windows Live (xlive.dll 3.4.18, 2010; 3.5.95 of 2014 adds 5370 and 5371 and agrees on every other ordinal) exports 246 functions by ordinal only. The set of ordinals and each
-+# one's number of arguments (for most; marked below) come from xlive.dll. Their NAMES are not
-+# in it: they are fitted to the argument counts, so a name that is wrong makes a game call the
-+# wrong function. The ones not named here are stubs (Unknown<ordinal>) that take the right number of arguments and return
-+# 0. The arguments of the entries whose real code starts with a jump (26-34, 37-40, 5294) could not be read: 1 is assumed.
-+# Correct this file only; nothing else in the DLL depends on the ordinals.
+@@ -0,0 +1,253 @@
++# Games for Windows Live exports its functions by ordinal only: these are the ordinals of xlive.dll 3.4.18 (2010) and the
++# two (5370, 5371) that 3.5.95 (2014) adds. The number of arguments of each is that of the
++# Windows DLL. Those whose purpose is not known are named Unknown and
++# fail when they are called.
 +
 +1 stdcall XWSAStartup(long ptr) ws2_32.WSAStartup
 +2 stdcall XWSACleanup() ws2_32.WSACleanup
-+3 stdcall XSocketCreate(long long long) ws2_32.socket
++3 stdcall XSocketCreate(long long long)
 +4 stdcall XSocketClose(long) ws2_32.closesocket
 +5 stdcall XSocketShutdown(long long) ws2_32.shutdown
 +6 stdcall XSocketIOCTLSocket(long long ptr) ws2_32.ioctlsocket
-+7 stdcall XSocketSetSockOpt(long long long ptr long) ws2_32.setsockopt
++7 stdcall XSocketSetSockOpt(long long long ptr long)
 +8 stdcall XSocketGetSockOpt(long long long ptr ptr) ws2_32.getsockopt
 +9 stdcall XSocketGetSockName(long ptr ptr) ws2_32.getsockname
 +10 stdcall XSocketGetPeerName(long ptr ptr) ws2_32.getpeername
@@ -1498,8 +2218,8 @@ new file mode 100644
 +13 stdcall XSocketListen(long long) ws2_32.listen
 +14 stdcall XSocketAccept(long ptr ptr) ws2_32.accept
 +15 stdcall XSocketSelect(long ptr ptr ptr ptr) ws2_32.select
-+16 stdcall -noname Unknown16(long long long long long) xlive_stub5
-+17 stdcall -noname Unknown17(long) xlive_stub1
++16 stdcall XSocketWSAGetOverlappedResult(long ptr ptr long ptr) ws2_32.WSAGetOverlappedResult
++17 stdcall XSocketWSACancelOverlappedIO(long)
 +18 stdcall XSocketRecv(long ptr long long) ws2_32.recv
 +19 stdcall XSocketWSARecv(long ptr long ptr ptr ptr ptr) ws2_32.WSARecv
 +20 stdcall XSocketRecvFrom(long ptr long long ptr ptr) ws2_32.recvfrom
@@ -1508,20 +2228,20 @@ new file mode 100644
 +23 stdcall XSocketWSASend(long ptr long ptr long ptr ptr) ws2_32.WSASend
 +24 stdcall XSocketSendTo(long ptr long long ptr long) ws2_32.sendto
 +25 stdcall XSocketWSASendTo(long ptr long ptr long ptr long ptr ptr) ws2_32.WSASendTo
-+26 stdcall -noname Unknown26(long) xlive_stub1
-+27 stdcall -noname Unknown27(long) xlive_stub1
-+28 stdcall -noname Unknown28(long) xlive_stub1
-+29 stdcall -noname Unknown29(long) xlive_stub1
-+30 stdcall -noname Unknown30(long) xlive_stub1
-+31 stdcall -noname Unknown31(long) xlive_stub1
-+32 stdcall -noname Unknown32(long) xlive_stub1
-+33 stdcall -noname Unknown33(long) xlive_stub1
-+34 stdcall -noname Unknown34(long) xlive_stub1
-+35 stdcall -noname Unknown35(long long long) xlive_stub3
-+37 stdcall -noname Unknown37(long) xlive_stub1
-+38 stdcall -noname Unknown38(long) xlive_stub1
-+39 stdcall -noname Unknown39(long) xlive_stub1
-+40 stdcall -noname Unknown40(long) xlive_stub1
++26 stdcall XSocketInet_Addr(str) ws2_32.inet_addr
++27 stdcall XSocketWSAGetLastError() ws2_32.WSAGetLastError
++28 stdcall XSocketWSASetLastError(long) ws2_32.WSASetLastError
++29 stdcall XSocketWSACreateEvent() ws2_32.WSACreateEvent
++30 stdcall XSocketWSACloseEvent(long) ws2_32.WSACloseEvent
++31 stdcall XSocketWSASetEvent(long) ws2_32.WSASetEvent
++32 stdcall XSocketWSAResetEvent(long) ws2_32.WSAResetEvent
++33 stdcall XSocketWSAWaitForMultipleEvents(long ptr long long long) ws2_32.WSAWaitForMultipleEvents
++34 stdcall XSocketFDIsSet(long ptr) ws2_32.__WSAFDIsSet
++35 stdcall XSocketWSAEventSelect(long long long) ws2_32.WSAEventSelect
++37 stdcall XSocketHTONL(long) ws2_32.htonl
++38 stdcall XSocketHTONS(long) ws2_32.htons
++39 stdcall XSocketNTOHL(long) ws2_32.ntohl
++40 stdcall XSocketNTOHS(long) ws2_32.ntohs
 +51 stdcall XNetStartup(ptr)
 +52 stdcall XNetCleanup()
 +53 stdcall XNetRandom(ptr long)
@@ -1552,18 +2272,18 @@ new file mode 100644
 +82 stdcall XNetGetXnAddrPlatform(ptr ptr)
 +83 stdcall XNetGetSystemLinkPort(ptr)
 +84 stdcall XNetSetSystemLinkPort(long)
-+472 stdcall -noname Unknown472(long long long) xlive_stub3
-+473 stdcall -noname Unknown473(long long long) xlive_stub3
-+474 stdcall -noname Unknown474(long long long long long) xlive_stub5
-+476 stdcall -noname Unknown476(long long long long long) xlive_stub5
-+477 stdcall -noname Unknown477() xlive_stub0
-+478 stdcall -noname Unknown478() xlive_stub0
-+479 stdcall -noname Unknown479(long long) xlive_stub2
++472 stdcall XCustomSetAction(long wstr long)
++473 stdcall XCustomGetLastActionPress(ptr ptr ptr)
++474 stdcall XCustomSetDynamicActions(long int64 ptr long)
++476 stdcall XCustomGetLastActionPressEx(ptr ptr ptr ptr ptr)
++477 stdcall XCustomRegisterDynamicActions()
++478 stdcall XCustomUnregisterDynamicActions()
++479 stdcall XCustomGetCurrentGamercard(ptr ptr)
 +651 stdcall XNotifyGetNext(long long ptr ptr)
 +652 stdcall XNotifyPositionUI(long)
 +653 stdcall XNotifyDelayUI(long)
-+1082 stdcall -noname Unknown1082(long) xlive_stub1
-+1083 stdcall -noname Unknown1083(long long long) xlive_stub3
++1082 stdcall XGetOverlappedExtendedError(ptr)
++1083 stdcall XGetOverlappedResult(ptr ptr long)
 +5000 stdcall XLiveInitialize(ptr)
 +5001 stdcall XLiveInput(ptr)
 +5002 stdcall XLiveRender()
@@ -1572,162 +2292,162 @@ new file mode 100644
 +5006 stdcall XLiveOnDestroyDevice()
 +5007 stdcall XLiveOnResetDevice(ptr)
 +5008 stdcall XHVCreateEngine(ptr ptr ptr)
-+5010 stdcall -noname Unknown5010(long long long) xlive_stub3
-+5011 stdcall -noname Unknown5011(long) xlive_stub1
-+5012 stdcall -noname Unknown5012(long long) xlive_stub2
-+5016 stdcall -noname Unknown5016(long long) xlive_stub2
-+5017 stdcall -noname Unknown5017(long) xlive_stub1
-+5018 stdcall -noname Unknown5018(long long long) xlive_stub3
-+5019 stdcall -noname Unknown5019(long long long) xlive_stub3
-+5020 stdcall -noname Unknown5020(long long long) xlive_stub3
-+5021 stdcall -noname Unknown5021(long long long) xlive_stub3
-+5022 stdcall -noname Unknown5022(long) xlive_stub1
-+5023 stdcall -noname Unknown5023(long long) xlive_stub2
-+5024 stdcall XGetOverlappedExtendedError(ptr)
-+5025 stdcall XCloseHandle(long)
-+5026 stdcall -noname Unknown5026(long) xlive_stub1
-+5027 stdcall -noname Unknown5027() xlive_stub0
-+5028 stdcall XGetOverlappedResult(ptr ptr long)
-+5029 stdcall XCancelOverlapped(ptr)
++5010 stdcall XLiveRegisterDataSection(wstr ptr long)
++5011 stdcall XLiveUnregisterDataSection(wstr)
++5012 stdcall XLiveUpdateHashes(ptr long)
++5016 stdcall XLivePBufferAllocate(long ptr)
++5017 stdcall XLivePBufferFree(ptr)
++5018 stdcall XLivePBufferGetByte(ptr long ptr)
++5019 stdcall XLivePBufferSetByte(ptr long long)
++5020 stdcall XLivePBufferGetDWORD(ptr long ptr)
++5021 stdcall XLivePBufferSetDWORD(ptr long long)
++5022 stdcall XLiveGetUpdateInformation(ptr)
++5023 stdcall XNetGetCurrentAdapter(ptr ptr)
++5024 stdcall XLiveUpdateSystem(wstr)
++5025 stdcall -noname Unknown5025(long) xlive_stub1
++5026 stdcall XLiveSetSponsorToken(wstr long)
++5027 stdcall XLiveUninstallTitle(long)
++5028 stdcall XLiveLoadLibraryEx(wstr ptr long)
++5029 stdcall XLiveFreeLibrary(long)
 +5030 stdcall XLivePreTranslateMessage(ptr)
 +5031 stdcall XLiveSetDebugLevel(long ptr)
-+5032 stdcall XLiveGetDebugLevel(ptr ptr)
++5032 stdcall XLiveVerifyArcadeLicense(ptr long)
 +5034 stdcall XLiveProtectData(ptr long ptr ptr long)
 +5035 stdcall XLiveUnprotectData(ptr long ptr ptr ptr)
 +5036 stdcall XLiveCreateProtectedDataContext(ptr ptr)
 +5037 stdcall XLiveQueryProtectedDataInformation(long ptr)
 +5038 stdcall XLiveCloseProtectedDataContext(long)
 +5039 stdcall XLiveVerifyDataFile(wstr)
-+5206 stdcall XShowGuideUI(long)
++5206 stdcall XShowMessagesUI(long)
 +5208 stdcall XShowGameInviteUI(long ptr long wstr)
 +5209 stdcall XShowMessageComposeUI(long ptr long wstr)
-+5210 stdcall -noname Unknown5210(long long long) xlive_stub3
-+5212 stdcall -noname Unknown5212(long long long long long long long long long long long long) xlive_stub12
-+5214 stdcall -noname Unknown5214(long long long) xlive_stub3
-+5215 stdcall -noname Unknown5215(long) xlive_stub1
++5210 stdcall XShowFriendRequestUI(long int64)
++5212 stdcall XShowCustomPlayerListUI(long long wstr wstr ptr long ptr long ptr ptr ptr ptr)
++5214 stdcall XShowPlayerReviewUI(long int64)
++5215 stdcall XShowGuideUI(long)
 +5216 stdcall XShowKeyboardUI(long long wstr wstr wstr ptr long ptr)
-+5218 stdcall -noname Unknown5218(long) xlive_stub1
-+5230 stdcall -noname Unknown5230(long long long long long long long long long long long long long long long) xlive_stub15
-+5231 stdcall -noname Unknown5231(long long) xlive_stub2
-+5233 stdcall -noname Unknown5233(long long long long) xlive_stub4
-+5234 stdcall -noname Unknown5234(long long long long long long long long long long) xlive_stub10
-+5235 stdcall -noname Unknown5235(long long long long long long long long) xlive_stub8
-+5236 stdcall -noname Unknown5236(long long) xlive_stub2
-+5237 stdcall -noname Unknown5237(long) xlive_stub1
-+5238 stdcall -noname Unknown5238(long long) xlive_stub2
-+5250 stdcall -noname Unknown5250(long) xlive_stub1
-+5251 stdcall -noname Unknown5251(long) xlive_stub1
-+5252 stdcall -noname Unknown5252(long long long) xlive_stub3
-+5254 stdcall -noname Unknown5254(long) xlive_stub1
-+5255 stdcall -noname Unknown5255(long long long long long) xlive_stub5
-+5256 stdcall -noname Unknown5256() xlive_stub0
-+5257 stdcall -noname Unknown5257(long long long long) xlive_stub4
-+5258 stdcall -noname Unknown5258(long) xlive_stub1
-+5259 stdcall -noname Unknown5259() xlive_stub0
-+5260 stdcall XUserGetXUID(long ptr)
-+5261 stdcall -noname Unknown5261(long long) xlive_stub2
++5218 stdcall XShowArcadeUI(long)
++5230 stdcall XLocatorServerAdvertise(long long int64 int64 int64 long long long long long ptr ptr)
++5231 stdcall XLocatorServerUnAdvertise(long ptr)
++5233 stdcall XLocatorGetServiceProperty(long long ptr ptr)
++5234 stdcall XLocatorCreateServerEnumerator(long long long ptr long ptr long ptr ptr ptr)
++5235 stdcall XLocatorCreateServerEnumeratorByIDs(long long long ptr long ptr ptr ptr)
++5236 stdcall XLocatorServiceInitialize(ptr ptr)
++5237 stdcall XLocatorServiceUnInitialize(long)
++5238 stdcall XLocatorCreateKey(ptr ptr)
++5250 stdcall XShowAchievementsUI(long)
++5251 stdcall XCloseHandle(long)
++5252 stdcall XShowGamerCardUI(long int64)
++5254 stdcall XCancelOverlapped(ptr)
++5255 stdcall XEnumerateBack(long ptr long ptr ptr)
++5256 stdcall XEnumerate(long ptr long ptr ptr)
++5257 stdcall XLiveManageCredentials(wstr wstr long ptr)
++5258 stdcall XLiveSignout(ptr)
++5259 stdcall XLiveSignin(wstr wstr long ptr)
++5260 stdcall XShowSigninUI(long long)
++5261 stdcall XUserGetXUID(long ptr)
 +5262 stdcall XUserGetSigninState(long)
 +5263 stdcall XUserGetName(long ptr long)
-+5264 stdcall -noname Unknown5264(long) xlive_stub1
++5264 stdcall XUserAreUsersFriends(long ptr long ptr ptr)
 +5265 stdcall XUserCheckPrivilege(long long ptr)
-+5266 stdcall -noname Unknown5266(long long long long long long long long long) xlive_stub9
++5266 stdcall XShowMessageBoxUI(long wstr wstr long ptr long long ptr ptr)
 +5267 stdcall XUserGetSigninInfo(long long ptr)
-+5270 stdcall -noname Unknown5270(long long) xlive_stub2
-+5271 stdcall -noname Unknown5271(long) xlive_stub1
-+5273 stdcall -noname Unknown5273(long long long long long long) xlive_stub6
-+5274 stdcall XUserWriteProfileSettings(long long ptr ptr)
-+5275 stdcall -noname Unknown5275(long) xlive_stub1
-+5276 stdcall -noname Unknown5276(long long long long) xlive_stub4
-+5277 stdcall XUserWriteAchievements(long ptr ptr)
-+5278 stdcall -noname Unknown5278() xlive_stub0
-+5279 stdcall XUserReadProfileSettings(long long long ptr ptr ptr ptr)
++5270 stdcall XNotifyCreateListener(int64)
++5271 stdcall XShowPlayersUI(long)
++5273 stdcall XUserReadGamerpictureByKey(ptr long ptr long long ptr)
++5274 stdcall XUserAwardGamerPicture(long long long ptr)
++5275 stdcall XShowFriendsUI(long)
++5276 stdcall XUserSetProperty(long long long ptr)
++5277 stdcall XUserSetContext(long long long)
++5278 stdcall XUserWriteAchievements(long ptr ptr)
++5279 stdcall XUserReadAchievementPicture(long long long ptr long long ptr)
 +5280 stdcall XUserCreateAchievementEnumerator(long long int64 long long long ptr ptr)
 +5281 stdcall XUserReadStats(long long ptr long ptr ptr ptr ptr)
-+5282 stdcall -noname Unknown5282(long long long long long long) xlive_stub6
-+5284 stdcall -noname Unknown5284(long long long long long long long) xlive_stub7
-+5285 stdcall -noname Unknown5285(long long long long long long long long) xlive_stub8
-+5286 stdcall -noname Unknown5286(long long long long long long long long) xlive_stub8
++5282 stdcall XUserReadGamerPicture(long long ptr long long ptr)
++5284 stdcall XUserCreateStatsEnumeratorByRank(long long long long ptr ptr ptr)
++5285 stdcall XUserCreateStatsEnumeratorByRating(long int64 long long ptr ptr ptr)
++5286 stdcall XUserCreateStatsEnumeratorByXuid(long int64 long long ptr ptr ptr)
 +5287 stdcall -noname Unknown5287(long long long) xlive_stub3
 +5288 stdcall -noname Unknown5288(long long long long) xlive_stub4
 +5289 stdcall -noname Unknown5289(long long long) xlive_stub3
 +5290 stdcall -noname Unknown5290(long) xlive_stub1
 +5291 stdcall -noname Unknown5291(long long) xlive_stub2
-+5292 stdcall -noname Unknown5292(long long long long) xlive_stub4
-+5293 stdcall -noname Unknown5293(long long long long long) xlive_stub5
-+5294 stdcall -noname Unknown5294(long) xlive_stub1
-+5295 stdcall -noname Unknown5295(long long long long) xlive_stub4
-+5296 stdcall -noname Unknown5296(long) xlive_stub1
++5292 stdcall XUserSetContextEx(long long long ptr)
++5293 stdcall XUserSetPropertyEx(long long long ptr ptr)
++5294 stdcall XLivePBufferGetByteArray(ptr long ptr long)
++5295 stdcall XLivePBufferSetByteArray(ptr long ptr long)
++5296 stdcall XLiveGetLocalOnlinePort(ptr)
 +5297 stdcall XLiveInitializeEx(ptr long)
-+5298 stdcall -noname Unknown5298(long) xlive_stub1
++5298 stdcall XLiveGetGuideKey(ptr)
 +5299 stdcall -noname Unknown5299(long) xlive_stub1
 +5300 stdcall XSessionCreate(long long long long ptr ptr ptr ptr)
 +5303 stdcall XStringVerify(long str long ptr ptr ptr ptr)
-+5304 stdcall -noname Unknown5304(long long long long) xlive_stub4
-+5305 stdcall -noname Unknown5305(long long long long long) xlive_stub5
-+5306 stdcall -noname Unknown5306(long long long long long long long) xlive_stub7
-+5307 stdcall -noname Unknown5307(long long long long) xlive_stub4
-+5308 stdcall -noname Unknown5308(long long long) xlive_stub3
-+5309 stdcall -noname Unknown5309(long long long long long long long long) xlive_stub8
-+5310 stdcall -noname Unknown5310() xlive_stub0
-+5311 stdcall -noname Unknown5311() xlive_stub0
-+5312 stdcall XEnumerate(long ptr long ptr ptr)
-+5313 stdcall -noname Unknown5313(long) xlive_stub1
-+5314 stdcall -noname Unknown5314(long long long long) xlive_stub4
-+5315 stdcall -noname Unknown5315(long long) xlive_stub2
-+5316 stdcall -noname Unknown5316(long long long long long) xlive_stub5
-+5317 stdcall -noname Unknown5317() xlive_stub0
-+5318 stdcall -noname Unknown5318(long long long) xlive_stub3
-+5319 stdcall XSessionSearch(long long long long long long ptr ptr ptr ptr ptr)
-+5320 stdcall -noname Unknown5320(long long long long long long) xlive_stub6
-+5321 stdcall -noname Unknown5321(long long long long long long long long long long) xlive_stub10
-+5322 stdcall -noname Unknown5322(long long long long long) xlive_stub5
-+5323 stdcall -noname Unknown5323(long long long long) xlive_stub4
-+5324 stdcall -noname Unknown5324() xlive_stub0
-+5325 stdcall -noname Unknown5325(long long long long) xlive_stub4
-+5326 stdcall -noname Unknown5326(long long long long long) xlive_stub5
-+5327 stdcall -noname Unknown5327(long long long long long) xlive_stub5
-+5328 stdcall -noname Unknown5328(long long long long) xlive_stub4
-+5329 stdcall -noname Unknown5329(long long) xlive_stub2
-+5330 stdcall -noname Unknown5330(long long) xlive_stub2
-+5331 stdcall -noname Unknown5331(long long long long long long long) xlive_stub7
-+5332 stdcall -noname Unknown5332(long long) xlive_stub2
-+5333 stdcall -noname Unknown5333(long long long long long long long) xlive_stub7
-+5334 stdcall -noname Unknown5334(long long) xlive_stub2
-+5335 stdcall -noname Unknown5335(long long long long) xlive_stub4
-+5336 stdcall -noname Unknown5336(long long long long) xlive_stub4
-+5337 stdcall -noname Unknown5337(long long long long) xlive_stub4
-+5338 stdcall -noname Unknown5338(long long long) xlive_stub3
-+5339 stdcall -noname Unknown5339(long long long long long long long long long) xlive_stub9
-+5340 stdcall -noname Unknown5340(long long long long long long long) xlive_stub7
-+5341 stdcall -noname Unknown5341(long long long) xlive_stub3
-+5342 stdcall -noname Unknown5342(long long long long) xlive_stub4
-+5343 stdcall -noname Unknown5343(long long long long long) xlive_stub5
-+5344 stdcall -noname Unknown5344(long long long long long long long) xlive_stub7
-+5345 stdcall -noname Unknown5345(long long long long long long long) xlive_stub7
-+5346 stdcall -noname Unknown5346(long long long long long) xlive_stub5
-+5347 stdcall -noname Unknown5347(long long long long long) xlive_stub5
-+5348 stdcall -noname Unknown5348(long long long long long long long long long) xlive_stub9
-+5349 stdcall -noname Unknown5349(long long long) xlive_stub3
-+5350 stdcall -noname Unknown5350(long long long long long long long) xlive_stub7
-+5351 stdcall -noname Unknown5351(long long long) xlive_stub3
-+5352 stdcall -noname Unknown5352(long long long) xlive_stub3
-+5354 stdcall -noname Unknown5354(long long) xlive_stub2
-+5355 stdcall -noname Unknown5355(long long long long) xlive_stub4
-+5356 stdcall -noname Unknown5356(long long long long) xlive_stub4
-+5357 stdcall -noname Unknown5357(long long long long) xlive_stub4
-+5358 stdcall -noname Unknown5358(long long long) xlive_stub3
++5304 stdcall XStorageUploadFromMemoryGetProgress(ptr ptr ptr ptr)
++5305 stdcall XStorageUploadFromMemory(long wstr long ptr ptr)
++5306 stdcall XStorageEnumerate(long wstr long long long ptr ptr)
++5307 stdcall XStorageDownloadToMemoryGetProgress(ptr ptr ptr ptr)
++5308 stdcall XStorageDelete(long wstr ptr)
++5309 stdcall XStorageBuildServerPathByXuid(int64 long ptr long wstr ptr ptr)
++5310 stdcall XOnlineStartup()
++5311 stdcall XOnlineCleanup()
++5312 stdcall XFriendsCreateEnumerator(long long long ptr ptr)
++5313 stdcall XPresenceInitialize(long)
++5314 stdcall XUserMuteListQuery(long int64 ptr)
++5315 stdcall XInviteGetAcceptedInfo(long ptr)
++5316 stdcall XInviteSend(long long ptr wstr ptr)
++5317 stdcall XSessionWriteStats(long int64 long ptr ptr)
++5318 stdcall XSessionStart(long long ptr)
++5319 stdcall XSessionSearchEx(long long long long long long ptr ptr ptr ptr ptr)
++5320 stdcall XSessionSearchByID(int64 long ptr ptr ptr)
++5321 stdcall XSessionSearch(long long long long long ptr ptr ptr ptr ptr)
++5322 stdcall XSessionModify(long long long long ptr)
++5323 stdcall XSessionMigrateHost(long long ptr ptr)
++5324 stdcall XOnlineGetNatType()
++5325 stdcall XSessionLeaveLocal(long long ptr ptr)
++5326 stdcall XSessionJoinRemote(long long ptr ptr ptr)
++5327 stdcall XSessionJoinLocal(long long ptr ptr ptr)
++5328 stdcall XSessionGetDetails(long ptr ptr ptr)
++5329 stdcall XSessionFlushStats(long ptr)
++5330 stdcall XSessionDelete(long ptr)
++5331 stdcall XUserReadProfileSettings(long long long ptr ptr ptr ptr)
++5332 stdcall XSessionEnd(long ptr)
++5333 stdcall XSessionArbitrationRegister(long long int64 ptr ptr ptr)
++5334 stdcall XOnlineGetServiceInfo(long ptr)
++5335 stdcall XTitleServerCreateEnumerator(str long ptr ptr)
++5336 stdcall XSessionLeaveRemote(long long ptr ptr)
++5337 stdcall XUserWriteProfileSettings(long long ptr ptr)
++5338 stdcall XPresenceSubscribe(long long ptr)
++5339 stdcall XUserReadProfileSettingsByXuid(long long long ptr long ptr ptr ptr ptr)
++5340 stdcall XPresenceCreateEnumerator(long long ptr long long ptr ptr)
++5341 stdcall XPresenceUnsubscribe(long long ptr)
++5342 stdcall XSessionModifySkill(long long ptr ptr)
++5343 stdcall XSessionCalculateSkill(long ptr ptr ptr ptr)
++5344 stdcall XStorageBuildServerPath(long long ptr long wstr ptr ptr)
++5345 stdcall XStorageDownloadToMemory(long wstr long ptr long ptr ptr)
++5346 stdcall XUserEstimateRankForRatings(long ptr long ptr ptr)
++5347 stdcall XLiveProtectedLoadLibrary(long ptr wstr long ptr)
++5348 stdcall XLiveProtectedCreateFile(long ptr wstr long long ptr long long ptr)
++5349 stdcall XLiveProtectedVerifyFile(long ptr wstr)
++5350 stdcall XLiveContentCreateAccessHandle(long ptr long ptr long ptr ptr)
++5351 stdcall XLiveContentInstallPackage(ptr wstr ptr)
++5352 stdcall XLiveContentUninstall(ptr ptr ptr)
++5354 stdcall XLiveContentVerifyInstalledPackage(ptr ptr)
++5355 stdcall XLiveContentGetPath(long ptr ptr ptr)
++5356 stdcall XLiveContentGetDisplayName(long ptr ptr ptr)
++5357 stdcall XLiveContentGetThumbnail(long ptr ptr ptr)
++5358 stdcall XLiveContentInstallLicense(ptr wstr ptr)
 +5359 stdcall -noname Unknown5359(long) xlive_stub1
-+5360 stdcall -noname Unknown5360(long long long long) xlive_stub4
-+5361 stdcall -noname Unknown5361(long long long long long long) xlive_stub6
-+5362 stdcall -noname Unknown5362(long long) xlive_stub2
++5360 stdcall XLiveContentCreateEnumerator(long ptr ptr ptr)
++5361 stdcall XLiveContentRetrieveOffersByDate(long long ptr ptr ptr ptr)
++5362 stdcall XLiveMarketplaceDoesContentIdMatch(ptr ptr)
 +5363 stdcall -noname Unknown5363(long long long long) xlive_stub4
-+5365 stdcall -noname Unknown5365(long long long long long) xlive_stub5
-+5366 stdcall -noname Unknown5366(long long long long long long) xlive_stub6
-+5367 stdcall -noname Unknown5367(long long long long long) xlive_stub5
-+5372 stdcall -noname Unknown5372(long long long long long long) xlive_stub6
++5365 stdcall XShowMarketplaceUI(long long int64 long)
++5366 stdcall XShowMarketplaceDownloadItemsUI(long long ptr long ptr ptr)
++5367 stdcall XContentGetMarketplaceCounts(long long long ptr ptr)
++5370 stdcall XMarketplaceConsumeAssets(long long ptr ptr)
++5371 stdcall XMarketplaceCreateAssetEnumerator(long long ptr ptr)
++5372 stdcall XMarketplaceCreateOfferEnumerator(long long long long ptr ptr)
 +5374 stdcall -noname Unknown5374(long long long long) xlive_stub4
 +5375 stdcall -noname Unknown5375(long long long long long) xlive_stub5
 +5376 stdcall -noname Unknown5376(long long long long long long) xlive_stub6
 +5377 stdcall -noname Unknown5377(long long long long long long long) xlive_stub7
-+5370 stdcall -noname Unknown5370(long long long long) xlive_stub4
-+5371 stdcall -noname Unknown5371(long long long long) xlive_stub4
