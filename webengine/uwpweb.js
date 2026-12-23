@@ -207,7 +207,7 @@ class Page {
     c.on('paint', (event, dirty, image) => this.painted(dirty, image));
     c.on('did-start-navigation', d => {
       if (this.quiet || d.isSameDocument) return;
-      if (d.isMainFrame) { this.navigation++; this.loading = true; this.failed = false; this.asked = null; }
+      if (d.isMainFrame) { this.navigation++; this.going = false; this.loading = true; this.failed = false; this.asked = null; }
       /* about:, data: and blob: pages make no request that could be held: the app is told, but can't refuse */
       if (/^(about|data|blob|javascript):/i.test(d.url)) this.channel.post(E.NAV_STARTING, w => info(w, d.url, !d.isMainFrame).u32(0).u32(0));
     });
@@ -326,12 +326,21 @@ class Page {
     /* a phone's apps signed in there: Microsoft's account servers are never contacted */
     if (this.phone && /^https?:\/\/([^/?#]*@)?login\.live\.com\.?([:/?#]|$)/i.test(d.url)) { callback({ cancel: true }); return; }
     if (this.quiet || (d.resourceType !== 'mainFrame' && !frame)) { callback({}); return; }
+    const navigation = this.navigation;
     this.channel.call(E.NAV_STARTING, w => w.str(this.url(d.url)).u32(frame ? 1 : 0).u32(this.navigation).u32(this.gesture ? 1 : 0).u32(this.asked === d.id ? 1 : 0)).then(({ status }) => {
       if (!frame) this.asked = d.id;     // asked again: redirected
       if (status !== S_FALSE) { callback({}); return; }
-      if (!frame) { this.stopped = d.url; this.loading = false; this.contents.stop(); }
+      if (!frame) this.refused(d, navigation);
       callback({ cancel: true });
     });
+  }
+
+  /* stop() ends whatever is loading: when the app went on to another page before it refused this one, that is the other page */
+  refused(d, navigation) {
+    if (this.navigation !== navigation || this.going) return;
+    this.stopped = d.url;
+    this.loading = false;
+    this.contents.stop();
   }
 
   /* ---- pictures: written to the shared memory, two at a time, the app says when it has drawn one ---- */
@@ -738,6 +747,7 @@ class Page {
       options.postData = [{ type: 'rawData', bytes: body }];
       if (!/^content-type:/im.test(headers)) options.extraHeaders = `${options.extraHeaders ? options.extraHeaders + '\n' : ''}Content-Type: application/x-www-form-urlencoded`;
     }
+    this.going = true;      // until it starts, which may wait for the old page's "leave?"
     return this.contents.loadURL(url, options).catch(() => {});    // told by did-fail-load
   }
 

@@ -323,10 +323,11 @@ class Page extends uwpweb.Page {
     if (sub) this.navs.set(id, ++this.lastNav);
     const headers = [['User-Agent', this.agent], ['Accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8'], ['Upgrade-Insecure-Requests', '1'], ...(d.referrer ? [['Referer', d.referrer]] : [])];
     const given = headers.map(([k, v]) => `${k}: ${v}`).join('\r\n');
+    const navigation = this.navigation;
     this.channel.call(Y.NAV_STARTING, w => w.str(this.url(d.url)).u32(id).u32(sub ? this.navs.get(id) : this.navigation).u32(this.gesture ? 1 : 0).u32(this.asked === d.id ? 1 : 0).u32(this.kind).str(given)).then(({ status, r }) => {
-      if (!sub) { this.asked = d.id; this.kind = 2; }
+      if (!sub && this.navigation === navigation) { this.asked = d.id; this.kind = 2; }
       if (status === S_FALSE) {
-        if (!sub) { this.stopped = d.url; this.loading = false; this.contents.stop(); this.channel.post(uwpweb.E.COMPLETED, w => w.str(this.url(d.url)).u32(0).u32(this.navigation).u32(0).u32(0x80004004)); }
+        if (!sub) { this.refused(d, navigation); this.channel.post(uwpweb.E.COMPLETED, w => w.str(this.url(d.url)).u32(0).u32(navigation).u32(0).u32(0x80004004)); }
         callback({ cancel: true });
         return;
       }

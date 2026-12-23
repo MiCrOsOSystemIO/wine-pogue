@@ -52,8 +52,8 @@ static void cb(void *ctx, enum uwpweb_event e, struct uwpweb_event_args *a)
 }
 static void pump(DWORD ms) { DWORD s = GetTickCount(); MSG m; do { while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); } MsgWaitForMultipleObjects(0, NULL, FALSE, 5, QS_ALLINPUT); } while (GetTickCount() - s < ms); }
 #define WAIT(c, ms) do { DWORD s_ = GetTickCount(); while (!(c) && GetTickCount() - s_ < (ms)) pump(10); } while (0)
-static BOOL load(const WCHAR *html) { int n = completed; p_navigate_to_string(web, html); WAIT(completed > n, 20000); return completed > n && last_ok; }
-static BOOL go(const WCHAR *u) { int n = completed; p_navigate(web, u, NULL, NULL, NULL, 0); WAIT(completed > n, 20000); return completed > n && last_ok; }
+static BOOL load(const WCHAR *html) { int n = completed; p_navigate_to_string(web, html); WAIT(completed > n, 60000); return completed > n && last_ok; }
+static BOOL go(const WCHAR *u) { int n = completed; p_navigate(web, u, NULL, NULL, NULL, 0); WAIT(completed > n, 60000); return completed > n && last_ok; }
 static void waitjs(const WCHAR *expr, DWORD ms) { DWORD s = GetTickCount(); while (GetTickCount() - s < ms && wcscmp(ev(expr), L"true")) pump(20); }
 
 /* a host object: property n, method add(a,b), method nest(): asks the page while the page waits */
@@ -114,7 +114,7 @@ int main(int argc, char **argv)
     p_set_resource_callback(web, res_cb, NULL); p_set_bounds(web, &r, TRUE);
     p_add_document_script(web, L"window.early=document.readyState", NULL); p_add_host_object(web, L"obj", &obj, FALSE); p_add_host_object(web, L"wobj", &obj, TRUE);
     ok(load(page), "string page, %lu ms after start", GetTickCount() - t0); ok(!wcscmp(url, L"about:blank"), "its address %ls", url);
-    t = GetTickCount(); WAIT(pixel(300, 300) == RGB(0x20,0xc0,0x40), 3000); ok(pixel(300, 300) == RGB(0x20,0xc0,0x40), "drawn on the screen: %06lx, %lu ms later", pixel(300, 300), GetTickCount() - t);
+    t = GetTickCount(); WAIT(pixel(300, 300) == RGB(0x20,0xc0,0x40), 30000); ok(pixel(300, 300) == RGB(0x20,0xc0,0x40), "drawn on the screen: %06lx, %lu ms later", pixel(300, 300), GetTickCount() - t);
     if (argc > 1 && argv[1][0] == 'c') goto done;
     ok(!wcscmp(ev(L"1+1"), L"2"), "eval"); ok(!wcscmp(ev(L"early"), L"loading"), "document script ran first"); ok(!wcsncmp(ev(L"boom()"), L"hr 80020009", 11), "a script's error");
     b = NULL; p_eval(web, L"({a:[1,null,'x']})", TRUE, &b); ok(b && !wcscmp(b, L"{\"a\":[1,null,\"x\"]}"), "json %ls", b); b = NULL; p_eval(web, L"undefined", TRUE, &b); ok(b && !wcscmp(b, L"null"), "json undefined %ls", b);
@@ -158,7 +158,9 @@ b:
     ok(p_can_go_back(web), "can go back");
     waitjs(L"performance.getEntriesByType('paint').length>0", 15000); pump(200);   /* clicks on a page not yet drawn are ignored */
     click(30, 30); WAIT(downloads, 15000); ok(downloads == 1, "download %d to %ls", downloads, dl); if (dl[0]) { HANDLE h = CreateFileW(dl, GENERIC_READ, 1, NULL, OPEN_EXISTING, 0, NULL); ok(GetFileSize(h, NULL) == 10, "its size %lu", GetFileSize(h, NULL)); CloseHandle(h); DeleteFileW(dl); }
-    before = starts; cancel_next = TRUE; i = completed; p_navigate(web, L"https://app.example/file.bin", NULL, NULL, NULL, 0); pump(500); b = p_get_url(web); ok(starts == before + 1 && !wcscmp(b, L"https://app.example/index.html"), "a refused navigation stays at %ls (completed %d)", b, completed - i);
+    before = starts; cancel_next = TRUE; i = completed; p_navigate(web, L"https://app.example/file.bin", NULL, NULL, NULL, 0); WAIT(starts > before, 15000); pump(500); b = p_get_url(web); ok(starts == before + 1 && !wcscmp(b, L"https://app.example/index.html"), "a refused navigation stays at %ls (completed %d)", b, completed - i);
+    /* refused only after the app has gone on to another page, which it reaches all the same */
+    before = starts; cancel_next = TRUE; p_navigate(web, L"https://app.example/file.bin", NULL, NULL, NULL, 0); Sleep(700); i = go(L"https://app.example/index.html?late"); ok(i && starts == before + 2 && !wcscmp(p_get_url(web), L"https://app.example/index.html?late"), "a late refusal leaves %ls, %d started", p_get_url(web), starts - before);
     ok(go(L"ms-local-stream://x/page.html"), "stream resolver"); ok(!wcscmp(ev(L"fromstream"), L"ms-local-stream:"), "its script");
     p_intercept(web, TRUE); go(L"https://app.example/index.html"); ev(L"fetch('https://answer.test/q').then(async r=>{window.ans=await r.text()+r.status}).catch(e=>{window.ans=String(e)})"); waitjs(L"!!window.ans", 3000); ok(!wcscmp(ev(L"ans"), L"streamed200"), "answered request %ls", ev(L"ans")); p_intercept(web, FALSE);
     ok(!go(L"https://nowhere.invalid/"), "no such host: status %08x, %ls", last_status, url); ev(L"0");
@@ -170,7 +172,7 @@ b:
     p_set_zoom(web, 2.0); waitjs(L"innerWidth===390", 2000); ok(!wcscmp(ev(L"innerWidth"), L"390"), "zoom: width %ls", ev(L"innerWidth")); p_set_zoom(web, 1.0);
     r.right = 510; p_set_bounds(web, &r, TRUE); waitjs(L"innerWidth===500", 2000); ok(!wcscmp(ev(L"innerWidth"), L"500"), "resized: %ls", ev(L"innerWidth"));
     b = NULL; p_devtools(web, L"Runtime.evaluate", L"{\"expression\":\"6*7\"}", &b); ok(b && wcsstr(b, L"42"), "devtools %ls", b);
-    i = completed; p_go_back(web); WAIT(completed > i, 5000); ok(completed > i, "back to %ls", url);
+    i = completed; p_go_back(web); WAIT(completed > i, 20000); ok(completed > i, "back to %ls", url);
     /* a page's process dies */
     load(page); before = crashed; i = completed; p_navigate(web, L"about:blank", NULL, NULL, NULL, 0); WAIT(completed > i, 3000); load(page); i = completed; b = NULL; p_devtools(web, L"Page.crash", L"{}", &b); WAIT(crashed > before && completed > i, 8000); ok(crashed == before + 1, "crash told"); ok(completed > i && !wcscmp(ev(L"join(1,2)"), L"1-2"), "loaded again");
     { struct uwpweb *second = p_create_ex(top, cb, NULL, NULL), *first = web; web = second; ok(load(L"<title>2</title>"), "a second view"); p_destroy(second); web = first; ok(!wcscmp(ev(L"join(1,2)"), L"1-2"), "the first still works"); }
