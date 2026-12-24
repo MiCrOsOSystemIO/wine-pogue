@@ -2,12 +2,15 @@ Subject: pogueoverlay, winepad, user32, ddraw, winex11.drv: The title bar slides
 
 A full screen game had no way to be closed or minimised with the mouse, unless it was a Store app or a GDK game. The
 in-game menu's process now has their title bar for every program: when a free, visible pointer rests at the very top of
-the screen the bar slides down, with buttons for the menu, minimise and close, and it goes when the pointer leaves it.
+the screen a small handle shows in the middle of that edge, and when the pointer goes down onto it the bar slides down,
+with buttons for the menu, minimise and close. It goes when the pointer leaves it. A strategy game scrolls while the
+pointer is held at the edge: that alone doesn't bring the bar, and the handle lets every click through to the game.
 It is a window of its own above the game, hidden the rest of the time, so nothing is added to the game's process or its
 drawing. It stays away while the pointer is hidden or confined: user32's ClipCursor marks the window that asked for it,
 and ddraw's own clipping for exclusive mode goes past that.
 
-In gamescope the bar is an overlay that takes the pointer and leaves the game the keyboard. gamescope shows one overlay
+In gamescope the bar is an overlay that takes the pointer and leaves the game the keyboard, and the handle one that takes
+neither. gamescope shows one overlay
 and goes on showing an unmapped one's last picture, so the bar is drawn transparent before it goes, and gives up being
 the overlay for the menu to show.
 
@@ -188,9 +191,9 @@ diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
 -     * value of 2 is one drawn above the game that never takes the input (the menu's achievement popups) */
 -    if (shown && (ULONG_PTR)NtUserGetProp( data->hwnd, compositor_overlay_prop ) != 2)
 +     * value of 2 is one drawn above the game that never takes the input (the menu's achievement popups), 3 one that
-+     * takes the pointer and leaves the game the keyboard (the title bar over full screen games) */
++     * takes the pointer and leaves the game the keyboard (the title bar over full screen games), 4 as 2 (its handle) */
 +    if (kind == 3) value = 2;
-+    if (shown && kind != 2)
++    if (shown && kind != 2 && kind != 4)
          XChangeProperty( data->display, data->whole_window, input_focus_atom, XA_CARDINAL, 32, PropModeReplace,
                           (unsigned char *)&value, 1 );
      else XDeleteProperty( data->display, data->whole_window, input_focus_atom );
@@ -208,7 +211,7 @@ diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
          else if (!data->managed) XUnmapWindow( data->display, data->whole_window );
          else XWithdrawWindow( data->display, data->whole_window, data->vis.screen );
 +        /* gamescope shows one overlay, and an unmapped one may be it: the title bar leaves that to the menu */
-+        if ((ULONG_PTR)NtUserGetProp( data->hwnd, compositor_overlay_prop ) == 3)
++        if ((ULONG_PTR)NtUserGetProp( data->hwnd, compositor_overlay_prop ) >= 3)
 +            XDeleteProperty( data->display, data->whole_window, XInternAtom( data->display, "STEAM_OVERLAY", False ) );
          break;
      case MAKELONG(NormalState, IconicState):
@@ -371,7 +374,7 @@ diff --git a/programs/pogueoverlay/titlebar.c b/programs/pogueoverlay/titlebar.c
 new file mode 100644
 --- /dev/null
 +++ b/programs/pogueoverlay/titlebar.c
-@@ -0,0 +1,591 @@
+@@ -0,0 +1,714 @@
 +/*
 + * The title bar that slides down over a full screen game, as Store apps have it
 + *
@@ -390,10 +393,13 @@ new file mode 100644
 + * Geoff Woollams, https://github.com/geoffwoollams/wine-pogue"
 + */
 +
-+/* It comes when the pointer rests at the very top edge of the screen, and only over a game that leaves the pointer free
-+ * and visible: one that hides it (to look around with the mouse), confines it (win32u and user32's ClipCursor) or has a
-+ * button held is left alone.  It is a window above the game's, and there is none on the screen while it is away: the
-+ * game keeps the screen to itself.  Nothing of it is in the game's own process.
++/* When the pointer rests at the very top edge of the screen a small handle shows in the middle of that edge, and the bar
++ * comes when the pointer goes down onto the handle and stays there a moment.  A strategy game scrolls while the pointer
++ * is held at the edge, wherever along it: that alone never brings the bar, and as the handle lets every click through to
++ * the game, none is lost.  Only over a game that leaves the pointer free and visible: one that hides it (to look around
++ * with the mouse), confines it (win32u and user32's ClipCursor) or has a button held is left alone.  Bar and handle are
++ * windows above the game's, and there is none on the screen while they are away: the game keeps the screen to itself.
++ * Nothing of them is in the game's own process.
 + *
 + * gamescope shows no other program's window above the game but an overlay (winex11's __wine_x11_compositor_overlay), which
 + * it stretches to the whole screen: there the window is as large as the screen and all but transparent below the bar.  Not
@@ -422,13 +428,23 @@ new file mode 100644
 +#define TICK_AWAY    250     /* no full screen game in front */
 +#define TICK_WATCH    50
 +#define TICK_SLIDE    15
-+#define REST_TIME    300     /* how long the pointer rests at the top before the bar comes */
++#define REST_TIME    400     /* how long the pointer rests at the top before the handle comes */
++#define OFFER_TIME  2500     /* how long the handle waits for a pointer that stays at the edge */
++#define REACH_TIME  1000     /* and for one that left the edge, on its way to the handle or not */
++#define TOUCH_TIME   250     /* how long the pointer is on the handle before the bar comes */
++#define HANDLE_WIDTH  96
++#define HANDLE_HEIGHT 18
++#define HANDLE_TOP     5     /* nearer the edge than this the pointer may be scrolling */
 +#define LINGER_TIME  750     /* how long the bar stays after the pointer leaves it (not in gamescope) */
 +#define SLIDE_STEPS    4
 +
 +enum button { BUTTON_MENU, BUTTON_MINIMIZE, BUTTON_RESTORE, BUTTON_CLOSE, BUTTON_COUNT, BUTTON_NONE = -1 };
 +
 +static HWND bar_hwnd, bar_game;
++static HWND handle_hwnd;
++static ULONGLONG handle_until;        /* the handle shows until then (0: it doesn't) */
++static ULONGLONG touched_since;       /* the pointer is on the handle since then (0: it isn't) */
++static BOOL edge_done;                /* the handle has been offered: not again until the pointer leaves the edge */
 +static RECT bar_monitor;
 +static DWORD bar_tick, bar_seen;      /* the timer's interval; when the pointer was last over the bar */
 +static ULONGLONG rest_since;          /* the pointer is at the top edge since then (0: it isn't) */
@@ -714,6 +730,126 @@ new file mode 100644
 +    DeleteDC( hdc );
 +}
 +
++static RECT get_handle_rect(void)
++{
++    int width = scaled( HANDLE_WIDTH ), left = (bar_monitor.left + bar_monitor.right - width) / 2;
++    RECT rect = { left, bar_monitor.top, left + width, bar_monitor.top + scaled( HANDLE_HEIGHT ) };
++
++    return rect;
++}
++
++/* a dark tab with a light arrow, seen on any picture.  The rest of the window is cut out, but in gamescope */
++static DWORD handle_pixel( int x, int y, int width, int height )
++{
++    int corner = min( min( x, width - 1 - x ) + height - 1 - y, height ), line = max( scaled( 2 ), 2 );
++    int off = abs( x - width / 2 ), tip = height * 2 / 3;
++
++    if (corner < height / 3) return bar_overlay ? 0x01000000 : 0;
++    if (off < height / 2 && y <= tip - off / 2 && y > tip - off / 2 - line) return 0xffffffff;
++    if (corner < height / 3 + 1 || !x || x == width - 1 || y == height - 1) return 0xff808080;
++    return 0xff202020;
++}
++
++static void draw_handle( BYTE opacity )
++{
++    RECT rect = get_handle_rect(), window = bar_overlay ? bar_monitor : rect;
++    int width = window.right - window.left, height = window.bottom - window.top, x, y;
++    BITMAPINFO info = { { sizeof(info.bmiHeader), width, -height, 1, 32, BI_RGB } };
++    BLENDFUNCTION blend = { AC_SRC_OVER, 0, opacity, AC_SRC_ALPHA };
++    POINT pos = { window.left, window.top }, origin = { 0, 0 };
++    SIZE size = { width, height };
++    HDC hdc = CreateCompatibleDC( NULL );
++    HBITMAP bitmap;
++    HGDIOBJ old;
++    DWORD *bits;
++
++    OffsetRect( &rect, -window.left, -window.top );
++    if ((bitmap = CreateDIBSection( hdc, &info, DIB_RGB_COLORS, (void **)&bits, NULL, 0 )))
++    {
++        old = SelectObject( hdc, bitmap );
++        for (x = 0; x < width * height; x++) bits[x] = 0x01000000;
++        for (y = rect.top; y < rect.bottom; y++)
++            for (x = rect.left; x < rect.right; x++)
++                bits[y * width + x] = handle_pixel( x - rect.left, y - rect.top, rect.right - rect.left, rect.bottom - rect.top );
++        UpdateLayeredWindow( handle_hwnd, NULL, &pos, &size, hdc, &origin, 0, &blend, ULW_ALPHA );
++        SelectObject( hdc, old );
++        DeleteObject( bitmap );
++    }
++    DeleteDC( hdc );
++}
++
++static void hide_handle(void)
++{
++    touched_since = 0;
++    if (!handle_until) return;
++    handle_until = 0;
++    if (bar_overlay) draw_handle( 0 );   /* gamescope goes on showing what an overlay had last */
++    ShowWindow( handle_hwnd, SW_HIDE );
++}
++
++static void show_handle(void)
++{
++    draw_handle( 255 );
++    SetWindowPos( handle_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW );
++}
++
++/* the pointer without the bar: whether it has asked for it */
++static BOOL watch_pointer( HWND game, POINT pt )
++{
++    ULONGLONG now = GetTickCount64();
++    BOOL at_edge = pt.y == bar_monitor.top && pt.x >= bar_monitor.left && pt.x < bar_monitor.right;
++    RECT rect;
++
++    /* gamescope puts the pointer into the corner when the window that has it changes, as after the menu */
++    if (bar_overlay && pt.x == bar_monitor.left) at_edge = FALSE;
++
++    if (!at_edge)
++    {
++        rest_since = 0;
++        edge_done = FALSE;
++        refused_game = NULL;
++        pointer_away = TRUE;
++    }
++    if (handle_until)
++    {
++        rect = get_handle_rect();
++        rect.top += scaled( HANDLE_TOP );
++        /* a click is the game's, and tells that the player is playing */
++        if (now >= handle_until || !is_pointer_free( game ))
++        {
++            hide_handle();
++            return FALSE;
++        }
++        if (PtInRect( &rect, pt ))
++        {
++            if (!touched_since) touched_since = now;
++            handle_until = now + REACH_TIME;
++            return now - touched_since >= TOUCH_TIME;
++        }
++        touched_since = 0;
++        if (!at_edge) handle_until = min( handle_until, now + REACH_TIME );
++        return FALSE;
++    }
++    if (!at_edge || edge_done || !pointer_away || game == refused_game || !is_pointer_free( game ))
++    {
++        rest_since = 0;
++        return FALSE;
++    }
++    if (!rest_since) rest_since = now;
++    if (now - rest_since < REST_TIME) return FALSE;
++    if (!prepare_bar( game ))
++    {
++        TRACE( "no title bar over %p\n", game );
++        refused_game = game;
++        return FALSE;
++    }
++    TRACE( "handle over %p, pointer at %s\n", game, wine_dbgstr_point( &pt ) );
++    edge_done = TRUE;
++    handle_until = now + OFFER_TIME;
++    show_handle();
++    return FALSE;
++}
++
 +static void redraw_bar(void)
 +{
 +    if (!bar_overlay) InvalidateRect( bar_hwnd, NULL, FALSE );
@@ -724,6 +860,7 @@ new file mode 100644
 +void hide_title_bar(void)
 +{
 +    rest_since = 0;
++    hide_handle();
 +    bar_wanted = FALSE;
 +    bar_step = 0;
 +    if (!IsWindowVisible( bar_hwnd )) return;
@@ -773,25 +910,8 @@ new file mode 100644
 +
 +    if (!bar_step)
 +    {
-+        if (pt.y != monitor.top || pt.x < monitor.left || pt.x >= monitor.right || game == refused_game || !is_pointer_free( game ))
-+        {
-+            rest_since = 0;
-+            if (pt.y != monitor.top)
-+            {
-+                refused_game = NULL;
-+                pointer_away = TRUE;
-+            }
-+            return;
-+        }
-+        if (!pointer_away) return;
-+        if (!rest_since) rest_since = GetTickCount64();
-+        if (GetTickCount64() - rest_since < REST_TIME) return;
-+        if (!prepare_bar( game ))
-+        {
-+            TRACE( "no title bar over %p\n", game );
-+            refused_game = game;
-+            return;
-+        }
++        if (!watch_pointer( game, pt )) return;
++        hide_handle();
 +        TRACE( "title bar over %p %s\n", game, debugstr_w(bar_title) );
 +        bar_wanted = TRUE;
 +        bar_seen = GetTickCount();
@@ -958,9 +1078,15 @@ new file mode 100644
 +    bar_overlay = in_gamescope();
 +    bar_hwnd = CreateWindowExW( WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | (bar_overlay ? WS_EX_LAYERED : 0), cls.lpszClassName, L"Title bar",
 +                                WS_POPUP, 0, 0, 1, 1, NULL, NULL, cls.hInstance, NULL );
++    handle_hwnd = CreateWindowExW( WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
++                                   L"Static", L"Title bar handle", WS_POPUP, 0, 0, 1, 1, NULL, NULL, cls.hInstance, NULL );
 +    SetThreadDpiAwarenessContext( context );
-+    if (!bar_hwnd) return;
-+    if (bar_overlay) SetPropW( bar_hwnd, L"__wine_x11_compositor_overlay", (HANDLE)3 );   /* the pointer, not the keyboard */
++    if (!bar_hwnd || !handle_hwnd) return;
++    if (bar_overlay)
++    {
++        SetPropW( bar_hwnd, L"__wine_x11_compositor_overlay", (HANDLE)3 );      /* the pointer, not the keyboard */
++        SetPropW( handle_hwnd, L"__wine_x11_compositor_overlay", (HANDLE)4 );   /* neither */
++    }
 +    set_tick( TICK_AWAY );
 +}
 diff --git a/programs/winevdm/pad.c b/programs/winevdm/pad.c

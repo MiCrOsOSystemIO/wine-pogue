@@ -3,9 +3,11 @@ Subject: win32u, winex11.drv, dwmapi: The main windows of regular Windows progra
 Store apps, DOS and Windows 3.x programs have a title bar with a button for the in-game menu; other programs had the
 desktop's frame. A main window now gets the same bar: win32u has its caption show and draws it in that look, and
 winex11.drv asks the window manager for no frame. The room is the caption's own, which every window's rectangle has, so
-the window's and client area's sizes, the metrics and the messages stay what they were. Dialogs, tool windows, owned
-windows, small windows of a fixed size, installers and windows that draw their own title bar are left alone, and so is
-every window in gamescope, which shows no frames.
+the window's and client area's sizes, the metrics and the messages stay what they were. A main window has no visible
+owner, and a minimise box or a taskbar button of its own, or it can be resized or is large. Many small programs' is a
+plain dialog: the program's first window counts when its own exe made it. Message boxes, file dialogs, later dialogs, tool windows, owned windows, splash screens and windows that draw their own title bar are left
+alone, and so is every window in gamescope, which shows no frames. A narrow window's bar goes without the menu's button,
+then without the icon.
 
 A window whose client area OpenGL, Vulkan or Direct3D draw keeps the desktop's frame. Xwayland passes a picture on
 without copying it only while it is all of the top-level X window. With a caption in that window each frame was copied:
@@ -180,7 +182,7 @@ diff --git a/dlls/win32u/titlebar.c b/dlls/win32u/titlebar.c
 new file mode 100644
 --- /dev/null
 +++ b/dlls/win32u/titlebar.c
-@@ -0,0 +1,688 @@
+@@ -0,0 +1,695 @@
 +/*
 + * wine-pogue's title bar on the main windows of regular Windows programs
 + *
@@ -228,13 +230,10 @@ new file mode 100644
 +
 +enum { BAR_MENU, BAR_MINIMIZE, BAR_MAXIMIZE, BAR_CLOSE, BAR_COUNT, BAR_NONE = BAR_COUNT };
 +
-+/* a fixed-size window smaller than this (at 96 dpi) is an installer's, a message or a splash screen, not a game */
-+#define MIN_FIXED_WIDTH  640
-+#define MIN_FIXED_HEIGHT 480
-+
 +/* Coordinates are asked for in the thread's dpi, which get_thread_dpi() gives as 0, "as they are", for a program that
 + * scales itself (per monitor aware); sizes are worked out with the window's own, which is never 0. */
 +
++static HWND bar_hwnd;           /* the last window that was given our title bar */
 +static HWND hot_hwnd;
 +static int hot_button = BAR_NONE, pressed_button = BAR_NONE;
 +
@@ -256,25 +255,22 @@ new file mode 100644
 +}
 +
 +/* whether this program's windows get the bar: not Wine's own programs, in the Windows folder (Windows 3.x, DOS and Store
-+ * programs have bars of their own), nor an installer; and none in gamescope, which shows a window without any frame, as large
-+ * as the screen: the bar would take its place from the picture */
++ * programs have bars of their own); and none in gamescope, which shows a window without any frame, as large as the screen:
++ * the bar would take its place from the picture */
 +static BOOL is_bar_program(void)
 +{
 +    static int bar = -1;
 +    const UNICODE_STRING *path = &NtCurrentTeb()->Peb->ProcessParameters->ImagePathName;
 +    static const char windir[] = ":\\windows\\";
 +    const char *env;
-+    UINT len, name, i;
++    UINT len, i;
 +
 +    if (bar >= 0) return bar;
 +    if ((env = getenv( "WINE_OVERLAY_BAR" )) && (!strcmp( env, "0" ) || !strcasecmp( env, "fullscreen" ))) return (bar = FALSE);
 +    if (getenv( "GAMESCOPE_WAYLAND_DISPLAY" )) return (bar = FALSE);
 +    len = path->Length / sizeof(WCHAR);
-+    for (i = name = 0; i < len; i++) if (path->Buffer[i] == '\\') name = i + 1;
 +    for (i = 0; i < 6 && i < len && path->Buffer[i] != ':'; i++) {}   /* \??\C:\ or C:\ */
 +    if (contains( path->Buffer + i, min( len - i, sizeof(windir) - 1 ), windir )) return (bar = FALSE);
-+    if (contains( path->Buffer + name, len - name, "setup" ) || contains( path->Buffer + name, len - name, "install" ) ||
-+        contains( path->Buffer + name, len - name, "unins0" )) return (bar = FALSE);
 +    return (bar = TRUE);
 +}
 +
@@ -291,15 +287,16 @@ new file mode 100644
 +    return !(ex_style & (WS_EX_TOOLWINDOW | WS_EX_MDICHILD));
 +}
 +
-+/* a program's main window: no owner, or one that isn't seen (Delphi's and Visual Basic's hidden application window) */
++/* a program's main window: no owner, or one that isn't seen (Delphi's and Visual Basic's hidden application window), and
++ * a minimise box or a taskbar button asked for, or it can be resized or is too large for a message.  Many small programs'
++ * is a plain dialog: it is the program's own, where message boxes and file dialogs are a system library's, and the only
++ * one, where later ones are questions */
 +static BOOL is_main_window( HWND hwnd, UINT style, UINT ex_style, const struct window_rects *rects )
 +{
 +    static const WCHAR scalableW[] = {'_','_','w','i','n','e','_','s','c','a','l','a','b','l','e','_','w','i','n','d','o','w',0};
 +    HWND owner = NtUserGetWindowRelative( hwnd, GW_OWNER );
 +    UINT dpi = get_dpi_for_window( hwnd );
 +
-+    if (ex_style & WS_EX_DLGMODALFRAME) return FALSE;
-+    if (get_class_long( hwnd, GCW_ATOM, FALSE ) == WC_DIALOG) return FALSE;
 +    if (owner)
 +    {
 +        RECT rect;
@@ -307,9 +304,16 @@ new file mode 100644
 +        if (!(style & WS_MINIMIZEBOX)) return FALSE;
 +        if (is_window_visible( owner ) && get_window_rect( owner, &rect, dpi ) && !IsRectEmpty( &rect )) return FALSE;
 +    }
-+    if (!(style & (WS_THICKFRAME | WS_MAXIMIZEBOX)) &&
-+        (rects->window.right - rects->window.left < muldiv( MIN_FIXED_WIDTH, dpi, 96 ) ||
-+         rects->window.bottom - rects->window.top < muldiv( MIN_FIXED_HEIGHT, dpi, 96 ))) return FALSE;
++    if (!(style & WS_MINIMIZEBOX) && !(ex_style & WS_EX_APPWINDOW))
++    {
++        BOOL dialog = (ex_style & WS_EX_DLGMODALFRAME) || get_class_long( hwnd, GCW_ATOM, FALSE ) == WC_DIALOG;
++
++        if ((dialog || (!(style & (WS_THICKFRAME | WS_MAXIMIZEBOX)) &&
++                        (rects->window.right - rects->window.left < muldiv( 640, dpi, 96 ) ||
++                         rects->window.bottom - rects->window.top < muldiv( 480, dpi, 96 )))) &&
++            (get_window_long_ptr( hwnd, GWLP_HINSTANCE, FALSE ) != (LONG_PTR)NtCurrentTeb()->Peb->ImageBaseAddress ||
++             (bar_hwnd != hwnd && is_window( bar_hwnd )))) return FALSE;
++    }
 +    return !NtUserGetProp( hwnd, scalableW );   /* a Windows 3.x program's */
 +}
 +
@@ -338,6 +342,7 @@ new file mode 100644
 +    if (!is_main_window( hwnd, style, ex_style, rects )) return FALSE;
 +    TRACE( "%p has our title bar, %s\n", hwnd, debugstr_window_rects( rects ) );
 +    win_set_flags( hwnd, WIN_TITLE_BAR, 0 );
++    bar_hwnd = hwnd;
 +    return TRUE;
 +}
 +
@@ -446,6 +451,7 @@ new file mode 100644
 +    UINT disabled;              /* 1 << button */
 +    BOOL restore;
 +    int  buttons_left;
++    BOOL icon;                  /* there is room for the program's icon */
 +};
 +
 +/* the in-game menu's button, unless the program has no menu (WINE_OVERLAY=0) */
@@ -491,9 +497,12 @@ new file mode 100644
 +    for (i = 0; i < BAR_COUNT; i++) if (bar->left[i] >= 0) count++;
 +    /* 46 pixels as Windows 11's, narrower on a small window, leaving room for the icon and some of the title */
 +    bar->button_width = max( muldiv( 30, dpi, 96 ), min( muldiv( 46, dpi, 96 ), (width - muldiv( 72, dpi, 96 )) / count ) );
++    bar->button_width = min( bar->button_width, max( width / count, 1 ) );
 +    for (i = BAR_COUNT - 1, x = bar->rect.right; i >= 0; i--)
 +        if (bar->left[i] >= 0) bar->left[i] = (x -= bar->button_width);
 +    bar->buttons_left = x;
++    /* the title goes before the icon, but for a few letters */
++    bar->icon = x - bar->rect.left >= muldiv( 96, dpi, 96 );
 +}
 +
 +/* the button at a point of the screen, whether or not it can be pressed */
@@ -535,7 +544,7 @@ new file mode 100644
 +    get_window_rect( hwnd, &window, get_thread_dpi() );
 +    if (get_window_long( hwnd, GWL_EXSTYLE ) & WS_EX_LAYOUTRTL) pt.x = window.right - 1 - pt.x;
 +    else pt.x -= window.left;
-+    if (pt.x < bar.rect.left + (bar.rect.bottom - bar.rect.top) + 4 && get_nc_icon_for_window( hwnd )) return HTSYSMENU;
++    if (bar.icon && pt.x < bar.rect.left + (bar.rect.bottom - bar.rect.top) + 4 && get_nc_icon_for_window( hwnd )) return HTSYSMENU;
 +    return HTCAPTION;
 +}
 +
@@ -654,7 +663,7 @@ new file mode 100644
 +
 +    /* the icon and the title */
 +    x = bar->rect.left + muldiv( 8, dpi, 96 );
-+    if ((icon = get_nc_icon_for_window( hwnd )))
++    if (bar->icon && (icon = get_nc_icon_for_window( hwnd )))
 +    {
 +        icon_size = min( get_system_metrics( SM_CXSMICON ), bar_height );
 +        NtUserDrawIconEx( mem, x, middle - icon_size / 2, icon, icon_size, icon_size, 0, 0, DI_NORMAL );

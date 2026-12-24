@@ -21,6 +21,7 @@
 static const char *kind;
 static HWND main_hwnd, popup_hwnd;
 static BOOL fullscreen;
+static int scrolled, clicks;
 
 static void measures( const char *when, HWND hwnd )
 {
@@ -86,6 +87,11 @@ static LRESULT CALLBACK proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam 
         GetClientRect( hwnd, &rect );
         FillRect( hdc, &rect, brush );
         FrameRect( hdc, &rect, edge );   /* every edge pixel of the client area is to be seen */
+        if (scrolled)
+        {
+            rect.bottom = (rect.top = scrolled * 4 % max( rect.bottom, 1 )) + 40;
+            FillRect( hdc, &rect, edge );
+        }
         SetBkMode( hdc, TRANSPARENT );
         SetTextColor( hdc, RGB(255, 255, 255) );
         TextOutA( hdc, 10, 10, kind, strlen( kind ) );
@@ -96,6 +102,7 @@ static LRESULT CALLBACK proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam 
     }
     case WM_LBUTTONDOWN:
         printf( "click %d,%d\n", (short)LOWORD(lparam), (short)HIWORD(lparam) );
+        clicks++;
         fflush( stdout );
         if (!strcmp( kind, "clip" ))
         {
@@ -105,6 +112,8 @@ static LRESULT CALLBACK proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam 
         }
         return 0;
     case WM_KEYDOWN:
+        printf( "key %02x\n", (int)wparam );
+        fflush( stdout );
         if (wparam == VK_F11) borderless( hwnd, fullscreen = !fullscreen );
         if (wparam == VK_F5) SetWindowTextA( hwnd, "Another title, long enough to need an ellipsis in a small window" );
         return 0;
@@ -126,6 +135,17 @@ static LRESULT CALLBACK proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam 
         break;
     case WM_TIMER:
         if (wparam == 2) measures( "later", hwnd );
+        else if (wparam == 3)   /* a strategy game: the map moves while the pointer is held at an edge */
+        {
+            POINT pt;
+
+            GetCursorPos( &pt );
+            if (!pt.y && WindowFromPoint( pt ) == hwnd)
+            {
+                scrolled++;
+                InvalidateRect( hwnd, NULL, FALSE );
+            }
+        }
         else DestroyWindow( hwnd );
         return 0;
     case WM_DESTROY:
@@ -164,6 +184,7 @@ int main( int argc, char *argv[] )
     WNDCLASSA wc = { 0 };
     HMENU menu = 0;
     HWND owner = 0;
+    HINSTANCE instance = GetModuleHandleA( NULL );
     RECT rect;
     MSG msg;
 
@@ -195,19 +216,35 @@ int main( int argc, char *argv[] )
     if (!strcmp( kind, "clientedge" )) { ex_style = WS_EX_CLIENTEDGE; style |= WS_VSCROLL | WS_HSCROLL; }
     if (!strcmp( kind, "menu" )) menu = make_menu();
     if (!strcmp( kind, "hiddenowner" )) owner = CreateWindowA( class, "owner", WS_POPUP, 0, 0, 0, 0, 0, 0, wc.hInstance, NULL );
-    if (!strcmp( kind, "dialog" )) class = "#32770";
+    if (!strcmp( kind, "dialog" ) || !strncmp( kind, "dialog-", 7 )) class = "#32770";
+    if (!strncmp( kind, "dialog-", 7 ))   /* a small program's main window, with a minimise box, a taskbar button or neither, or a system library's message */
+    {
+        style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+        ex_style = WS_EX_DLGMODALFRAME;
+        width = 300; height = 180;
+        if (!strcmp( kind, "dialog-minimise" )) style |= WS_MINIMIZEBOX;
+        if (!strcmp( kind, "dialog-taskbar" )) ex_style |= WS_EX_APPWINDOW;
+    }
+    if (!strcmp( kind, "tiny" ) || !strcmp( kind, "tiniest" ))
+    {
+        style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+        width = strcmp( kind, "tiny" ) ? 120 : 190;
+        height = 160;
+    }
 
     SetRect( &rect, 0, 0, width, height );
     AdjustWindowRectEx( &rect, style, menu != 0, ex_style );
+    if (!strcmp( kind, "dialog-message" )) instance = GetModuleHandleA( "user32.dll" );
     main_hwnd = CreateWindowExA( ex_style, class, kind, style, 60, 60, rect.right - rect.left, rect.bottom - rect.top,
-                                 owner, menu, wc.hInstance, NULL );
-    if (!strcmp( kind, "dialog" )) SetWindowLongPtrA( main_hwnd, GWLP_WNDPROC, (LONG_PTR)proc );
+                                 owner, menu, instance, NULL );
+    if (!strcmp( class, "#32770" )) SetWindowLongPtrA( main_hwnd, GWLP_WNDPROC, (LONG_PTR)proc );
     if (!strcmp( kind, "layered" )) SetLayeredWindowAttributes( main_hwnd, 0, 220, LWA_ALPHA );
     if (!strcmp( kind, "own" )) SetWindowPos( main_hwnd, 0, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED );
     ShowWindow( main_hwnd, SW_SHOW );
     UpdateWindow( main_hwnd );
     if (!strcmp( kind, "maximised" )) ShowWindow( main_hwnd, SW_MAXIMIZE );
-    if (!strcmp( kind, "borderless" ) || !strcmp( kind, "clip" ) || !strcmp( kind, "hidden" )) borderless( main_hwnd, fullscreen = TRUE );
+    if (!strcmp( kind, "borderless" ) || !strcmp( kind, "clip" ) || !strcmp( kind, "hidden" ) ||
+        !strcmp( kind, "scroll" )) borderless( main_hwnd, fullscreen = TRUE );
     if (!strcmp( kind, "hidden" )) ShowCursor( FALSE );
     if (!strcmp( kind, "dark" )) dwm_attribute( main_hwnd, 20, TRUE );
     if (!strcmp( kind, "coloured" ))
@@ -215,6 +252,12 @@ int main( int argc, char *argv[] )
         dwm_attribute( main_hwnd, 35, RGB(120, 20, 60) );
         dwm_attribute( main_hwnd, 36, RGB(255, 230, 0) );
     }
+    if (!strcmp( kind, "dialog-second" ))   /* a question after the main window, without an owner */
+    {
+        popup_hwnd = CreateWindowExA( ex_style, class, "a second dialog", style, 420, 200, 300, 180, 0, 0, instance, NULL );
+        ShowWindow( popup_hwnd, SW_SHOW );
+    }
+    if (!strcmp( kind, "messagebox" )) MessageBoxA( 0, "A message", "messagebox", MB_YESNO );
     if (!strcmp( kind, "owned" ))
     {
         popup_hwnd = CreateWindowA( class, "an owned window", style, 200, 200, 660, 500, main_hwnd, 0, wc.hInstance, NULL );
@@ -223,10 +266,12 @@ int main( int argc, char *argv[] )
     measures( "shown", main_hwnd );
     SetTimer( main_hwnd, 1, seconds * 1000, NULL );
     SetTimer( main_hwnd, 2, 1500, NULL );
+    if (!strcmp( kind, "scroll" )) SetTimer( main_hwnd, 3, 15, NULL );
     while (GetMessageA( &msg, 0, 0, 0 ) > 0)
     {
         TranslateMessage( &msg );
         DispatchMessageA( &msg );
     }
+    if (!strcmp( kind, "scroll" )) printf( "scrolled %d clicks %d\n", scrolled, clicks );
     return 0;
 }

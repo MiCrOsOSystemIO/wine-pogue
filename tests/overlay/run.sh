@@ -19,7 +19,7 @@ check() { if [ "$1" = 0 ]; then echo "ok      $2"; else echo "FAILED  $2"; RC=1;
 seen() { WINE_OVERLAY_BAR="$1" timeout 60 wine "$2" "$3" 3 2>/dev/null | tr -d '\r' | grep -E '^(shown|later|size)' | sort -u; }
 for bits in 64 32; do
     for kind in resizable fixed small narrow closeonly noclose splash nosysmenu tool modal layered rtl clientedge menu \
-                hiddenowner owned dialog own maximised borderless dpi permonitor permonitorsmall dark coloured; do
+                hiddenowner owned dialog dialog-minimise dialog-taskbar dialog-plain dialog-second dialog-message tiny tiniest own maximised borderless dpi permonitor permonitorsmall dark coloured; do
         seen 1 "windows$bits.exe" "$kind" > "$TMP/with" & seen 0 "windows$bits.exe" "$kind" > "$TMP/without"; wait $!
         with="$(<"$TMP/with")"; without="$(<"$TMP/without")"
         [ -n "$with" ] && [ "$with" = "$without" ]; check $? "$bits-bit $kind window"

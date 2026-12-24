@@ -69,7 +69,7 @@ Press **View** and **B** together on a controller or Steam Deck (Create and ○ 
 
 Programs also get wine-pogue's **title bar**, with a button that opens the menu:
 
-- **Full screen**: rest the pointer at the very top of the screen and the bar slides down, to open the menu, minimise or close the game. It stays away while a game hides or holds the pointer, as when you look around with the mouse.
+- **Full screen**: rest the pointer at the very top of the screen and a small tab shows in the middle; move the pointer onto it and the bar slides down, to open the menu, minimise or close the game. Clicks on the tab still go to the game, so scrolling a strategy game's map at the top edge doesn't get in the way. It stays away while a game hides or holds the pointer, as when you look around with the mouse.
 - **In a window**: a program's main window has the bar in place of your desktop's window frame. Games drawn by the graphics card (Direct3D, OpenGL, Vulkan) keep your desktop's frame, for speed, and programs that draw a title bar of their own keep theirs; the keys above open the menu there.
 
 `WINE_OVERLAY_BAR` in [Options](#options) turns either off.
