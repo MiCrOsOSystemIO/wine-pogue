@@ -20,6 +20,7 @@
 
 static const char *kind;
 static HWND main_hwnd, popup_hwnd;
+static BOOL fullscreen;
 
 static void measures( const char *when, HWND hwnd )
 {
@@ -62,8 +63,6 @@ static void borderless( HWND hwnd, BOOL on )
 
 static LRESULT CALLBACK proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
 {
-    static int fullscreen;
-
     switch (msg)
     {
     case WM_NCCALCSIZE:
@@ -208,7 +207,7 @@ int main( int argc, char *argv[] )
     ShowWindow( main_hwnd, SW_SHOW );
     UpdateWindow( main_hwnd );
     if (!strcmp( kind, "maximised" )) ShowWindow( main_hwnd, SW_MAXIMIZE );
-    if (!strcmp( kind, "borderless" ) || !strcmp( kind, "clip" ) || !strcmp( kind, "hidden" )) borderless( main_hwnd, TRUE );
+    if (!strcmp( kind, "borderless" ) || !strcmp( kind, "clip" ) || !strcmp( kind, "hidden" )) borderless( main_hwnd, fullscreen = TRUE );
     if (!strcmp( kind, "hidden" )) ShowCursor( FALSE );
     if (!strcmp( kind, "dark" )) dwm_attribute( main_hwnd, 20, TRUE );
     if (!strcmp( kind, "coloured" ))
