@@ -67,6 +67,13 @@ Press **View** and **B** together on a controller or Steam Deck (Create and ○ 
 - **Keyboard**: an on-screen keyboard for typing into the game with a controller.
 - **Achievements**: Xbox Live achievements pop up as a game unlocks them and are listed here in games that have them, with your offline gamertag.
 
+Programs also get wine-pogue's **title bar**, with a button that opens the menu:
+
+- **Full screen**: rest the pointer at the very top of the screen and the bar slides down, to open the menu, minimise or close the game. It stays away while a game hides or holds the pointer, as when you look around with the mouse.
+- **In a window**: a program's main window has the bar in place of your desktop's window frame. Games drawn by the graphics card (Direct3D, OpenGL, Vulkan) keep your desktop's frame, for speed, and programs that draw a title bar of their own keep theirs; the keys above open the menu there.
+
+`WINE_OVERLAY_BAR` in [Options](#options) turns either off.
+
 More in [How to exit games](#how-to-exit-games); launchers can give it their own logo and colour (`WINE_OVERLAY_*` in [Options](#options)).
 
 ## Our approach
@@ -206,6 +213,7 @@ Fetching everything ahead of time for a computer without the internet, and mirro
 | `WINE_CORE_FULLSCREEN=0` | Start the way the app last asked (in a window, if it asked for one) and phone apps in their phone-sized window. Unset (or `1`): full screen, also from Lutris, Heroic or the command line; `WINE_CORE_WINDOWED` still wins |
 | `WINE_PAD_MAP="a=space rstick=wasd lt=none"` | A DOS, Windows 3.x or `WINE_PAD_INPUT` game's own controller layout: `input=action` pairs for `a b x y start back lb rb lt rt ls rs up down left right` (PlayStation names work too: `cross circle square triangle options share l1 r1 l2 r2 l3 r3`) and `lstick`/`rstick`. A button takes a key (`a`-`z`, `0`-`9`, `f1`-`f12`, `enter esc space tab backspace alt ctrl shift up down left right pgup pgdn home end ins del`, a side of its own with `lshift rshift lctrl rctrl lalt ralt` (`alt ctrl shift` are the left ones), `kp0`-`kp9`, `kpplus kpminus kpstar kpslash kpperiod numlock scrolllock` ...), `lmouse`/`rmouse`/`mmouse` (not in DOS games) or `none`, or up to four of them joined by `+`, pressed together while it is held (`a=ctrl+alt` for a DOS game's Ctrl+Alt; `a=enter+alt` for Enter in the menus and Alt in play; Ctrl, Alt and Shift go down first and up last); a stick `arrows`, `wasd`, `mouse` (not in DOS games) or `none` |
 | `WINE_OVERLAY=0` | No in-game menu (View and B, Shift+Esc) for this game |
+| `WINE_OVERLAY_BAR=0` | No title bar of ours on regular Windows programs; `=window` keeps it only on windows, `=fullscreen` only the one that slides down over full screen games |
 | `WINE_OVERLAY_PAUSE=0` | The in-game menu leaves the game running behind it instead of freezing it, and the game isn't told it lost the focus, so it doesn't pause itself either (Minecraft's default, for LAN and online worlds); the menu's **Pause Game** changes it for the game |
 | `WINE_OVERLAY_SUSPEND=0` | Store and phone apps are frozen at once by the in-game menu, without being suspended first |
 | `WINE_OVERLAY_DISCONNECT=0` | A controller that disconnects doesn't open the in-game menu |
