@@ -1,0 +1,88 @@
+Subject: d3dcompiler: The shader linker checks the lengths and numbers in a library.
+
+An instruction's length, the number of an indexable temporary register, a parameter's component, the table of names and
+the parameter given to PassValue were used as they are, so a damaged library was read and written outside of its data.
+diff --git a/dlls/d3dcompiler_43/linker.c b/dlls/d3dcompiler_43/linker.c
+--- a/dlls/d3dcompiler_43/linker.c
++++ b/dlls/d3dcompiler_43/linker.c
+@@ -161,6 +161,7 @@
+ #define LINKER_MAX_CBS 15
+ #define LINKER_MAX_RESOURCES 128
+ #define LINKER_MAX_SAMPLERS 16
++#define LINKER_MAX_INDEXABLE_TEMPS 4096
+ 
+ struct linker_binding
+ {
+@@ -540,7 +541,7 @@
+     }
+     h = libh->code;
+     name_count = h[3];
+-    if (name_count != function_count || h[4] + name_count * 8 > libh->size)
++    if (name_count != function_count || h[4] > libh->size || name_count > (libh->size - h[4]) / 8)
+     {
+         WARN("%u functions, %u names.\n", function_count, name_count);
+         vkd3d_shader_free_dxbc(&desc);
+@@ -957,6 +958,9 @@
+         return E_INVALIDARG;
+     if ((src_swizzle && strlen(src_swizzle) > 4) || (dst_swizzle && strlen(dst_swizzle) > 4))
+         return E_INVALIDARG;
++    /* -1 is what the call returns; there is room for 64 values of a node. */
++    if (src_param < -1 || src_param > 62)
++        return E_INVALIDARG;
+     if (graph->pass_count == graph->pass_capacity)
+     {
+         unsigned int capacity = max(8, graph->pass_capacity * 2);
+@@ -1146,6 +1150,12 @@
+         return;
+     for (i = 0; i < count; ++i)
+     {
++        /* The components come from the library's signature. */
++        if (dst_components[i] >= ARRAY_SIZE(swizzle))
++        {
++            link_error(ctx, "Invalid component in a parameter", NULL);
++            return;
++        }
+         mask |= 1u << dst_components[i];
+         swizzle[dst_components[i]] = src_components[i];
+     }
+@@ -1413,9 +1423,12 @@
+ /* The register index of an operand that declares one, e.g. dcl_temps' count or dcl_input's v#. */
+ static unsigned int decl_register(const uint32_t *ins, unsigned int length)
+ {
+-    uint32_t token = ins[1];
++    uint32_t token;
+     unsigned int pos = 2;
+ 
++    if (length < 2)
++        return 0;
++    token = ins[1];
+     if (token & SM4_EXTENDED)
+         ++pos;
+     return pos < length ? ins[pos] : 0;
+@@ -1443,6 +1456,8 @@
+                 unsigned int index = ins[1];
+                 void *p;
+ 
++                if (index >= LINKER_MAX_INDEXABLE_TEMPS)
++                    return link_error(ctx, "Indexable temporary register out of range", NULL);
+                 if (regs->indexable_temp_base + index >= decls->indexable_temp_count)
+                 {
+                     unsigned int count = regs->indexable_temp_base + index + 1;
+@@ -1557,7 +1572,7 @@
+ 
+         if (opcode == SM4_OP_CUSTOMDATA)
+             length = p + 1 < end ? p[1] : 1;
+-        if (!length || p + length > end)
++        if (!length || length > end - p)
+             break;
+         switch (opcode)
+         {
+@@ -1648,7 +1663,7 @@
+ 
+         if (opcode == SM4_OP_CUSTOMDATA)
+             length = p + 1 < end ? p[1] : 1;
+-        if (!length || p + length > end)
++        if (!length || length > end - p)
+         {
+             link_error(ctx, "Malformed code in", f->name);
+             break;
