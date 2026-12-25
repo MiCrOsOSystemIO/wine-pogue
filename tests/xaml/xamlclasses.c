@@ -814,6 +814,44 @@ static void check_fonts(void)
 }
 
 /* values set in code on objects that markup also makes */
+/* what an app's peer is asked for comes from the peer in it, and is counted on the app's object */
+static void check_peer(void)
+{
+    static const GUID IID_IPeerFactory = {0x0db9b8bc,0xb812,0x48e3,{0xaf,0x1f,0xdb,0xc5,0x76,0x00,0xc3,0x25}};
+    static const GUID iids[] =
+    {
+        {0x35aac87a,0x62ee,0x4d3e,{0xa2,0x4c,0x2b,0xc8,0x43,0x2d,0x68,0xb7}},   /* IAutomationPeer */
+        {0xd3cfb977,0x0084,0x41d7,{0xa2,0x21,0x28,0x15,0x8d,0x3b,0xc3,0x2c}},   /* IAutomationPeer3 */
+        {0xb90ad781,0xbfeb,0x4451,{0xbd,0x47,0x9f,0x3a,0x63,0xeb,0xd2,0x4a}},   /* IFrameworkElementAutomationPeer */
+        {0x5c526665,0xf60e,0x4912,{0xaf,0x59,0x5f,0xe0,0x68,0x0f,0x08,0x9d}},   /* IDependencyObject */
+    };
+    void *factory = get_factory(L"Windows.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer", &IID_IPeerFactory);
+    struct derived app = { derived_vtbl, .ref = 1 };
+    IInspectable *owner, *value = NULL;
+    IUnknown *iface;
+    HRESULT hr;
+    UINT i;
+
+    owner = xaml_load(L"<Grid" NS L"/>", &hr);
+    if (!factory || !owner) { check(0, "no factory %p or owner %p", factory, owner); return; }
+    hr = ((HRESULT (WINAPI *)(void *, IInspectable *, IInspectable *, IInspectable **, IInspectable **))(*(void ***)factory)[6])
+         (factory, owner, (IInspectable *)&app, &app.inner, &value);
+    check(hr == S_OK && app.inner && value && app.ref == 2, "a peer of an app's class, hr %#lx, %ld references", hr, app.ref);
+    if (value) IInspectable_Release(value);
+    for (i = 0; app.inner && i < ARRAYSIZE(iids); i++)
+    {
+        iface = NULL;
+        hr = IInspectable_QueryInterface((IInspectable *)&app, &iids[i], (void **)&iface);
+        check(hr == S_OK && app.ref == 2, "its interface %u is counted on the app's object, hr %#lx, %ld references", i, hr, app.ref);
+        if (iface) IUnknown_Release(iface);
+        check(app.ref == 1, "and released from it, %ld references", app.ref);
+        app.ref = 1;
+    }
+    if (app.inner) IInspectable_Release(app.inner);
+    IInspectable_Release(owner);
+    IUnknown_Release((IUnknown *)factory);
+}
+
 static void check_markup_objects(void)
 {
     IInspectable *object;
@@ -869,6 +907,7 @@ static void CALLBACK verify(HWND window, UINT msg, UINT_PTR id, DWORD time)
     check_items_methods();
     check_markup_objects();
     check_fonts();
+    check_peer();
     check_display_member();
     check_style_selector();
     check_group_style_selector();
