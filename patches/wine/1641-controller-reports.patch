@@ -1,0 +1,298 @@
+Subject: windows.gaming.input, gameinput: Unplugged controllers and handlers that let go of their device.
+
+A controller that was unplugged and plugged in again is opened anew for the messages sent to it. A report handler may
+remove itself or release the device it came from. GameInput allocates a reading only when something changed, and looks at
+the controllers less often while the game gets no input.
+
+diff --git a/dlls/windows.gaming.input/gip_transport.c b/dlls/windows.gaming.input/gip_transport.c
+--- a/dlls/windows.gaming.input/gip_transport.c
++++ b/dlls/windows.gaming.input/gip_transport.c
+@@ -143,6 +143,7 @@
+     struct gip_io_params params = { .fd = session->fd, .endpoint = endpoint, .size = size, .data = (UINT_PTR)data, .timeout = timeout };
+ 
+     WINE_UNIX_CALL( unix_gip_transfer, &params );
++    if (params.done == -2) return HRESULT_FROM_WIN32( ERROR_DEVICE_NOT_CONNECTED );
+     if (params.done < 0) return HRESULT_FROM_WIN32( ERROR_TIMEOUT );
+     if (done) *done = params.done;
+     return S_OK;
+@@ -192,7 +193,11 @@
+     {
+         DWORD now = GetTickCount();
+         if ((LONG)(deadline - now) <= 0) return HRESULT_FROM_WIN32( ERROR_TIMEOUT );
+-        if (FAILED(hr = transfer( session, session->ep_in, packet, sizeof(packet), min( deadline - now, 100 ), &done ))) continue;
++        if (FAILED(hr = transfer( session, session->ep_in, packet, sizeof(packet), min( deadline - now, 100 ), &done )))
++        {
++            if (hr == HRESULT_FROM_WIN32( ERROR_DEVICE_NOT_CONNECTED )) return hr;
++            continue;
++        }
+         if (done < 4) continue;
+         pos = 3;
+         if (!get_varint( packet, done, &pos, &len )) continue;
+@@ -258,6 +263,16 @@
+     LeaveCriticalSection( &gip_cs );
+ }
+ 
++static void session_close( struct gip_session *session )
++{
++    struct gip_fd_params params = { .fd = session->fd };
++
++    session_release( session );
++    if (session->fd == -1) return;
++    WINE_UNIX_CALL( unix_gip_close, &params );
++    session->fd = -1;
++}
++
+ static void session_touch( struct gip_session *session )
+ {
+     if (session->idle_timer) DeleteTimerQueueTimer( NULL, session->idle_timer, NULL );
+@@ -271,40 +286,48 @@
+     struct gip_open_params open_params = { .vendor = vendor, .product = product };
+     struct gip_session *session;
+     struct gip_fd_params params;
++    int attempt;
+ 
+     if (!unix_ready()) return NULL;
+     LIST_FOR_EACH_ENTRY( session, &sessions, struct gip_session, entry )
+         if (session->vendor == vendor && session->product == product && !strcmp( session->serial, serial )) goto found;
+ 
+-    lstrcpynA( open_params.serial, serial, sizeof(open_params.serial) );
+-    if (WINE_UNIX_CALL( unix_gip_open, &open_params ) || open_params.fd == -1)
+-    {
+-        ERR( "controller %04x:%04x %s not found or not accessible.\n", vendor, product, serial );
+-        return NULL;
+-    }
+     if (!(session = calloc( 1, sizeof(*session) ))) return NULL;
+     session->vendor = vendor;
+     session->product = product;
+     lstrcpynA( session->serial, serial, sizeof(session->serial) );
+-    session->fd = open_params.fd;
+-    session->ep_in = open_params.ep_in;
+-    session->ep_out = open_params.ep_out;
++    session->fd = -1;
+     list_add_tail( &sessions, &session->entry );
+ 
+ found:
+     lstrcpynW( session->device_path, device_path, MAX_PATH );
+-    if (!session->claimed)
++    /* a controller plugged in again is a new USB node: a claim that fails is tried once more on a node just opened */
++    for (attempt = 0; !session->claimed && attempt < 2; attempt++)
+     {
++        if (session->fd == -1)
++        {
++            lstrcpynA( open_params.serial, serial, sizeof(open_params.serial) );
++            if (WINE_UNIX_CALL( unix_gip_open, &open_params ) || open_params.fd == -1)
++            {
++                ERR( "controller %04x:%04x %s not found or not accessible.\n", vendor, product, serial );
++                return NULL;
++            }
++            session->fd = open_params.fd;
++            session->ep_in = open_params.ep_in;
++            session->ep_out = open_params.ep_out;
++        }
+         provider_hold( session->device_path );
+         params.fd = session->fd;
+         if (WINE_UNIX_CALL( unix_gip_claim, &params ))
+         {
+             provider_release_hold( session->device_path );
+-            return NULL;
++            session_close( session );
++            continue;
+         }
+         session->claimed = TRUE;
+         TRACE( "%04x:%04x %s claimed.\n", vendor, product, serial );
+     }
++    if (!session->claimed) return NULL;
+     session_touch( session );
+     return session;
+ }
+@@ -387,6 +410,8 @@
+         free( msg );
+     }
+     session_touch( session );
++    /* unplugged: the next message looks for it again */
++    if (hr == HRESULT_FROM_WIN32( ERROR_DEVICE_NOT_CONNECTED )) session_close( session );
+     LeaveCriticalSection( &gip_cs );
+     return hr;
+ }
+diff --git a/dlls/windows.gaming.input/gip_unix.c b/dlls/windows.gaming.input/gip_unix.c
+--- a/dlls/windows.gaming.input/gip_unix.c
++++ b/dlls/windows.gaming.input/gip_unix.c
+@@ -167,6 +167,7 @@
+     };
+ 
+     params->done = ioctl( params->fd, USBDEVFS_BULK, &transfer );
++    if (params->done == -1 && errno == ENODEV) params->done = -2;     /* unplugged: this node is dead */
+     if (params->done == -1 && errno != ETIMEDOUT) WARN( "endpoint %#x: %s\n", params->endpoint, strerror( errno ) );
+     return STATUS_SUCCESS;
+ }
+diff --git a/dlls/windows.gaming.input/gip_unix.h b/dlls/windows.gaming.input/gip_unix.h
+--- a/dlls/windows.gaming.input/gip_unix.h
++++ b/dlls/windows.gaming.input/gip_unix.h
+@@ -42,7 +42,7 @@
+     UINT32 size;
+     UINT64 data;
+     UINT32 timeout;   /* milliseconds */
+-    INT32 done;       /* out: bytes transferred, or -1 */
++    INT32 done;       /* out: bytes transferred, or -1; -2: the controller was unplugged */
+ };
+ 
+ enum gip_unix_funcs
+diff --git a/dlls/windows.gaming.input/hid_device.c b/dlls/windows.gaming.input/hid_device.c
+--- a/dlls/windows.gaming.input/hid_device.c
++++ b/dlls/windows.gaming.input/hid_device.c
+@@ -260,17 +260,23 @@
+     CRITICAL_SECTION cs;
+     IUnknown *handlers[8];
+     HANDLE thread, stop;
++    DWORD thread_id;
++    LONG generation;    /* goes up each time the reading thread is told to stop */
+ };
+ 
+ #define DEVICE( iface ) ((struct hid_device *)OBJECT( iface ))
+ 
+ static void device_stop_reading( struct hid_device *device )
+ {
+-    if (!device->thread) return;
++    HANDLE thread = device->thread;
++
++    if (!thread) return;
++    InterlockedIncrement( &device->generation );
+     SetEvent( device->stop );
+-    WaitForSingleObject( device->thread, INFINITE );
+-    CloseHandle( device->thread );
+-    device->thread = NULL;
++    /* a report handler runs on that thread: from there it can't be waited for, and it ends once the handler returns */
++    if (device->thread_id != GetCurrentThreadId()) WaitForSingleObject( thread, INFINITE );
++    /* a handler may have stopped it too while we waited: the handle is closed once */
++    if (InterlockedCompareExchangePointer( &device->thread, NULL, thread ) == thread) CloseHandle( thread );
+ }
+ 
+ static void device_close( struct hid_device *device )
+@@ -451,6 +457,7 @@
+     HANDLE events[2];
+     BYTE *buffer;
+     DWORD size = device->caps.InputReportByteLength, read;
++    LONG generation = device->generation;
+     UINT32 i;
+ 
+     if (!size || !(buffer = malloc( size ))) return 0;
+@@ -459,6 +466,8 @@
+     events[1] = overlapped.hEvent;
+     for (;;)
+     {
++        BOOL stopped;
++
+         ResetEvent( overlapped.hEvent );
+         if (!ReadFile( device->file, buffer, size, NULL, &overlapped ) && GetLastError() != ERROR_IO_PENDING) break;
+         if (WaitForMultipleObjects( 2, events, FALSE, INFINITE ) == WAIT_OBJECT_0)
+@@ -469,8 +478,14 @@
+         }
+         if (!GetOverlappedResult( device->file, &overlapped, &read, FALSE )) break;
+ 
++        /* the handlers may drop the last reference to the device; with none left it is closing, and waits for us */
++        if (multi_AddRef( &device->base.ifaces[0] ) == 1)
++        {
++            InterlockedDecrement( &device->base.ref );
++            break;
++        }
+         EnterCriticalSection( &device->cs );
+-        for (i = 0; i < ARRAY_SIZE(device->handlers); i++)
++        for (i = 0; i < ARRAY_SIZE(device->handlers) && generation == device->generation; i++)
+         {
+             struct received_args *args;
+             IUnknown *handler;
+@@ -490,6 +505,8 @@
+             EnterCriticalSection( &device->cs );
+         }
+         LeaveCriticalSection( &device->cs );
++        stopped = generation != device->generation;
++        if (!multi_Release( &device->base.ifaces[0] ) || stopped) break;   /* the device may be gone */
+     }
+     CloseHandle( overlapped.hEvent );
+     free( buffer );
+@@ -630,7 +647,7 @@
+     if (!device->thread && device->file != INVALID_HANDLE_VALUE)
+     {
+         ResetEvent( device->stop );
+-        device->thread = CreateThread( NULL, 0, read_thread, device, 0, NULL );
++        device->thread = CreateThread( NULL, 0, read_thread, device, 0, &device->thread_id );
+     }
+     LeaveCriticalSection( &device->cs );
+     return S_OK;
+diff --git a/dlls/gameinput/gameinput.c b/dlls/gameinput/gameinput.c
+--- a/dlls/gameinput/gameinput.c
++++ b/dlls/gameinput/gameinput.c
+@@ -57,6 +57,7 @@
+ #define MAX_KEYS 16
+ #define HISTORY 64
+ #define POLL_MS 4
++#define IDLE_POLL_MS 50   /* while the game has no input: not in front, and none asked for in the background */
+ 
+ static CRITICAL_SECTION gi_cs;
+ static CRITICAL_SECTION_DEBUG gi_cs_debug =
+@@ -1823,7 +1824,7 @@
+ 
+ static void poll_pad( struct list *calls, struct device *device, BOOL focus, UINT64 time )
+ {
+-    struct reading *last, *reading;
++    struct reading *last, *reading, now;
+     struct callback *callback;
+     XINPUT_STATE state;
+     UINT32 previous;
+@@ -1868,20 +1869,23 @@
+         }
+     }
+ 
+-    if ((reading = reading_create( device )))
+-    {
+-        fill_pad_reading( reading, &state.Gamepad );
+-        if (device->kinds & GameInputKindSensors) fill_sensors( &reading->sensors );
+-        last = latest_reading( device );
+-        if (last && !memcmp( &last->gamepad, &reading->gamepad, sizeof(reading->gamepad) ) &&
+-            !memcmp( &last->sensors, &reading->sensors, sizeof(reading->sensors) ) && last->dpad == reading->dpad &&
+-            !memcmp( last->buttons, reading->buttons, sizeof(reading->buttons) ))
+-            v2_IGameInputReading_Release( &reading->v2_iface );
+-        else
+-        {
+-            add_reading( device, reading );
+-            reading_added( calls, device, reading );
+-        }
++    /* a reading is allocated only when something changed */
++    memset( &now, 0, sizeof(now) );
++    fill_pad_reading( &now, &state.Gamepad );
++    if (device->kinds & GameInputKindSensors) fill_sensors( &now.sensors );
++    last = latest_reading( device );
++    if ((!last || memcmp( &last->gamepad, &now.gamepad, sizeof(now.gamepad) ) ||
++         memcmp( &last->sensors, &now.sensors, sizeof(now.sensors) ) || last->dpad != now.dpad ||
++         memcmp( last->buttons, now.buttons, sizeof(now.buttons) )) && (reading = reading_create( device )))
++    {
++        memcpy( &reading->gamepad, &now.gamepad, sizeof(now.gamepad) );
++        memcpy( reading->axes, now.axes, sizeof(now.axes) );
++        memcpy( reading->buttons, now.buttons, sizeof(now.buttons) );
++        memcpy( &reading->sensors, &now.sensors, sizeof(now.sensors) );
++        memcpy( &reading->navigation, &now.navigation, sizeof(now.navigation) );
++        reading->dpad = now.dpad;
++        add_reading( device, reading );
++        reading_added( calls, device, reading );
+     }
+     LeaveCriticalSection( &gi_cs );
+ }
+@@ -1894,6 +1898,7 @@
+     struct list calls;
+     unsigned int i;
+     UINT64 time, last_claim = 0;
++    BOOL focus = TRUE;
+     MSG msg;
+ 
+     SetThreadDescription( GetCurrentThread(), L"wine_gameinput_worker" );
+@@ -1915,9 +1920,7 @@
+ 
+     for (;;)
+     {
+-        BOOL focus;
+-
+-        MsgWaitForMultipleObjects( 0, NULL, FALSE, POLL_MS, QS_ALLINPUT );
++        MsgWaitForMultipleObjects( 0, NULL, FALSE, focus ? POLL_MS : IDLE_POLL_MS, QS_ALLINPUT );
+         while (PeekMessageW( &msg, NULL, 0, 0, PM_REMOVE ))
+         {
+             TranslateMessage( &msg );
