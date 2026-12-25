@@ -1,0 +1,83 @@
+Subject: cryptowinrt: CBC without a vector starts from zeros each time.
+
+The key went on from the last block of the call before. An HMAC with an empty key is an HMAC too, not a plain hash.
+
+diff --git a/dlls/cryptowinrt/symmetric.c b/dlls/cryptowinrt/symmetric.c
+--- a/dlls/cryptowinrt/symmetric.c
++++ b/dlls/cryptowinrt/symmetric.c
+@@ -82,6 +82,7 @@
+     BCRYPT_ALG_HANDLE alg;
+     BCRYPT_KEY_HANDLE handle;
+     BOOL pkcs7, stream;
++    UINT32 vector_len;    /* of a chaining mode's initialization vector */
+     UINT32 aead;          /* AES_GCM 1, AES_CCM 2: only EncryptAndAuthenticate and DecryptAndAuthenticate */
+     UINT32 bits;
+     UINT32 asym;          /* asymmetric keys: index in asym_algorithms + 1 */
+@@ -267,6 +268,8 @@
+     key->ref = 1;
+     key->pkcs7 = algorithms[provider->index].pkcs7;
+     key->stream = !algorithms[provider->index].mode;
++    if (algorithms[provider->index].mode && !wcscmp( algorithms[provider->index].mode, BCRYPT_CHAIN_MODE_CBC ))
++        key->vector_len = algorithms[provider->index].block;
+     if (!wcscmp( algorithms[provider->index].name, L"AES_GCM" )) key->aead = 1;
+     else if (!wcscmp( algorithms[provider->index].name, L"AES_CCM" )) key->aead = 2;
+     key->bits = length * 8;
+@@ -439,7 +442,7 @@
+ static HRESULT engine_crypt( BOOL encrypt, ICryptographicKey *key_iface, IBuffer *data, IBuffer *iv, IBuffer **value )
+ {
+     struct key *key;
+-    BYTE *input, *iv_bytes, *iv_copy = NULL, *output = NULL;
++    BYTE *input, *iv_bytes = NULL, *iv_copy = NULL, *output = NULL;
+     UINT32 input_len, iv_len = 0;
+     ULONG output_len = 0, flags;
+     NTSTATUS status;
+@@ -452,8 +455,14 @@
+     if (key->aead) return E_INVALIDARG;   /* authenticated modes need a nonce: EncryptAndAuthenticate */
+     if (FAILED(hr = buffer_bytes( data, &input, &input_len ))) return hr;
+     if (iv && FAILED(hr = buffer_bytes( iv, &iv_bytes, &iv_len ))) return hr;
+-    if (iv_len && !(iv_copy = malloc( iv_len ))) return E_OUTOFMEMORY;
+-    if (iv_len) memcpy( iv_copy, iv_bytes, iv_len );
++    /* without a vector it is zeros each time: the key would go on from its last block */
++    if (!iv_len)
++    {
++        iv_bytes = NULL;
++        iv_len = key->vector_len;
++    }
++    if (iv_len && !(iv_copy = calloc( 1, iv_len ))) return E_OUTOFMEMORY;
++    if (iv_bytes) memcpy( iv_copy, iv_bytes, iv_len );
+ 
+     flags = key->pkcs7 ? BCRYPT_BLOCK_PADDING : 0;
+     status = (encrypt ? BCryptEncrypt : BCryptDecrypt)( key->handle, input, input_len, NULL, iv_copy, iv_len, NULL, 0,
+@@ -461,7 +470,8 @@
+     if (!status)
+     {
+         if (!(output = malloc( max( output_len, 1 ) ))) { free( iv_copy ); return E_OUTOFMEMORY; }
+-        if (iv_len) memcpy( iv_copy, iv_bytes, iv_len );
++        if (iv_bytes) memcpy( iv_copy, iv_bytes, iv_len );
++        else if (iv_len) memset( iv_copy, 0, iv_len );
+         status = (encrypt ? BCryptEncrypt : BCryptDecrypt)( key->handle, input, input_len, NULL, iv_copy, iv_len,
+                                                             output, output_len, &output_len, flags );
+     }
+diff --git a/dlls/cryptowinrt/kdf.c b/dlls/cryptowinrt/kdf.c
+--- a/dlls/cryptowinrt/kdf.c
++++ b/dlls/cryptowinrt/kdf.c
+@@ -180,7 +180,7 @@
+         *out_len = 16;
+         return aes_cmac( secret, secret_len, data, len, out );
+     }
+-    return hash_parts( macs[index].hash, secret, secret_len, &data, (ULONG *)&len, 1, out, out_len );
++    return hash_parts( macs[index].hash, secret ? secret : (const BYTE *)"", secret_len, &data, (ULONG *)&len, 1, out, out_len );
+ }
+ 
+ /* CryptographicEngine.Sign and VerifySignature with a MAC key */
+@@ -780,7 +780,9 @@
+         for (done = 0, n = 1; done < size && SUCCEEDED(hr); n++, done += len)
+         {
+             put_be32( counter, n );
+-            if (FAILED(hr = hash_parts( kdfs[index].hash, secret, secret_len, chunks, chunk_len, 5, digest, &len ))) break;
++            if (FAILED(hr = hash_parts( kdfs[index].hash, secret ? secret : (const BYTE *)"", secret_len, chunks, chunk_len, 5,
++                                          digest, &len )))
++                break;
+             memcpy( out + done, digest, min( len, size - done ) );
+         }
+         break;

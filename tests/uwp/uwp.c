@@ -2388,6 +2388,8 @@ static void test_crypto_mac_kdf(void)
     static const GUID IID_IKeyDerivationAlgorithmProviderStatics_t = {0x0a22097a,0x0a1c,0x443b,{0x94,0x18,0xb9,0x49,0x8a,0xeb,0x16,0x03}};
     static const GUID IID_IKeyDerivationParametersStatics_t = {0xea961fbe,0xf37f,0x4146,{0x9d,0xfe,0xa4,0x56,0xf1,0x73,0x5f,0x4b}};
     static const GUID IID_IDataProtectionProviderFactory_t = {0xadf33dac,0x4932,0x4cdf,{0xac,0x41,0x72,0x14,0x33,0x35,0x14,0xca}};
+    static const GUID IID_ISymmetricKeyAlgorithmProviderStatics_t = {0x8d3b2326,0x1f37,0x491f,{0xb6,0x0e,0xf5,0x43,0x1b,0x26,0xb4,0x83}};
+    typedef HRESULT (WINAPI *crypt_fn)(void *, void *, void *, void *, void **);
     typedef HRESULT (WINAPI *open_fn)(void *, HSTRING, void **);
     typedef HRESULT (WINAPI *create_fn)(void *, void *, void **);
     typedef HRESULT (WINAPI *sign_fn)(void *, void *, void *, void **);
@@ -2402,6 +2404,7 @@ static void test_crypto_mac_kdf(void)
     void *kdfs = factory( L"Windows.Security.Cryptography.Core.KeyDerivationAlgorithmProvider", &IID_IKeyDerivationAlgorithmProviderStatics_t );
     void *params = factory( L"Windows.Security.Cryptography.Core.KeyDerivationParameters", &IID_IKeyDerivationParametersStatics_t );
     void *protection = factory( L"Windows.Security.Cryptography.DataProtection.DataProtectionProvider", &IID_IDataProtectionProviderFactory_t );
+    void *ciphers = factory( L"Windows.Security.Cryptography.Core.SymmetricKeyAlgorithmProvider", &IID_ISymmetricKeyAlgorithmProviderStatics_t );
     void *provider = NULL, *key = NULL, *data = NULL, *mac = NULL, *material = NULL, *salt = NULL, *kdp = NULL, *derived = NULL;
     void *protector = NULL, *op = NULL, *sealed = NULL, *opened = NULL;
     boolean verified = FALSE;
@@ -2452,6 +2455,47 @@ static void test_crypto_mac_kdf(void)
         IUnknown_Release( (IUnknown *)provider ); provider = NULL;
     }
     CHECK( VCALL( macs, 6, open_fn, hs( L"HMAC_NOPE" ), &provider ) == NTE_NOT_SUPPORTED );
+
+    /* an HMAC with an empty key is still an HMAC */
+    OK( VCALL( macs, 6, open_fn, hs( L"HMAC_SHA256" ), &provider ) );
+    if (provider)
+    {
+        material = crypto_hex( buffers, L"" );
+        data = crypto_hex( buffers, L"7768617420646f2079612077616e7420666f72206e6f7468696e673f" );
+        if (material && SUCCEEDED(VCALL( provider, 8, create_fn, material, &key )) && key)
+        {
+            OK( VCALL( engine, 10, sign_fn, key, data, &mac ) );
+            CHECK( crypto_hex_is( buffers, mac, L"76d9e7194e7dbc3aa00bbe8ffb9f6fcb5a932170f971f948bb2ab61607d2b9d6" ) );
+            if (mac) { IUnknown_Release( (IUnknown *)mac ); mac = NULL; }
+            IUnknown_Release( (IUnknown *)key ); key = NULL;
+        }
+        if (material) { IUnknown_Release( (IUnknown *)material ); material = NULL; }
+        if (data) { IUnknown_Release( (IUnknown *)data ); data = NULL; }
+        IUnknown_Release( (IUnknown *)provider ); provider = NULL;
+    }
+
+    /* AES-CBC without a vector: zeros, each time. NIST SP 800-38A's first block */
+    if (ciphers && SUCCEEDED(VCALL( ciphers, 6, open_fn, hs( L"AES_CBC" ), &provider )) && provider)
+    {
+        material = crypto_hex( buffers, L"2b7e151628aed2a6abf7158809cf4f3c" );
+        data = crypto_hex( buffers, L"6bc1bee22e409f96e93d7e117393172a" );
+        OK( VCALL( provider, 8, create_fn, material, &key ) );
+        for (length = 0; key && length < 2; length++)
+        {
+            OK( VCALL( engine, 6, crypt_fn, key, data, NULL, &sealed ) );
+            CHECK( crypto_hex_is( buffers, sealed, L"3ad77bb40d7a3660a89ecaf32466ef97" ) );
+            OK( VCALL( engine, 7, crypt_fn, key, sealed, NULL, &opened ) );
+            CHECK( crypto_hex_is( buffers, opened, L"6bc1bee22e409f96e93d7e117393172a" ) );
+            if (sealed) { IUnknown_Release( (IUnknown *)sealed ); sealed = NULL; }
+            if (opened) { IUnknown_Release( (IUnknown *)opened ); opened = NULL; }
+        }
+        if (key) { IUnknown_Release( (IUnknown *)key ); key = NULL; }
+        if (material) { IUnknown_Release( (IUnknown *)material ); material = NULL; }
+        if (data) { IUnknown_Release( (IUnknown *)data ); data = NULL; }
+        IUnknown_Release( (IUnknown *)provider ); provider = NULL;
+    }
+    CHECK( ciphers != NULL );
+    if (ciphers) IUnknown_Release( (IUnknown *)ciphers );
 
     /* PBKDF2-SHA1, RFC 6070: "password", "salt", 2 iterations, 20 bytes */
     OK( VCALL( kdfs, 6, open_fn, hs( L"PBKDF2_SHA1" ), &provider ) );
