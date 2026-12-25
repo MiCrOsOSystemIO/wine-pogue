@@ -251,6 +251,30 @@ static const struct slot ICalendarDatePicker_add_Opened = {{0x63c9c16f,0x668c,0x
 static const struct slot ICalendarDatePicker_add_Closed = {{0x63c9c16f,0x668c,0x4491,{0x94,0x44,0xd4,0x5d,0x8b,0xf4,0xfa,0x29}}, 44};
 static const struct slot ICalendarDatePickerDateChangedEventArgs_get_NewDate = {{0x60d90db2,0x5010,0x46ba,{0x84,0x2d,0xa4,0x15,0x2c,0x65,0x04,0xe7}}, 6};
 static const struct slot ICalendarViewSelectedDatesChangedEventArgs_get_AddedDates = {{0xee6069f6,0x13ef,0x4896,{0x8f,0xfc,0x53,0x02,0xb1,0xb1,0x75,0x39}}, 6};
+static const struct slot IDatePicker3_add_SelectedDateChanged = {{0x7da12a3b,0xa764,0x5ae1,{0xab,0xae,0x6a,0xff,0xc1,0x42,0x8e,0x1e}}, 8};
+static const struct slot IDatePicker3_get_SelectedDate = {{0x7da12a3b,0xa764,0x5ae1,{0xab,0xae,0x6a,0xff,0xc1,0x42,0x8e,0x1e}}, 6};
+static const struct slot IDatePicker3_put_SelectedDate = {{0x7da12a3b,0xa764,0x5ae1,{0xab,0xae,0x6a,0xff,0xc1,0x42,0x8e,0x1e}}, 7};
+static const struct slot IDatePickerFlyout_ShowAtAsync = {{0xfbf33b1a,0xa3a4,0x4df8,{0x92,0x28,0x23,0xa5,0xac,0x27,0xdf,0x4e}}, 22};
+static const struct slot IDatePickerFlyout_add_DatePicked = {{0xfbf33b1a,0xa3a4,0x4df8,{0x92,0x28,0x23,0xa5,0xac,0x27,0xdf,0x4e}}, 20};
+static const struct slot IDatePickerFlyout_get_Date = {{0xfbf33b1a,0xa3a4,0x4df8,{0x92,0x28,0x23,0xa5,0xac,0x27,0xdf,0x4e}}, 8};
+static const struct slot IDatePickerFlyout_put_Date = {{0xfbf33b1a,0xa3a4,0x4df8,{0x92,0x28,0x23,0xa5,0xac,0x27,0xdf,0x4e}}, 9};
+static const struct slot IDatePicker_add_DateChanged = {{0x06da3946,0x08b8,0x4103,{0x8b,0x8a,0x09,0x3e,0xfd,0x6a,0x76,0x57}}, 32};
+static const struct slot IDatePicker_get_Date = {{0x06da3946,0x08b8,0x4103,{0x8b,0x8a,0x09,0x3e,0xfd,0x6a,0x76,0x57}}, 12};
+static const struct slot IDatePicker_get_MaxYear = {{0x06da3946,0x08b8,0x4103,{0x8b,0x8a,0x09,0x3e,0xfd,0x6a,0x76,0x57}}, 28};
+static const struct slot IDatePicker_get_MinYear = {{0x06da3946,0x08b8,0x4103,{0x8b,0x8a,0x09,0x3e,0xfd,0x6a,0x76,0x57}}, 26};
+static const struct slot IDatePicker_put_Date = {{0x06da3946,0x08b8,0x4103,{0x8b,0x8a,0x09,0x3e,0xfd,0x6a,0x76,0x57}}, 13};
+static const struct slot IUIElement_add_GotFocus = {{0x676d0be9,0xb65c,0x41c6,{0xba,0x40,0x58,0xcf,0x87,0xf2,0x01,0xc1}}, 45};
+static const struct slot IHub_ScrollToSection = {{0xae692e82,0x7314,0x4f51,{0xab,0x11,0x2a,0xf1,0xed,0x4a,0x19,0xf8}}, 21};
+static const struct slot IHub_add_SectionHeaderClick = {{0xae692e82,0x7314,0x4f51,{0xab,0x11,0x2a,0xf1,0xed,0x4a,0x19,0xf8}}, 17};
+static const struct slot IHub_add_SectionsInViewChanged = {{0xae692e82,0x7314,0x4f51,{0xab,0x11,0x2a,0xf1,0xed,0x4a,0x19,0xf8}}, 19};
+static const struct slot IHub_get_DefaultSectionIndex = {{0xae692e82,0x7314,0x4f51,{0xab,0x11,0x2a,0xf1,0xed,0x4a,0x19,0xf8}}, 12};
+static const struct slot IHub_get_Sections = {{0xae692e82,0x7314,0x4f51,{0xab,0x11,0x2a,0xf1,0xed,0x4a,0x19,0xf8}}, 14};
+static const struct slot IHub_get_SectionsInView = {{0xae692e82,0x7314,0x4f51,{0xab,0x11,0x2a,0xf1,0xed,0x4a,0x19,0xf8}}, 15};
+static const struct slot ITimePicker3_add_SelectedTimeChanged = {{0xfa6e4f91,0xac32,0x59a4,{0x94,0xda,0x8b,0x3d,0x64,0x28,0x9e,0xd6}}, 8};
+static const struct slot ITimePicker3_get_SelectedTime = {{0xfa6e4f91,0xac32,0x59a4,{0x94,0xda,0x8b,0x3d,0x64,0x28,0x9e,0xd6}}, 6};
+static const struct slot ITimePicker_add_TimeChanged = {{0xe39099f2,0x3aff,0x4792,{0x90,0x9e,0x2d,0x99,0x41,0xec,0x03,0x57}}, 16};
+static const struct slot ITimePicker_get_Time = {{0xe39099f2,0x3aff,0x4792,{0x90,0x9e,0x2d,0x99,0x41,0xec,0x03,0x57}}, 14};
+static const struct slot ITimePicker_put_Time = {{0xe39099f2,0x3aff,0x4792,{0x90,0x9e,0x2d,0x99,0x41,0xec,0x03,0x57}}, 15};
 
 /* ---- handlers: each adds its event's name to the log, and may answer through the arguments ---- */
 
@@ -689,10 +713,16 @@ static void check_zoom(void)
     unload(object);
 }
 
+static void press_key(WORD vk);
+
 static void check_flyout(void)
 {
-    IInspectable *object, *flyout;
+    IInspectable *object, *flyout, *page, *a, *b;
+    IUIElement *content = NULL;
+    IFlyout *with_content;
     IFlyoutBase *base;
+    IControl *control;
+    boolean focused;
     IFrameworkElement *fe;
     HRESULT hr;
 
@@ -715,6 +745,40 @@ static void check_flyout(void)
     IFlyoutBase_Hide(base);
     pump(300);
     raised("Closing Closed", "a flyout closes");
+    IFlyoutBase_Release(base);
+    IInspectable_Release(flyout);
+
+    /* Tab goes round in an open flyout, not through the page behind it */
+    page = xaml_load(L"<Button" NS L" Content='Behind'/>", &hr);
+    show(page);
+    hear(page, "Page", &IUIElement_add_GotFocus);
+    flyout = xaml_load(L"<Flyout" NS L"><StackPanel><Button x:Name='a' Content='A'/><Button x:Name='b' Content='B'/></StackPanel></Flyout>", &hr);
+    IInspectable_QueryInterface(flyout, &IID_IFlyout, (void **)&with_content);
+    IFlyout_get_Content(with_content, &content);
+    IFlyout_Release(with_content);
+    IInspectable_QueryInterface(flyout, &IID_IFlyoutBase, (void **)&base);
+    IFlyoutBase_ShowAt(base, fe);
+    pump(300);
+    a = find((IInspectable *)content, L"a", &IID_IInspectable);
+    b = find((IInspectable *)content, L"b", &IID_IInspectable);
+    hear(a, "A", &IUIElement_add_GotFocus);
+    hear(b, "B", &IUIElement_add_GotFocus);
+    if (SUCCEEDED(IInspectable_QueryInterface(a, &IID_IControl, (void **)&control)))
+    {
+        IControl_Focus(control, FocusState_Keyboard, &focused);
+        IControl_Release(control);
+    }
+    pump(100);
+    clear();
+    press_key(VK_TAB);
+    press_key(VK_TAB);
+    raised("B A", "Tab in a flyout");
+    IInspectable_Release(a);
+    IInspectable_Release(b);
+    IUIElement_Release(content);
+    IFlyoutBase_Hide(base);
+    pump(200);
+    IInspectable_Release(page);
     IFrameworkElement_Release(fe);
     IFlyoutBase_Release(base);
     IInspectable_Release(flyout);
@@ -836,6 +900,25 @@ static void check_svg(void)
     check(near_to(pixel(330, 120), 255, 0, 0) && near_to(pixel(350, 120), 255, 255, 255), "dashes, %06lx, %06lx", pixel(330, 120), pixel(350, 120));
     unload(object);
 
+    /* a color that names itself, a line of a single point, one of none, and dashes too fine to draw */
+    write_file(L"odd.svg", "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 10'><title>&amp;&lt; & &#x41;</title>"
+        "<g color=' currentColor'><rect width='10' height='10' fill=' currentColor'/></g>"
+        "<path d='M15 5' stroke='red' stroke-width='4' stroke-linecap='square'/><path d='' stroke='red'/>"
+        "<path d='M20 5H30' stroke='red' stroke-width='10' stroke-dasharray='1e-12'/>"
+        "<path d='M30 5H40' stroke='lime' stroke-width='10' stroke-dasharray='1e308 1e308'/></svg>");
+    object = xaml_load(L"<Image" NS L" Width='400' HorizontalAlignment='Left' VerticalAlignment='Top'><Image.Source>"
+                       L"<SvgImageSource UriSource='ms-appx:///odd.svg'/></Image.Source></Image>", &hr);
+    if (object)
+    {
+        show(object);
+        pump(300);
+        snapshot();
+        check(near_to(pixel(50, 50), 0, 0, 0), "currentColor of itself is black, %06lx", pixel(50, 50));
+        check(near_to(pixel(150, 50), 255, 0, 0) && near_to(pixel(180, 50), 255, 255, 255), "a point with square ends, %06lx", pixel(150, 50));
+        check(near_to(pixel(250, 50), 255, 0, 0) && near_to(pixel(350, 50), 0, 255, 0), "odd dashes, %06lx, %06lx", pixel(250, 50), pixel(350, 50));
+        unload(object);
+    }
+
     object = xaml_load(L"<Image" NS L"><Image.Source><SvgImageSource x:Name='broken' UriSource='ms-appx:///broken.svg'/></Image.Source></Image>", &hr);
     source = object ? find(object, L"broken", &IID_IInspectable) : NULL;
     clear();
@@ -943,14 +1026,21 @@ static UINT32 selected_dates(IInspectable *view, INT64 *first)
     return count;
 }
 
+static HRESULT put_ticks(void *object, const struct slot *slot, INT64 ticks)   /* a DateTime or a TimeSpan */
+{
+    typedef HRESULT (WINAPI *fn)(void *iface, INT64 value);
+    IUnknown *iface;
+    HRESULT hr = IUnknown_QueryInterface((IUnknown *)object, &slot->iid, (void **)&iface);
+
+    if (FAILED(hr)) return hr;
+    hr = ((fn)(*(void ***)iface)[slot->index])(iface, ticks);
+    IUnknown_Release(iface);
+    return hr;
+}
+
 static void set_display_date(IInspectable *view, INT64 ticks)
 {
-    typedef HRESULT (WINAPI *fn)(void *iface, INT64 date);
-    IUnknown *iface;
-
-    if (FAILED(IInspectable_QueryInterface(view, &ICalendarView_SetDisplayDate.iid, (void **)&iface))) return;
-    ((fn)(*(void ***)iface)[ICalendarView_SetDisplayDate.index])(iface, ticks);
-    IUnknown_Release(iface);
+    put_ticks(view, &ICalendarView_SetDisplayDate, ticks);
 }
 
 static void check_calendar(void)
@@ -1040,6 +1130,236 @@ static void check_calendar(void)
           chosen.wYear, chosen.wMonth, chosen.wDay);
     IInspectable_Release(view);
     IInspectable_Release(picker);
+    unload(object);
+}
+
+/* what a reference to a DateTime or a TimeSpan holds (it is released), -1 for NULL */
+static INT64 reference_ticks(IUnknown *reference)
+{
+    PropertyType type = PropertyType_Empty;
+    IPropertyValue *value;
+    INT64 ticks = -2;
+
+    if (!reference) return -1;
+    if (SUCCEEDED(IUnknown_QueryInterface(reference, &IID_IPropertyValue, (void **)&value)))
+    {
+        IPropertyValue_get_Type(value, &type);
+        if (type == PropertyType_DateTime) IPropertyValue_GetDateTime(value, (DateTime *)&ticks);
+        else if (type == PropertyType_TimeSpan) IPropertyValue_GetTimeSpan(value, (TimeSpan *)&ticks);
+        IPropertyValue_Release(value);
+    }
+    IUnknown_Release(reference);
+    return ticks;
+}
+
+static INT64 get_ticks(void *object, const struct slot *slot)
+{
+    INT64 ticks = -3;
+    call(object, slot, &ticks);
+    return ticks;
+}
+
+static INT64 get_reference(void *object, const struct slot *slot)
+{
+    IUnknown *reference = NULL;
+    if (call(object, slot, &reference) != S_OK) return -3;
+    return reference_ticks(reference);
+}
+
+/* a flyout shown with ShowAtAsync */
+static IInspectable *show_at(IInspectable *flyout, const struct slot *slot, IInspectable *target)
+{
+    typedef HRESULT (WINAPI *fn)(void *iface, void *target, IInspectable **operation);
+    IInspectable *operation = NULL;
+    IFrameworkElement *fe;
+    IUnknown *iface;
+    HRESULT hr;
+
+    IInspectable_QueryInterface(flyout, &slot->iid, (void **)&iface);
+    IInspectable_QueryInterface(target, &IID_IFrameworkElement, (void **)&fe);
+    hr = ((fn)(*(void ***)iface)[slot->index])(iface, fe, &operation);
+    check(hr == S_OK && operation, "ShowAtAsync, hr %#lx", hr);
+    IFrameworkElement_Release(fe);
+    IUnknown_Release(iface);
+    pump(300);
+    return operation;
+}
+
+static AsyncStatus status_of(IInspectable *operation, BOOL cancel)
+{
+    AsyncStatus status = 99;
+    IAsyncInfo *info;
+
+    if (!operation || FAILED(IInspectable_QueryInterface(operation, &IID_IAsyncInfo, (void **)&info))) return status;
+    if (cancel) IAsyncInfo_Cancel(info);
+    IAsyncInfo_get_Status(info, &status);
+    IAsyncInfo_Release(info);
+    return status;
+}
+
+static void check_pickers(void)
+{
+    typedef HRESULT (WINAPI *results_fn)(void *iface, IUnknown **result);
+    const INT64 noon = TICKS_2024_06_12 + TICKS_PER_DAY / 2, minute = 600000000;
+    IInspectable *object, *date, *time, *flyout, *operation;
+    IUnknown *result = NULL;
+    INT64 ticks, picked;
+    HRESULT hr;
+
+    object = xaml_load(L"<StackPanel" NS L" Background='White' Padding='20' Spacing='20'><DatePicker x:Name='date' Header='Born'/>"
+                       L"<TimePicker x:Name='time' Header='Alarm' MinuteIncrement='5' ClockIdentifier='24HourClock'/></StackPanel>", &hr);
+    if (!object) { check(0, "loads, hr %#lx", hr); return; }
+    date = find(object, L"date", &IID_IInspectable);
+    time = find(object, L"time", &IID_IInspectable);
+    hear(date, "DateChanged", &IDatePicker_add_DateChanged);
+    hear(date, "SelectedDateChanged", &IDatePicker3_add_SelectedDateChanged);
+    hear(time, "TimeChanged", &ITimePicker_add_TimeChanged);
+    hear(time, "SelectedTimeChanged", &ITimePicker3_add_SelectedTimeChanged);
+    check(get_reference(date, &IDatePicker3_get_SelectedDate) == -1, "no SelectedDate at first");
+    ticks = (get_ticks(date, &IDatePicker_get_MaxYear) - get_ticks(date, &IDatePicker_get_MinYear)) / TICKS_PER_DAY;
+    check(ticks > 200 * 365 && ticks < 201 * 366, "MinYear to MaxYear are 200 years, %I64d days", ticks);
+
+    clear();
+    put_ticks(date, &IDatePicker_put_Date, noon);
+    raised("DateChanged SelectedDateChanged", "Date set");
+    check(get_reference(date, &IDatePicker3_get_SelectedDate) == noon, "it is the SelectedDate");
+    clear();
+    put_ticks(date, &IDatePicker_put_Date, noon);
+    raised("", "the same Date again");
+    call(date, &IDatePicker3_put_SelectedDate, NULL);
+    raised("DateChanged SelectedDateChanged", "SelectedDate cleared");
+    check(!get_ticks(date, &IDatePicker_get_Date), "Date is the empty one, %I64d", get_ticks(date, &IDatePicker_get_Date));
+
+    put_ticks(time, &ITimePicker_put_Time, 13 * 60 * minute + 30 * minute);
+    clear();
+    put_ticks(time, &ITimePicker_put_Time, 14 * 60 * minute + 30 * minute);
+    raised("TimeChanged SelectedTimeChanged", "Time set");
+    check(get_reference(time, &ITimePicker3_get_SelectedTime) == (14 * 60 + 30) * minute, "it is the SelectedTime");
+
+    /* the button opens a flyout: the row two below the middle one, then the tick */
+    put_ticks(date, &IDatePicker_put_Date, noon);
+    show(object);
+    pump(500);
+    click(100, 65);
+    pump(400);
+    clear();
+    click(60, 297);
+    raised("", "a row clicked");
+    click(80, 385);
+    raised("DateChanged SelectedDateChanged", "the date accepted");
+    ticks = (get_ticks(date, &IDatePicker_get_Date) - noon) / TICKS_PER_DAY;
+    check(ticks == 2, "it is %I64d days later", ticks);
+    clear();
+    click(100, 65);
+    pump(400);
+    click(60, 297);
+    click(220, 385);
+    raised("", "the flyout dismissed");
+    check((get_ticks(date, &IDatePicker_get_Date) - noon) / TICKS_PER_DAY == 2, "the date is what it was");
+
+    click(100, 135);
+    pump(400);
+    press_key(VK_DOWN);     /* hours */
+    press_key(VK_TAB);
+    press_key(VK_DOWN);     /* minutes, by five */
+    raised("", "rows chosen by keys");
+    press_key(VK_RETURN);
+    raised("TimeChanged SelectedTimeChanged", "Enter accepts");
+    ticks = get_ticks(time, &ITimePicker_get_Time) / minute;
+    check(ticks == 15 * 60 + 35, "15:35, %I64d minutes", ticks);
+
+    /* the flyouts on their own */
+    flyout = xaml_load(L"<DatePickerFlyout" NS L"/>", &hr);
+    if (!flyout) { check(0, "DatePickerFlyout loads, hr %#lx", hr); return; }
+    hear(flyout, "DatePicked", &IDatePickerFlyout_add_DatePicked);
+    put_ticks(flyout, &IDatePickerFlyout_put_Date, noon);
+    clear();
+    operation = show_at(flyout, &IDatePickerFlyout_ShowAtAsync, date);
+    check(status_of(operation, FALSE) == Started, "ShowAtAsync goes on while it is open, %d", status_of(operation, FALSE));
+    press_key(VK_DOWN);
+    press_key(VK_RETURN);
+    raised("DatePicked", "Enter in the flyout");
+    check(status_of(operation, FALSE) == Completed, "then it completes, %d", status_of(operation, FALSE));
+    if (operation) ((results_fn)(*(void ***)operation)[8])(operation, &result);
+    picked = reference_ticks(result);
+    check(picked == get_ticks(flyout, &IDatePickerFlyout_get_Date) && picked > noon, "with the date");
+    if (operation) IInspectable_Release(operation);
+    pump(300);
+
+    clear();
+    result = (IUnknown *)0xdeadbeef;
+    operation = show_at(flyout, &IDatePickerFlyout_ShowAtAsync, date);
+    press_key(VK_ESCAPE);
+    pump(300);
+    raised("", "Escape in the flyout");
+    check(status_of(operation, FALSE) == Completed, "it completes, %d", status_of(operation, FALSE));
+    if (operation) ((results_fn)(*(void ***)operation)[8])(operation, &result);
+    check(!result, "with nothing");
+    if (operation) IInspectable_Release(operation);
+
+    operation = show_at(flyout, &IDatePickerFlyout_ShowAtAsync, date);
+    check(status_of(operation, TRUE) == Canceled, "cancelled, %d", status_of(operation, FALSE));
+    pump(300);
+    if (operation) IInspectable_Release(operation);
+    IInspectable_Release(flyout);
+    IInspectable_Release(date);
+    IInspectable_Release(time);
+    unload(object);
+}
+
+static INT32 collection_size(IInspectable *object, const struct slot *slot)
+{
+    typedef HRESULT (WINAPI *get_size_fn)(void *iface, UINT32 *value);
+    IUnknown *vector = NULL;
+    UINT32 count = ~0u;
+
+    call(object, slot, &vector);
+    if (!vector) return -1;
+    ((get_size_fn)(*(void ***)vector)[7])(vector, &count);
+    IUnknown_Release(vector);
+    return count;
+}
+
+static void check_hub(void)
+{
+    IInspectable *object, *hub, *third;
+    INT32 index = 0;
+    HRESULT hr;
+
+    object = xaml_load(L"<Grid" NS L" Background='White'><Hub x:Name='hub' Header='Top' Width='600' Height='300' HorizontalAlignment='Left'"
+                       L" VerticalAlignment='Top'><HubSection Header='One' Width='400' IsHeaderInteractive='True'><DataTemplate>"
+                       L"<Border Background='#ff0000' Height='50'/></DataTemplate></HubSection><HubSection Header='Two' Width='400'/>"
+                       L"<HubSection x:Name='third' Header='Three' Width='400'/></Hub></Grid>", &hr);
+    if (!object) { check(0, "loads, hr %#lx", hr); return; }
+    hub = find(object, L"hub", &IID_IInspectable);
+    hear(hub, "SectionsInViewChanged", &IHub_add_SectionsInViewChanged);
+    hear(hub, "SectionHeaderClick", &IHub_add_SectionHeaderClick);
+    call(hub, &IHub_get_DefaultSectionIndex, &index);
+    check(index == -1, "DefaultSectionIndex %d", index);
+    check(collection_size(hub, &IHub_get_Sections) == 3, "sections from markup, %d", collection_size(hub, &IHub_get_Sections));
+    check(!collection_size(hub, &IHub_get_SectionsInView), "none is in view yet, %d", collection_size(hub, &IHub_get_SectionsInView));
+    clear();
+    show(object);
+    pump(500);
+    raised("SectionsInViewChanged", "the Hub shown");
+    check(collection_size(hub, &IHub_get_SectionsInView) == 2, "two in view, %d", collection_size(hub, &IHub_get_SectionsInView));
+    snapshot();
+    for (index = 60; index < 299 && pixel(100, index) != 0xff0000; index++) ;
+    check(pixel(100, index + 40) == 0xff0000, "a section shows its ContentTemplate, %d", index);
+
+    clear();
+    for (index -= 8; index > 40 && !strcmp(events, ""); index -= 12) click(30, index);
+    raised("SectionHeaderClick", "a header clicked");
+    clear();
+    if ((third = find(object, L"third", &IID_IInspectable)))
+    {
+        hr = call(hub, &IHub_ScrollToSection, third);
+        pump(1000);
+        check(hr == S_OK, "ScrollToSection, hr %#lx", hr);
+        raised("SectionsInViewChanged", "scrolled to the last section");
+        IInspectable_Release(third);
+    }
+    IInspectable_Release(hub);
     unload(object);
 }
 
@@ -1163,6 +1483,8 @@ static void CALLBACK verify(HWND window, UINT msg, UINT_PTR id, DWORD time)
     check_drawing();
     check_svg();
     check_calendar();
+    check_pickers();
+    check_hub();
     check_drags();
     statics = get_factory(L"Windows.UI.Xaml.Application", &IID_IApplicationStatics);
     IApplicationStatics_get_Current(statics, &app);
