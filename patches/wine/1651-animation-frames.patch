@@ -1,0 +1,169 @@
+Subject: windows.ui: A running animation has key frames of its own.
+
+An app can change the animation object while it runs. A brush that gets another video takes its handler off the first
+one, which went on drawing for each frame. Timers without a window have ids of their own in each thread, so animation
+batches and holding gestures look at the thread too.
+
+diff --git a/dlls/windows.ui/animation.c b/dlls/windows.ui/animation.c
+--- a/dlls/windows.ui/animation.c
++++ b/dlls/windows.ui/animation.c
+@@ -1130,9 +1130,9 @@
+ struct running
+ {
+     struct list entry;
+-    IVisual *visual;                     /* referenced, as is the animation */
++    IVisual *visual;                     /* referenced */
+     WCHAR name[64];                      /* the property: "Opacity", "Offset.X", ... */
+-    ICompositionAnimation *animation;
++    struct animation values;             /* the animation's as it started, with key frames of its own: the app may change it */
+     FLOAT from[4];                       /* the property's value when it started: key frames after progress 0 move from it */
+     ULONGLONG start;
+ };
+@@ -1153,14 +1153,14 @@
+ {
+     list_remove( &r->entry );
+     IVisual_Release( r->visual );
+-    ICompositionAnimation_Release( r->animation );
++    free( r->values.frames );
+     free( r );
+ }
+ 
+ /* the value at now; FALSE while it waits for its delay; done once it has run all its iterations */
+ static BOOL running_value( struct running *r, ULONGLONG now, FLOAT *v, BOOL *done )
+ {
+-    struct animation *anim = animation_from( r->animation );
++    struct animation *anim = &r->values;
+     ULONGLONG elapsed = now - r->start, delay = anim->delay.Duration / 10000, total, t, iter;
+     ULONGLONG duration = max( anim->duration.Duration / 10000, 1 );
+     const struct key_frame *a, *b = NULL;
+@@ -1225,7 +1225,7 @@
+         {
+             IVisual_AddRef( (steps[n].visual = r->visual) );
+             lstrcpyW( steps[n].name, r->name );
+-            steps[n].count = kind_sizes[animation_from( r->animation )->kind];
++            steps[n].count = kind_sizes[r->values.kind];
+             n++;
+         }
+         else done = !steps;
+@@ -1259,8 +1259,17 @@
+         return FALSE;
+     for (i = 0; i < anim->frame_count; i++) if (anim->frames[i].expression) return FALSE;
+     if (!(r = calloc( 1, sizeof(*r) ))) return FALSE;
++    r->values.kind = anim->kind;
++    r->values.delay = anim->delay;
++    r->values.duration = anim->duration;
++    r->values.iteration_behavior = anim->iteration_behavior;
++    r->values.iteration_count = anim->iteration_count;
++    r->values.direction = anim->direction;
++    r->values.delay_behavior = anim->delay_behavior;
++    r->values.frame_count = anim->frame_count;
++    if (!(r->values.frames = malloc( anim->frame_count * sizeof(*anim->frames) ))) { free( r ); return FALSE; }
++    memcpy( r->values.frames, anim->frames, anim->frame_count * sizeof(*anim->frames) );
+     IVisual_AddRef( (r->visual = visual) );
+-    ICompositionAnimation_AddRef( (r->animation = iface) );
+     lstrcpyW( r->name, name );
+     memcpy( r->from, from, count * sizeof(FLOAT) );
+     r->start = GetTickCount64();
+@@ -1410,7 +1419,8 @@
+     free( list );
+ }
+ 
+-static struct { UINT_PTR timer; struct batch *batch; } batch_timers[32];
++/* the ids of timers without a window are each thread's own */
++static struct { UINT_PTR timer; DWORD tid; struct batch *batch; } batch_timers[32];
+ 
+ static void CALLBACK batch_timer_proc( HWND hwnd, UINT msg, UINT_PTR id, DWORD time )
+ {
+@@ -1421,7 +1431,7 @@
+     EnterCriticalSection( &batch_cs );
+     for (i = 0; i < ARRAY_SIZE(batch_timers); i++)
+     {
+-        if (batch_timers[i].timer != id) continue;
++        if (batch_timers[i].timer != id || batch_timers[i].tid != GetCurrentThreadId()) continue;
+         batch = batch_timers[i].batch;
+         batch_timers[i].timer = 0;
+         break;
+@@ -1451,6 +1461,7 @@
+     {
+         if (batch_timers[i].timer) continue;
+         batch_timers[i].timer = batch->timer;
++        batch_timers[i].tid = GetCurrentThreadId();
+         batch_timers[i].batch = batch;
+         break;
+     }
+diff --git a/dlls/windows.ui/composition.c b/dlls/windows.ui/composition.c
+--- a/dlls/windows.ui/composition.c
++++ b/dlls/windows.ui/composition.c
+@@ -717,11 +717,12 @@
+ static void brush_set_surface( struct brush *impl, ICompositionSurface *surface )
+ {
+     IWineMediaPlayerVideo *video = NULL;
++    EventRegistrationToken token = {0};
+ 
+     if (surface) ICompositionSurface_AddRef( surface );
+     if (surface && SUCCEEDED(ICompositionSurface_QueryInterface( surface, &IID_IWineMediaPlayerVideo, (void **)&video )))
+     {
+-        if (FAILED(IWineMediaPlayerVideo_AddFrameHandler( video, (IUnknown *)&frame_handler_obj, &impl->frame_token )))
++        if (FAILED(IWineMediaPlayerVideo_AddFrameHandler( video, (IUnknown *)&frame_handler_obj, &token )))
+             WARN( "no frame handler on %p\n", video );
+     }
+ 
+@@ -734,6 +735,7 @@
+     if (impl->surface) ICompositionSurface_Release( impl->surface );
+     impl->surface = surface;
+     impl->video = video;
++    impl->frame_token = token;
+     LeaveCriticalSection( &comp_cs );
+     tree_changed();
+ }
+diff --git a/dlls/twinapi.appcore/gesture.c b/dlls/twinapi.appcore/gesture.c
+--- a/dlls/twinapi.appcore/gesture.c
++++ b/dlls/twinapi.appcore/gesture.c
+@@ -355,7 +355,8 @@
+ 
+ /* ---- holding: a timer on the app's thread, which pumps messages for its CoreWindow ---- */
+ 
+-static struct { UINT_PTR timer; struct recognizer *impl; } hold_timers[16];
++/* the ids of timers without a window are each thread's own */
++static struct { UINT_PTR timer; DWORD tid; struct recognizer *impl; } hold_timers[16];
+ static CRITICAL_SECTION hold_cs;
+ static CRITICAL_SECTION_DEBUG hold_cs_debug =
+ {
+@@ -372,7 +373,7 @@
+     if (!impl->hold_timer) return;
+     KillTimer( NULL, impl->hold_timer );
+     EnterCriticalSection( &hold_cs );
+-    for (i = 0; i < ARRAY_SIZE(hold_timers); i++) if (hold_timers[i].timer == impl->hold_timer) hold_timers[i].timer = 0;
++    for (i = 0; i < ARRAY_SIZE(hold_timers); i++) if (hold_timers[i].impl == impl) hold_timers[i].timer = 0;
+     LeaveCriticalSection( &hold_cs );
+     impl->hold_timer = 0;
+ }
+@@ -384,14 +385,16 @@
+     UINT32 i;
+ 
+     EnterCriticalSection( &hold_cs );
+-    for (i = 0; i < ARRAY_SIZE(hold_timers); i++) if (hold_timers[i].timer == id) impl = hold_timers[i].impl;
++    for (i = 0; i < ARRAY_SIZE(hold_timers); i++) 
++    {
++        if (hold_timers[i].timer != id || hold_timers[i].tid != GetCurrentThreadId()) continue;
++        impl = hold_timers[i].impl;
++        hold_timers[i].timer = 0;
++    }
+     LeaveCriticalSection( &hold_cs );
+     KillTimer( NULL, id );
+     if (!impl) return;
+     impl->hold_timer = 0;
+-    EnterCriticalSection( &hold_cs );
+-    for (i = 0; i < ARRAY_SIZE(hold_timers); i++) if (hold_timers[i].timer == id) hold_timers[i].timer = 0;
+-    LeaveCriticalSection( &hold_cs );
+     if (impl->moved || !impl->contact_count || impl->holding) return;
+     if (impl->contact_count < impl->hold_min || impl->contact_count > impl->hold_max) return;
+     impl->holding = TRUE;
+@@ -413,6 +416,7 @@
+     {
+         if (hold_timers[i].timer) continue;
+         hold_timers[i].timer = impl->hold_timer;
++        hold_timers[i].tid = GetCurrentThreadId();
+         hold_timers[i].impl = impl;
+         break;
+     }
