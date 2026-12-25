@@ -1,0 +1,92 @@
+Subject: iertutil, windows.globalization, msspellcheckingfacility: Characters outside the BMP, and first use.
+
+A character made of two UTF-16 units was turned into UTF-8 one unit at a time, which gives two that don't exist. A time
+before 1601 has a fixed date in a calendar, and the list of spelling languages is made once when two threads ask first.
+
+diff --git a/dlls/iertutil/main.c b/dlls/iertutil/main.c
+--- a/dlls/iertutil/main.c
++++ b/dlls/iertutil/main.c
+@@ -510,7 +510,13 @@
+             utf8[n++] = hex_value(src[i + 1]) * 16 + hex_value(src[i + 2]);
+             i += 2;
+         }
+-        else n += WideCharToMultiByte(CP_UTF8, 0, src + i, 1, utf8 + n, 3, NULL, NULL);
++        else
++        {
++            /* a surrogate pair is one character */
++            int count = IS_HIGH_SURROGATE(src[i]) && i + 1 < len && IS_LOW_SURROGATE(src[i + 1]) ? 2 : 1;
++            n += WideCharToMultiByte(CP_UTF8, 0, src + i, count, utf8 + n, 3 * count, NULL, NULL);
++            i += count - 1;
++        }
+     }
+     out_len = MultiByteToWideChar(CP_UTF8, 0, utf8, n, NULL, 0);
+     if (!(out = malloc((out_len + 1) * sizeof(WCHAR)))) { free(utf8); return E_OUTOFMEMORY; }
+diff --git a/dlls/iertutil/www_form.c b/dlls/iertutil/www_form.c
+--- a/dlls/iertutil/www_form.c
++++ b/dlls/iertutil/www_form.c
+@@ -284,7 +284,13 @@
+             i += 2;
+         }
+         else if (s[i] < 0x80) bytes[n++] = (char)s[i];
+-        else n += WideCharToMultiByte(CP_UTF8, 0, s + i, 1, bytes + n, 3, NULL, NULL);
++        else
++        {
++            /* a surrogate pair is one character */
++            int count = IS_HIGH_SURROGATE(s[i]) && i + 1 < len && IS_LOW_SURROGATE(s[i + 1]) ? 2 : 1;
++            n += WideCharToMultiByte(CP_UTF8, 0, s + i, count, bytes + n, 3 * count, NULL, NULL);
++            i += count - 1;
++        }
+     }
+     wlen = MultiByteToWideChar(CP_UTF8, 0, bytes, n, NULL, 0);
+     if (!(wide = malloc((wlen + 1) * sizeof(WCHAR))))
+diff --git a/dlls/windows.globalization/calendar.c b/dlls/windows.globalization/calendar.c
+--- a/dlls/windows.globalization/calendar.c
++++ b/dlls/windows.globalization/calendar.c
+@@ -74,7 +74,8 @@
+ static void get_fields( struct calendar *impl, struct fields *f )
+ {
+     FILETIME ft, local_ft;
+-    SYSTEMTIME utc_st, st;
++    /* what stays for a time before 1601, which FILETIME doesn't have */
++    SYSTEMTIME utc_st = { 1601, 1, 1, 1 }, st = { 1601, 1, 1, 1 };
+ 
+     ft.dwLowDateTime = (DWORD)impl->utc;
+     ft.dwHighDateTime = (DWORD)(impl->utc >> 32);
+diff --git a/dlls/windows.globalization/preferences2.c b/dlls/windows.globalization/preferences2.c
+--- a/dlls/windows.globalization/preferences2.c
++++ b/dlls/windows.globalization/preferences2.c
+@@ -603,8 +603,8 @@
+ HRESULT preferences_statics_query( IInspectable *outer, REFIID iid, void **out )
+ {
+     if (IsEqualGUID( iid, &IID_IGlobalizationPreferencesStatics2 ))
+-        return tearoff_create( outer, iid, &preferences2_vtbl, out );
++        return tearoff_create( outer, &IID_IGlobalizationPreferencesStatics2, &preferences2_vtbl, out );
+     if (IsEqualGUID( iid, &IID_IGlobalizationPreferencesStatics3 ))
+-        return tearoff_create( outer, iid, &preferences3_vtbl, out );
++        return tearoff_create( outer, &IID_IGlobalizationPreferencesStatics3, &preferences3_vtbl, out );
+     return E_NOINTERFACE;
+ }
+diff --git a/dlls/msspellcheckingfacility/main.c b/dlls/msspellcheckingfacility/main.c
+--- a/dlls/msspellcheckingfacility/main.c
++++ b/dlls/msspellcheckingfacility/main.c
+@@ -175,12 +175,18 @@
+ static const WCHAR *languages[2];
+ static ULONG language_count;
+ 
+-static void init_languages(void)
++static BOOL WINAPI init_languages_once( INIT_ONCE *once, void *param, void **context )
+ {
+-    if (language_count) return;
+     if (!GetUserDefaultLocaleName( user_language, ARRAY_SIZE(user_language) )) wcscpy( user_language, L"en-US" );
+     languages[language_count++] = user_language;
+     if (wcsicmp( user_language, L"en-US" )) languages[language_count++] = L"en-US";
++    return TRUE;
++}
++
++static void init_languages(void)
++{
++    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
++    InitOnceExecuteOnce( &once, init_languages_once, NULL, NULL );
+ }
+ 
+ static BOOL is_supported( const WCHAR *tag )
