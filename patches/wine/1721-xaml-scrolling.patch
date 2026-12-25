@@ -1,0 +1,2710 @@
+Subject: windows.ui.xaml: Scrolling with a finger, zooming, snap points and the panels' spacing.
+
+A finger couldn't scroll anything: only the wheel, the keys and the scroll bars moved a ScrollViewer or a list. A finger
+now moves the nearest ScrollViewer that can go its way, along one axis if it moves mostly along it, and the content goes
+on by its inertia. What the finger pressed gets PointerCanceled and PointerCaptureLost, and no Click or Tapped.
+DirectManipulationStarted and DirectManipulationCompleted, which were never raised, are.
+
+ChangeView moved at once. It takes a moment, unless it is told not to, with ViewChanging and intermediate ViewChanged
+events on the way. ViewChanging has the next and the final view.
+
+ZoomFactor was always 1. ChangeView, ZoomToFactor, two fingers and the wheel with Ctrl zoom, within MinZoomFactor and
+MaxZoomFactor.
+
+The snap points were kept and not used. They say where scrolling and zooming end, from the children of a panel or an
+element's own IScrollSnapPointsInfo, which StackPanel, WrapGrid and CarouselPanel now have.
+
+StackPanel.Spacing and Grid.RowSpacing and ColumnSpacing were ignored by the layout.
+diff --git a/dlls/windows.ui.xaml/Makefile.in b/dlls/windows.ui.xaml/Makefile.in
+index a50f98b..6a41bcc 100644
+--- a/dlls/windows.ui.xaml/Makefile.in
++++ b/dlls/windows.ui.xaml/Makefile.in
+@@ -73,6 +73,7 @@ SOURCES = \
+ 	navigation.c \
+ 	navtransition.c \
+ 	overrides.c \
++	pan.c \
+ 	panel.c \
+ 	peer.c \
+ 	pivot.c \
+@@ -84,6 +85,7 @@ SOURCES = \
+ 	range.c \
+ 	render.c \
+ 	scroll.c \
++	scroll_view.c \
+ 	reader.c \
+ 	settings_flyout.c \
+ 	shapes.c \
+diff --git a/dlls/windows.ui.xaml/button.c b/dlls/windows.ui.xaml/button.c
+index 115e876..03be2a8 100644
+--- a/dlls/windows.ui.xaml/button.c
++++ b/dlls/windows.ui.xaml/button.c
+@@ -1614,6 +1614,7 @@ static HRESULT WINAPI content_control_put_Content( IContentControl *iface, IInsp
+ 
+     TRACE( "iface %p, value %p.\n", iface, value );
+ 
++    scroll_content_changing( impl );
+     if (old && old->parent == &impl->element) element_set_parent( old, NULL );
+     button_drop_templated_content( impl );
+     if (value) IInspectable_AddRef( value );
+diff --git a/dlls/windows.ui.xaml/control.h b/dlls/windows.ui.xaml/control.h
+index 4b515a5..9875f42 100644
+--- a/dlls/windows.ui.xaml/control.h
++++ b/dlls/windows.ui.xaml/control.h
+@@ -190,6 +190,7 @@ void scroll_arrange( struct button *impl, struct layout_context *ctx );
+ void scroll_render( struct button *impl, struct layout_context *ctx );
+ void scroll_pointer( struct button *impl, UINT msg, float x, float y );
+ BOOL scroll_key( struct button *impl, BOOL down, WPARAM vk );
++void scroll_content_changing( struct button *impl );
+ BOOL scroll_wheel( struct button *impl, INT32 delta, BOOL horizontal );
+ void scroll_destroy( struct button *impl );
+ 
+diff --git a/dlls/windows.ui.xaml/gestures.c b/dlls/windows.ui.xaml/gestures.c
+index 3991ead..e8bfec4 100644
+--- a/dlls/windows.ui.xaml/gestures.c
++++ b/dlls/windows.ui.xaml/gestures.c
+@@ -443,6 +443,25 @@ BOOL gestures_holding( void )
+     return g.holding;
+ }
+ 
++/* a drag and drop is under way */
++BOOL gestures_dragging( void )
++{
++    return g.dragging;
++}
++
++/* the press has become something else: no hold, no manipulation and no tap comes of it */
++void gestures_cancel( void )
++{
++    stop_hold_timer();
++    if (g.holding) raise_holding( HOLDING_CANCELED, g.last_x, g.last_y );
++    g.holding = FALSE;
++    thumb_end( g.thumb_x, g.thumb_y, TRUE );
++    if (g.container && g.started && !g.completed) raise_completed( FALSE, g.last_x, g.last_y );
++    manipulation_end( NULL );
++    set_ref( &g.drag_source, NULL );
++    set_ref( &g.pressed, NULL );
++}
++
+ /* the release: TRUE if the press was a hold or a manipulation, which is no tap */
+ BOOL gestures_release( float x, float y )
+ {
+diff --git a/dlls/windows.ui.xaml/items.c b/dlls/windows.ui.xaml/items.c
+index a9da409..7c8cecd 100644
+--- a/dlls/windows.ui.xaml/items.c
++++ b/dlls/windows.ui.xaml/items.c
+@@ -3841,6 +3841,17 @@ IInspectable *items_scroll_viewer( struct xaml_element *element )
+     return impl->scroll_object;
+ }
+ 
++/* the items panel in a ScrollViewer that is a list's, whether the list's own or in its template; NULL in any other */
++struct xaml_element *items_panel_in( struct xaml_element *viewer )
++{
++    struct xaml_element *element, *panel, *e;
++
++    for (element = viewer; element && !is_items_element( element ); element = element->parent) ;
++    if (!element || !(panel = element_from_object( impl_from_element( element )->panel_object ))) return NULL;
++    for (e = panel->parent; e && e != element; e = e->parent) if (e == viewer) return panel;
++    return NULL;
++}
++
+ static const struct element_ops combo_layer_ops =
+ {
+     .measure = combo_layer_measure,
+diff --git a/dlls/windows.ui.xaml/pan.c b/dlls/windows.ui.xaml/pan.c
+new file mode 100644
+index 0000000..edf6cf4
+--- /dev/null
++++ b/dlls/windows.ui.xaml/pan.c
+@@ -0,0 +1,343 @@
++/* A finger scrolling and zooming a ScrollViewer: direct manipulation
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 3 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * An attribution must be kept, under section 7(b) of the GNU General
++ * Public License 3 (see NOTICE in wine-pogue): "Based on wine-pogue by
++ * Geoff Woollams, https://github.com/geoffwoollams/wine-pogue"
++ */
++
++#include <math.h>
++
++#include "private.h"
++#include "scroll.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(xaml);
++
++/* A finger pressed on what is in a ScrollViewer is an ordinary pointer until it has moved a little. If a ScrollViewer
++ * around it can scroll that way, and no element in between takes the movement itself (its ManipulationMode isn't System,
++ * or it is a Slider or the like), the finger is the ScrollViewer's from there on: the elements get PointerCanceled,
++ * PointerCaptureLost and PointerExited, no Tapped or Click, and DirectManipulationStarted is raised. The nearest
++ * ScrollViewer that isn't at its end that way is taken, where the ones inside let scrolling chain. A movement mostly along
++ * one axis stays on it (IsHorizontalRailEnabled, IsVerticalRailEnabled). With ZoomMode Enabled two fingers zoom, the
++ * content under them staying there. A finger lifted while it moves leaves the content going, slowing down evenly, and
++ * the snap points say where it may end; DirectManipulationCompleted follows once it has. A mouse or a pen doesn't scroll
++ * this way. */
++
++#define PAN_THRESHOLD 6.0f      /* view pixels before a press becomes a pan */
++#define RAIL_SLOPE 0.4f         /* across : along, below which a pan stays on its axis */
++#define DECELERATION 0.0025     /* px/ms² */
++#define MIN_VELOCITY 0.05       /* px/ms: slower than this the content stops where the finger left it */
++#define VELOCITY_MS 80          /* the velocity is that of the finger's last moments */
++#define SNAP_MS 250
++
++enum { PAN_NONE, PAN_PRESSED, PAN_ACTIVE };
++
++static struct
++{
++    int state;
++    struct xaml_element *target;    /* what the first finger pressed; referenced */
++    struct xaml_element *viewer;    /* the ScrollViewer moved, referenced */
++    struct { UINT32 id; float x, y, press_x, press_y; } fingers[2];
++    UINT32 count;
++    BOOL rail_h, rail_v;            /* it only moves along this axis */
++    /* since the fingers on the screen are these: */
++    float center_x, center_y, distance;
++    struct scroll_view from;
++    struct { DWORD time; double h, v; } samples[8];   /* the view asked for, before it was kept inside the content */
++    UINT32 sample_count;
++} pan;
++
++static void set_ref( struct xaml_element **slot, struct xaml_element *element )
++{
++    if (element) IUIElement_AddRef( &element->IUIElement_iface );
++    if (*slot) IUIElement_Release( &(*slot)->IUIElement_iface );
++    *slot = element;
++}
++
++/* controls that take a finger's movement for themselves */
++static BOOL takes_movement( struct xaml_element *element )
++{
++    static const WCHAR *const names[] =
++    {
++        L"Windows.UI.Xaml.Controls.Slider", L"Windows.UI.Xaml.Controls.Primitives.Thumb",
++        L"Windows.UI.Xaml.Controls.Primitives.ScrollBar", L"Windows.UI.Xaml.Controls.ToggleSwitch",
++        L"Windows.UI.Xaml.Controls.InkCanvas", L"Windows.UI.Xaml.Controls.WebView",
++    };
++    UINT32 i;
++
++    if (element->manipulation_mode != 0x10000) return TRUE;   /* ManipulationModes.System */
++    for (i = 0; element->class_name && i < ARRAY_SIZE(names); i++) if (!wcscmp( element->class_name, names[i] )) return TRUE;
++    return FALSE;
++}
++
++/* the ScrollViewer a movement of (dx, dy) of a finger on element moves, or NULL */
++static struct xaml_element *find_viewer( struct xaml_element *element, float dx, float dy )
++{
++    BOOL horizontal = fabsf( dx ) > fabsf( dy );
++    struct xaml_element *first = NULL;
++    struct scroll_state *s;
++    struct scroll_view now;
++
++    for (; element; element = element->parent)
++    {
++        double at, end;
++
++        if (takes_movement( element )) break;
++        if (!(s = scroll_from_element( element ))) continue;
++        now = scroll_current( s );
++        at = horizontal ? now.h : now.v;
++        end = horizontal ? scroll_max_h( s, now.zoom ) : scroll_max_v( s, now.zoom );
++        if (!(horizontal ? scroll_enabled_h( s ) : scroll_enabled_v( s )) || end <= 0) continue;
++        if (!first) first = element;
++        /* the content follows the finger: a finger going down shows what is above */
++        if ((horizontal ? dx : dy) < 0 ? at < end - 0.5 : at > 0.5) return element;
++        if (!(horizontal ? s->h_chain : s->v_chain)) return first;
++    }
++    return first;
++}
++
++static struct xaml_element *find_zoomed( struct xaml_element *element )
++{
++    struct scroll_state *s;
++
++    for (; element && !takes_movement( element ); element = element->parent)
++        if ((s = scroll_from_element( element )) && s->zoom_mode == ZoomMode_Enabled) return element;
++    return NULL;
++}
++
++/* where the fingers are, in the viewport */
++static void fingers_place( struct scroll_state *s, float *x, float *y, float *distance )
++{
++    const Thickness *b = &s->button->border_thickness, *p = &s->button->padding;
++    float fx[2] = {0}, fy[2] = {0};
++    UINT32 i;
++
++    for (i = 0; i < pan.count; i++)
++    {
++        element_point_from_window( pan.viewer, pan.fingers[i].x, pan.fingers[i].y, &fx[i], &fy[i] );
++        fx[i] -= b->Left + p->Left;
++        fy[i] -= b->Top + p->Top;
++    }
++    *x = pan.count > 1 ? (fx[0] + fx[1]) / 2 : fx[0];
++    *y = pan.count > 1 ? (fy[0] + fy[1]) / 2 : fy[0];
++    *distance = pan.count > 1 ? max( 1.0f, hypotf( fx[1] - fx[0], fy[1] - fy[0] ) ) : 0;
++}
++
++/* a finger came or went: the movement goes on from the present view */
++static void rebase( struct scroll_state *s )
++{
++    fingers_place( s, &pan.center_x, &pan.center_y, &pan.distance );
++    pan.from = scroll_current( s );
++    pan.sample_count = 0;
++}
++
++static void begin( struct xaml_element *viewer )
++{
++    struct scroll_state *s = scroll_from_element( viewer );
++
++    TRACE( "%p: a finger moves the ScrollViewer.\n", viewer );
++    set_ref( &pan.viewer, viewer );
++    pan.state = PAN_ACTIVE;
++    scroll_stop( s );
++    rebase( s );
++    scroll_raise_manipulation( s, TRUE );
++}
++
++static void end( void )
++{
++    pan.state = PAN_NONE;
++    pan.count = 0;
++    set_ref( &pan.target, NULL );
++    set_ref( &pan.viewer, NULL );
++}
++
++static void follow( struct scroll_state *s )
++{
++    struct scroll_view view = pan.from;
++    float x, y, distance;
++
++    fingers_place( s, &x, &y, &distance );
++    if (pan.count > 1 && s->zoom_mode == ZoomMode_Enabled)
++        view.zoom = min( max( pan.from.zoom * distance / pan.distance, s->min_zoom ), s->max_zoom );
++    view.h = (pan.from.h + pan.center_x) / pan.from.zoom * view.zoom - x;
++    view.v = (pan.from.v + pan.center_y) / pan.from.zoom * view.zoom - y;
++    if (pan.count == 1 && pan.rail_v) view.h = pan.from.h;
++    if (pan.count == 1 && pan.rail_h) view.v = pan.from.v;
++    if (pan.sample_count == ARRAY_SIZE(pan.samples))
++        memmove( &pan.samples[0], &pan.samples[1], --pan.sample_count * sizeof(pan.samples[0]) );
++    pan.samples[pan.sample_count].time = GetTickCount();
++    pan.samples[pan.sample_count].h = view.h;
++    pan.samples[pan.sample_count++].v = view.v;
++    scroll_set_view( s, view, NULL, TRUE, FALSE );
++}
++
++/* how fast the view was moving when the finger lifted, px/ms */
++static void release_velocity( double *h, double *v )
++{
++    DWORD now = GetTickCount();
++    UINT32 i, last = pan.sample_count - 1;
++
++    *h = *v = 0;
++    if (pan.sample_count < 2 || now - pan.samples[last].time > VELOCITY_MS) return;   /* it had stopped */
++    for (i = 0; i < last - 1 && pan.samples[last].time - pan.samples[i].time > VELOCITY_MS; i++) ;
++    if (pan.samples[last].time == pan.samples[i].time) return;
++    *h = (pan.samples[last].h - pan.samples[i].h) / (pan.samples[last].time - pan.samples[i].time);
++    *v = (pan.samples[last].v - pan.samples[i].v) / (pan.samples[last].time - pan.samples[i].time);
++}
++
++static void release( struct scroll_state *s )
++{
++    struct scroll_view now = scroll_current( s ), to = now;
++    double vh, vv, speed, distance;
++    DWORD duration = SNAP_MS;
++
++    release_velocity( &vh, &vv );
++    speed = hypot( vh, vv );
++    if (s->scroll_inertia && speed > MIN_VELOCITY)
++    {
++        distance = speed * speed / (2 * DECELERATION);
++        to.h += distance * vh / speed;
++        to.v += distance * vv / speed;
++    }
++    else speed = 0;
++    to.zoom = scroll_snap_zoom( s, pan.from.zoom, now.zoom );
++    if (to.zoom != now.zoom)
++    {
++        /* about the middle of the viewport */
++        to.h = (to.h + s->viewport_w / 2) / now.zoom * to.zoom - s->viewport_w / 2;
++        to.v = (to.v + s->viewport_h / 2) / now.zoom * to.zoom - s->viewport_h / 2;
++    }
++    if (scroll_enabled_h( s )) to.h = scroll_snap( s, FALSE, pan.from.h, to.h, to.zoom );
++    if (scroll_enabled_v( s )) to.v = scroll_snap( s, TRUE, pan.from.v, to.v, to.zoom );
++    to = scroll_clamp( s, to );
++    distance = hypot( to.h - now.h, to.v - now.v );
++    if (distance < 0.5 && to.zoom == now.zoom)
++    {
++        if (!scroll_set_view( s, to, NULL, FALSE, FALSE )) scroll_raise_changed( s, FALSE );
++        scroll_raise_manipulation( s, FALSE );
++        return;
++    }
++    /* it starts as fast as the finger was: evenly slowed down, that takes twice the distance at that speed */
++    if (speed) duration = min( max( 2 * distance / speed, 100 ), 3000 );
++    scroll_animate( s, to, duration, TRUE );
++}
++
++/* A message (WM_POINTERDOWN, WM_POINTERUPDATE or WM_POINTERUP) of a finger, over the element hit. FALSE: it is an ordinary
++ * pointer's. */
++BOOL pan_contact( struct xaml_element *hit, UINT msg, UINT32 id, BOOL primary, float x, float y )
++{
++    struct xaml_element *element, *viewer = NULL;
++    struct scroll_state *s;
++    BOOL ret = pan.state == PAN_ACTIVE;
++    float dx, dy;
++    UINT32 i;
++
++    for (i = 0; i < pan.count; i++) if (pan.fingers[i].id == id) break;
++    switch (msg)
++    {
++    case WM_POINTERDOWN:
++        if (primary)
++        {
++            if (pan.state == PAN_ACTIVE && (s = scroll_from_element( pan.viewer ))) release( s );
++            end();
++            i = 0;
++            set_ref( &pan.target, hit );
++            if (hit) pan.state = PAN_PRESSED;
++            ret = FALSE;
++        }
++        if (pan.state == PAN_NONE) return FALSE;
++        if (i == ARRAY_SIZE(pan.fingers)) return ret;   /* a third finger */
++        pan.fingers[i].id = id;
++        pan.fingers[i].x = pan.fingers[i].press_x = x;
++        pan.fingers[i].y = pan.fingers[i].press_y = y;
++        pan.count = max( pan.count, i + 1 );
++        if (pan.state == PAN_ACTIVE)
++        {
++            if ((s = scroll_from_element( pan.viewer ))) rebase( s );
++            return TRUE;
++        }
++        if (!primary) return FALSE;
++        /* a finger put on content still moving stops it, and presses nothing */
++        for (element = hit; element; element = element->parent)
++        {
++            if (!(s = scroll_from_element( element )) || !s->animating || !s->inertia) continue;
++            begin( element );
++            return TRUE;
++        }
++        return FALSE;
++
++    case WM_POINTERUPDATE:
++        if (i == pan.count) return ret;
++        pan.fingers[i].x = x;
++        pan.fingers[i].y = y;
++        if (pan.state == PAN_ACTIVE)
++        {
++            if ((s = scroll_from_element( pan.viewer ))) follow( s );
++            return TRUE;
++        }
++        if (pan.state != PAN_PRESSED || gestures_holding() || gestures_dragging()) return FALSE;
++        dx = x - pan.fingers[i].press_x;
++        dy = y - pan.fingers[i].press_y;
++        if (hypotf( dx, dy ) < PAN_THRESHOLD) return FALSE;
++        if (pan.count > 1) viewer = find_zoomed( pan.target );
++        if (!viewer && i == 0)
++        {
++            viewer = find_viewer( pan.target, dx, dy );
++            if (!viewer) pan.state = PAN_NONE;   /* the elements' own from here on */
++        }
++        if (!viewer) return FALSE;
++        s = scroll_from_element( viewer );
++        pan.rail_h = s->h_rail && fabsf( dy ) < fabsf( dx ) * RAIL_SLOPE;
++        pan.rail_v = s->v_rail && fabsf( dx ) < fabsf( dy ) * RAIL_SLOPE;
++        IUIElement_AddRef( &viewer->IUIElement_iface );
++        gestures_cancel();
++        pointer_cancel_all();
++        begin( viewer );
++        IUIElement_Release( &viewer->IUIElement_iface );
++        return TRUE;
++
++    case WM_POINTERUP:
++        if (i == pan.count) return ret;
++        if (i == 0) pan.fingers[0] = pan.fingers[1];
++        pan.count--;
++        if (pan.state != PAN_ACTIVE)
++        {
++            if (primary || !pan.count) end();
++            return FALSE;
++        }
++        s = scroll_from_element( pan.viewer );
++        if (pan.count)
++        {
++            if (s) rebase( s );
++            pan.rail_h = pan.rail_v = FALSE;
++            return TRUE;
++        }
++        if (s) release( s );
++        end();
++        return TRUE;
++    }
++    return ret;
++}
++
++/* an element leaves the tree */
++void pan_element_removed( struct xaml_element *element )
++{
++    struct xaml_element *e;
++
++    if (pan.state == PAN_NONE) return;
++    for (e = pan.state == PAN_ACTIVE ? pan.viewer : pan.target; e; e = e->parent)
++    {
++        if (e != element) continue;
++        end();
++        break;
++    }
++}
+diff --git a/dlls/windows.ui.xaml/panel.c b/dlls/windows.ui.xaml/panel.c
+index 5ac2683..0a900fd 100644
+--- a/dlls/windows.ui.xaml/panel.c
++++ b/dlls/windows.ui.xaml/panel.c
+@@ -72,6 +72,11 @@ struct panel
+     IBrush *border_brush;             /* Grid.BorderBrush */
+     double cache_length;
+     boolean snap_points_regular;      /* StackPanel.AreScrollSnapPointsRegular */
++    float spacing, row_spacing;       /* StackPanel.Spacing, Grid.ColumnSpacing and RowSpacing; read as it is measured */
++    IScrollSnapPointsInfo IScrollSnapPointsInfo_iface;
++    struct event_list snap_changed[2];    /* HorizontalSnapPointsChanged, VerticalSnapPointsChanged */
++    float *snap_places;               /* where they were when those were last raised */
++    UINT32 snap_count;
+ };
+ 
+ const struct vector_iids uielement_collection_iids =
+@@ -156,6 +161,7 @@ static void stack_measure( struct panel *impl, struct layout_context *ctx, float
+     BOOL vertical = impl->orientation == Orientation_Vertical;
+     UINT32 i, count = vector_size( impl->children );
+     struct xaml_element *child;
++    float gap = 0;   /* Spacing goes between the children that show */
+ 
+     *width = *height = 0;
+     for (i = 0; i < count; i++)
+@@ -165,15 +171,20 @@ static void stack_measure( struct panel *impl, struct layout_context *ctx, float
+         {
+             element_measure( child, ctx, avail_width, INFINITY );
+             *width = max( *width, child->desired_width );
++            if (child->visibility == Visibility_Visible) *height += gap;
+             *height += child->desired_height;
+         }
+         else
+         {
+             element_measure( child, ctx, INFINITY, avail_height );
++            if (child->visibility == Visibility_Visible) *width += gap;
+             *width += child->desired_width;
+             *height = max( *height, child->desired_height );
+         }
++        if (child->visibility == Visibility_Visible) gap = impl->spacing;
+     }
++    *width = max( *width, 0.0f );   /* Spacing may be negative */
++    *height = max( *height, 0.0f );
+ }
+ 
+ static void stack_arrange( struct panel *impl, struct layout_context *ctx )
+@@ -181,12 +192,17 @@ static void stack_arrange( struct panel *impl, struct layout_context *ctx )
+     BOOL vertical = impl->orientation == Orientation_Vertical;
+     UINT32 i, count = vector_size( impl->children );
+     const struct layout_rect *b = &impl->element.bounds;
+-    float offset = 0;
++    float offset = 0, gap = 0;
+     struct xaml_element *child;
+ 
+     for (i = 0; i < count; i++)
+     {
+         if (!(child = panel_child( impl, i ))) continue;
++        if (child->visibility == Visibility_Visible)
++        {
++            offset += gap;
++            gap = impl->spacing;
++        }
+         if (vertical)
+         {
+             element_arrange( child, ctx, b->x, b->y + offset, b->width, child->desired_height );
+@@ -214,6 +230,7 @@ struct track
+     float size;
+     float content;    /* largest content (Auto), or content per star unit times weight (Star) */
+     float offset;
++    float gap;        /* the Grid's ColumnSpacing or RowSpacing, between this track and the next */
+ };
+ 
+ static void child_cell( struct xaml_element *child, BOOL rows, UINT32 count, UINT32 *start, UINT32 *span )
+@@ -233,6 +250,7 @@ static struct track *grid_tracks( struct panel *impl, BOOL rows, UINT32 *count )
+ 
+     *count = max( 1, n );
+     if (!(tracks = calloc( *count, sizeof(*tracks) ))) return NULL;
++    for (i = 0; i < *count; i++) tracks[i].gap = rows ? impl->row_spacing : impl->spacing;
+     tracks[0].type = GridUnitType_Star;
+     tracks[0].value = 1.0;
+     tracks[0].max = INFINITY;
+@@ -258,6 +276,7 @@ static float tracks_span_size( const struct track *tracks, UINT32 start, UINT32
+     if (has_auto) *has_auto = FALSE;
+     for (i = start; i < start + span; i++)
+     {
++        if (i > start) size += tracks[i].gap;
+         size += tracks[i].size;
+         if (tracks[i].type == GridUnitType_Star && has_star) *has_star = TRUE;
+         if (tracks[i].type == GridUnitType_Auto && has_auto) *has_auto = TRUE;
+@@ -282,6 +301,7 @@ static void tracks_resolve_stars( struct track *tracks, UINT32 count, float avai
+ 
+     for (i = 0; i < count; i++)
+     {
++        if (i) fixed += tracks[i].gap;
+         if (tracks[i].type == GridUnitType_Star) weights += tracks[i].value;
+         else fixed += tracks[i].size;
+     }
+@@ -348,6 +368,7 @@ static float tracks_total( const struct track *tracks, UINT32 count, BOOL conten
+ 
+     for (i = 0; i < count; i++)
+     {
++        if (i) total += tracks[i].gap;
+         if (tracks[i].type == GridUnitType_Star && content) total += track_clamp( &tracks[i], tracks[i].content );
+         else total += tracks[i].size;
+     }
+@@ -415,6 +436,7 @@ static void grid_size_tracks( struct panel *impl, struct layout_context *ctx, BO
+         if (span == 1) continue;
+         for (j = start; j < start + span; j++)
+         {
++            if (j > start) current += tracks[j].gap;
+             if (tracks[j].type == GridUnitType_Star)
+             {
+                 weights += tracks[j].value;
+@@ -511,13 +533,13 @@ static void grid_arrange( struct panel *impl, struct layout_context *ctx )
+     tracks_resolve_stars( rows, nrows, b->height, impl->track_unbounded[1] && nrows == impl->track_count[1] ?
+                           impl->track_content[1] : NULL );
+ 
+-    for (i = 0, offset = 0; i < ncols; offset += cols[i++].size)
++    for (i = 0, offset = 0; i < ncols; offset += cols[i].size + cols[i].gap, i++)
+     {
+         cols[i].offset = offset;
+         if (impl->columns && i < vector_size( impl->columns ))
+             definition_set_actual( vector_get( impl->columns, i ), cols[i].size );
+     }
+-    for (i = 0, offset = 0; i < nrows; offset += rows[i++].size)
++    for (i = 0, offset = 0; i < nrows; offset += rows[i].size + rows[i].gap, i++)
+     {
+         rows[i].offset = offset;
+         if (impl->rows && i < vector_size( impl->rows ))
+@@ -754,12 +776,214 @@ static void wrap_arrange( struct panel *impl, struct layout_context *ctx )
+     }
+ }
+ 
++static BOOL is_carousel_panel( struct panel *impl );
++static const struct element_ops panel_ops;
++
++/* ---- IScrollSnapPointsInfo: where scrolling over the panel may end (scroll_view.c) ---- */
++
++/* the panels that have the interface; the ItemsStackPanel and ItemsWrapGrid of a ListView or GridView work without it */
++static BOOL has_snap_points( struct panel *impl )
++{
++    const WCHAR *name = impl->element.class_name;
++
++    return impl->kind == PANEL_STACK || is_carousel_panel( impl ) ||
++           (name && !wcscmp( name, L"Windows.UI.Xaml.Controls.WrapGrid" ));
++}
++
++/* the direction the panel's items or lines follow each other in */
++static BOOL snaps_vertically( struct panel *impl )
++{
++    if (impl->kind == PANEL_WRAP) return impl->orientation == (impl->holds_groups ? Orientation_Vertical : Orientation_Horizontal);
++    return impl->orientation == Orientation_Vertical;
++}
++
++/* the places in the panel of the edges (or middles) of what is in it along an axis, as it was arranged, in order: the
++ * start (Near), middle or end (Far) of each child, or of each line of a wrapping panel. FALSE when it has none there. */
++BOOL panel_snap_points( struct xaml_element *element, BOOL vertical, INT32 alignment, float **places, UINT32 *count )
++{
++    const struct layout_rect *b = &element->bounds;
++    float from, size, last = -INFINITY;
++    struct xaml_element *child;
++    struct panel *impl;
++    UINT32 i, n;
++
++    *places = NULL;
++    *count = 0;
++    if (element->ops != &panel_ops) return FALSE;
++    impl = impl_from_element( element );
++    if (impl->kind != PANEL_STACK && impl->kind != PANEL_ITEMS_STACK && impl->kind != PANEL_WRAP && !is_carousel_panel( impl ))
++        return FALSE;
++    if (snaps_vertically( impl ) != vertical || !(n = vector_size( impl->children ))) return FALSE;
++    if (!(*places = calloc( n, sizeof(**places) ))) return FALSE;
++    for (i = 0; i < n; i++)
++    {
++        if (!(child = panel_child( impl, i )) || child->visibility != Visibility_Visible) continue;
++        from = vertical ? child->bounds.y - child->margin.Top - b->y : child->bounds.x - child->margin.Left - b->x;
++        size = vertical ? child->desired_height : child->desired_width;
++        if (impl->kind == PANEL_WRAP && !impl->holds_groups)
++        {
++            /* a line's children start together, or as near as their alignment in the cells leaves them */
++            size = vertical ? impl->cell_height : impl->cell_width;
++            if (size > 0) from = floorf( from / size + 0.01f ) * size;
++        }
++        if (from <= last) continue;
++        last = from;
++        (*places)[(*count)++] = alignment == SnapPointsAlignment_Center ? from + size / 2 :
++                                alignment == SnapPointsAlignment_Far ? from + size : from;
++    }
++    if (*count) return TRUE;
++    free( *places );
++    *places = NULL;
++    return FALSE;
++}
++
++DEFINE_IINSPECTABLE_( snap_info, IScrollSnapPointsInfo, struct panel, impl_from_IScrollSnapPointsInfo, IScrollSnapPointsInfo_iface,
++                      impl->element.outer )
++
++static BOOL snaps_regularly( struct panel *impl, BOOL vertical )
++{
++    IInspectable *value;
++    IPropertyValue *pv;
++    boolean b = FALSE;
++
++    if (impl->kind != PANEL_STACK || snaps_vertically( impl ) != vertical) return FALSE;
++    if (impl->snap_points_regular) return TRUE;
++    if (!(value = markup_get_generated( impl->element.outer, L"VirtualizingStackPanel", L"AreScrollSnapPointsRegular" )))
++        return FALSE;
++    if (SUCCEEDED(IInspectable_QueryInterface( value, &IID_IPropertyValue, (void **)&pv )))
++    {
++        if (FAILED(IPropertyValue_GetBoolean( pv, &b ))) b = FALSE;
++        IPropertyValue_Release( pv );
++    }
++    IInspectable_Release( value );
++    return b;
++}
++
++static HRESULT WINAPI snap_info_get_AreHorizontalSnapPointsRegular( IScrollSnapPointsInfo *iface, boolean *value )
++{
++    *value = snaps_regularly( impl_from_IScrollSnapPointsInfo( iface ), FALSE );
++    return S_OK;
++}
++
++static HRESULT WINAPI snap_info_get_AreVerticalSnapPointsRegular( IScrollSnapPointsInfo *iface, boolean *value )
++{
++    *value = snaps_regularly( impl_from_IScrollSnapPointsInfo( iface ), TRUE );
++    return S_OK;
++}
++
++static HRESULT WINAPI snap_info_add_HorizontalSnapPointsChanged( IScrollSnapPointsInfo *iface, IEventHandler_IInspectable *handler,
++                                                                 EventRegistrationToken *token )
++{
++    return event_list_add( &impl_from_IScrollSnapPointsInfo( iface )->snap_changed[0], (IUnknown *)handler, token );
++}
++
++static HRESULT WINAPI snap_info_remove_HorizontalSnapPointsChanged( IScrollSnapPointsInfo *iface, EventRegistrationToken token )
++{
++    return event_list_remove( &impl_from_IScrollSnapPointsInfo( iface )->snap_changed[0], token );
++}
++
++static HRESULT WINAPI snap_info_add_VerticalSnapPointsChanged( IScrollSnapPointsInfo *iface, IEventHandler_IInspectable *handler,
++                                                               EventRegistrationToken *token )
++{
++    return event_list_add( &impl_from_IScrollSnapPointsInfo( iface )->snap_changed[1], (IUnknown *)handler, token );
++}
++
++static HRESULT WINAPI snap_info_remove_VerticalSnapPointsChanged( IScrollSnapPointsInfo *iface, EventRegistrationToken token )
++{
++    return event_list_remove( &impl_from_IScrollSnapPointsInfo( iface )->snap_changed[1], token );
++}
++
++static HRESULT WINAPI snap_info_GetIrregularSnapPoints( IScrollSnapPointsInfo *iface, Orientation orientation,
++                                                        SnapPointsAlignment alignment, IVectorView_FLOAT **value )
++{
++    struct panel *impl = impl_from_IScrollSnapPointsInfo( iface );
++    float *places;
++    UINT32 count;
++    HRESULT hr;
++
++    TRACE( "iface %p, orientation %d, alignment %d.\n", iface, orientation, alignment );
++    *value = NULL;
++    if (snaps_regularly( impl, orientation == Orientation_Vertical )) return E_FAIL;
++    panel_snap_points( &impl->element, orientation == Orientation_Vertical, alignment, &places, &count );
++    hr = float_view_create( places, count, value );
++    free( places );
++    return hr;
++}
++
++static HRESULT WINAPI snap_info_GetRegularSnapPoints( IScrollSnapPointsInfo *iface, Orientation orientation,
++                                                      SnapPointsAlignment alignment, FLOAT *offset, FLOAT *value )
++{
++    struct panel *impl = impl_from_IScrollSnapPointsInfo( iface );
++    BOOL vertical = orientation == Orientation_Vertical;
++    struct xaml_element *child;
++    UINT32 i, count = vector_size( impl->children );
++
++    TRACE( "iface %p, orientation %d, alignment %d.\n", iface, orientation, alignment );
++    *offset = *value = 0;
++    if (!snaps_regularly( impl, vertical )) return E_FAIL;
++    /* the children are all as big as the first */
++    for (i = 0; i < count; i++)
++    {
++        if (!(child = panel_child( impl, i )) || child->visibility != Visibility_Visible) continue;
++        *value = (vertical ? child->desired_height : child->desired_width) + impl->spacing;
++        *offset = vertical ? impl->padding.Top + impl->border_thickness.Top : impl->padding.Left + impl->border_thickness.Left;
++        if (alignment == SnapPointsAlignment_Center) *offset += (*value - impl->spacing) / 2;
++        else if (alignment == SnapPointsAlignment_Far) *offset += *value - impl->spacing;
++        break;
++    }
++    return S_OK;
++}
++
++static const struct IScrollSnapPointsInfoVtbl snap_info_vtbl =
++{
++    snap_info_QueryInterface, snap_info_AddRef, snap_info_Release, snap_info_GetIids, snap_info_GetRuntimeClassName,
++    snap_info_GetTrustLevel, snap_info_get_AreHorizontalSnapPointsRegular, snap_info_get_AreVerticalSnapPointsRegular,
++    snap_info_add_HorizontalSnapPointsChanged, snap_info_remove_HorizontalSnapPointsChanged,
++    snap_info_add_VerticalSnapPointsChanged, snap_info_remove_VerticalSnapPointsChanged,
++    snap_info_GetIrregularSnapPoints, snap_info_GetRegularSnapPoints,
++};
++
++/* the panel was arranged: HorizontalSnapPointsChanged or VerticalSnapPointsChanged when its places are others now */
++static void snap_points_check( struct panel *impl )
++{
++    BOOL vertical = snaps_vertically( impl );
++    struct event_list *list = &impl->snap_changed[vertical];
++    IUnknown **handlers;
++    UINT32 i, count, n;
++    float *places;
++
++    panel_snap_points( &impl->element, vertical, SnapPointsAlignment_Near, &places, &count );
++    if (count == impl->snap_count && (!count || !memcmp( places, impl->snap_places, count * sizeof(*places) )))
++    {
++        free( places );
++        return;
++    }
++    free( impl->snap_places );
++    impl->snap_places = places;
++    impl->snap_count = count;
++    if (!(n = list->count) || !(handlers = calloc( n, sizeof(*handlers) ))) return;
++    for (i = 0; i < n; i++) if ((handlers[i] = list->handlers[i])) IUnknown_AddRef( handlers[i] );
++    for (i = 0; i < n; i++)
++    {
++        if (!handlers[i]) continue;
++        IEventHandler_IInspectable_Invoke( (IEventHandler_IInspectable *)handlers[i], impl->element.outer, NULL );
++        IUnknown_Release( handlers[i] );
++    }
++    free( handlers );
++}
++
+ /* element ops */
+ 
+ static HRESULT panel_query_interface( struct xaml_element *element, REFIID iid, void **out )
+ {
+     struct panel *impl = impl_from_element( element );
+ 
++    if (IsEqualGUID( iid, &IID_IScrollSnapPointsInfo ) && has_snap_points( impl ))
++    {
++        IInspectable_AddRef( (*out = &impl->IScrollSnapPointsInfo_iface) );
++        return S_OK;
++    }
++
+     if (IsEqualGUID( iid, &IID_IPanel )) *out = &impl->IPanel_iface;
+     else if (impl->kind == PANEL_STACK && IsEqualGUID( iid, &IID_IStackPanel )) *out = &impl->IStackPanel_iface;
+     else if ((impl->kind == PANEL_GRID || impl->kind == PANEL_SWAPCHAIN || impl->kind == PANEL_SWAPCHAIN_BG) && IsEqualGUID( iid, &IID_IGrid )) *out = &impl->IGrid_iface;
+@@ -1049,6 +1273,23 @@ static void bare_arrange( struct panel *impl, struct layout_context *ctx )
+     IFrameworkElementOverrides_Release( overrides );
+ }
+ 
++/* a Double of the panel's that is kept as a property (StackPanel.Spacing), 0 when it isn't set */
++static float panel_spacing( struct panel *impl, const WCHAR *owner, const WCHAR *name )
++{
++    IInspectable *value = markup_get_generated( impl->element.outer, owner, name );
++    IPropertyValue *pv;
++    double d = 0;
++
++    if (!value) return 0;
++    if (SUCCEEDED(IInspectable_QueryInterface( value, &IID_IPropertyValue, (void **)&pv )))
++    {
++        if (FAILED(IPropertyValue_GetDouble( pv, &d ))) d = 0;
++        IPropertyValue_Release( pv );
++    }
++    IInspectable_Release( value );
++    return d;
++}
++
+ static void panel_measure( struct xaml_element *element, struct layout_context *ctx, float avail_width,
+                            float avail_height, float *width, float *height )
+ {
+@@ -1058,6 +1299,12 @@ static void panel_measure( struct xaml_element *element, struct layout_context *
+ 
+     avail_width = max( 0.0f, avail_width - pw );
+     avail_height = max( 0.0f, avail_height - ph );
++    if (impl->kind == PANEL_STACK) impl->spacing = panel_spacing( impl, L"StackPanel", L"Spacing" );
++    else if (impl->kind == PANEL_GRID)
++    {
++        impl->spacing = panel_spacing( impl, L"Grid", L"ColumnSpacing" );
++        impl->row_spacing = panel_spacing( impl, L"Grid", L"RowSpacing" );
++    }
+     if (impl->kind == PANEL_BARE) bare_measure( impl, ctx, avail_width, avail_height, width, height );
+     else if (impl->kind == PANEL_STACK || impl->kind == PANEL_ITEMS_STACK) stack_measure( impl, ctx, avail_width, avail_height, width, height );
+     else if (impl->kind == PANEL_WRAP) wrap_measure( impl, ctx, avail_width, avail_height, width, height );
+@@ -1089,6 +1336,7 @@ static void panel_arrange( struct xaml_element *element, struct layout_context *
+     else if (impl->kind == PANEL_CANVAS) canvas_arrange( impl, ctx );
+     else grid_arrange( impl, ctx );
+     element->bounds = bounds;
++    if (impl->snap_changed[0].count || impl->snap_changed[1].count) snap_points_check( impl );
+ }
+ 
+ static void panel_render( struct xaml_element *element, struct layout_context *ctx )
+@@ -1144,6 +1392,9 @@ static void panel_destroy( struct xaml_element *element )
+     free( impl->track_content[0] );
+     free( impl->track_content[1] );
+     free( impl->places );
++    free( impl->snap_places );
++    event_list_clear( &impl->snap_changed[0] );
++    event_list_clear( &impl->snap_changed[1] );
+     swapchain_panel_destroy( impl->swapchain );
+     free( impl );
+ }
+@@ -1735,6 +1986,7 @@ static HRESULT panel_create( enum panel_kind kind, IInspectable *outer, IInspect
+     element_init( &impl->element, &panel_ops, names[kind], outer );
+     impl->IPanel_iface.lpVtbl = &panel_iface_vtbl;
+     impl->IStackPanel_iface.lpVtbl = &stack_panel_iface_vtbl;
++    impl->IScrollSnapPointsInfo_iface.lpVtbl = &snap_info_vtbl;
+     impl->IGrid_iface.lpVtbl = &grid_iface_vtbl;
+     impl->IGrid2_iface.lpVtbl = &grid2_vtbl;
+     impl->IItemsStackPanel_iface.lpVtbl = &items_stack_vtbl;
+diff --git a/dlls/windows.ui.xaml/pointer.c b/dlls/windows.ui.xaml/pointer.c
+index 5a4088b..466b5ef 100644
+--- a/dlls/windows.ui.xaml/pointer.c
++++ b/dlls/windows.ui.xaml/pointer.c
+@@ -1087,6 +1087,46 @@ void pointer_contact( struct xaml_element *target, UINT msg, UINT32 id, INT32 de
+     }
+ }
+ 
++static void contact_release_capture( struct contact *c );
++
++/* every pointer that is pressed is a ScrollViewer's now (pan.c): PointerCanceled, PointerCaptureLost where it was captured,
++ * and PointerExited, and nothing more of it until it is pressed again */
++void pointer_cancel_all( void )
++{
++    struct pointer_state state = last_state;
++    struct xaml_element *lost, *element;
++    UINT32 i;
++
++    state.timestamp = timestamp_now();
++    state.frame = next_frame( state.timestamp );
++    state.kind = UPDATE_OTHER;
++    if (captured || hover) raise_routed( captured ? captured : hover, EV_CANCELED, &state );
++    if ((lost = captured))
++    {
++        IUIElement_AddRef( &lost->IUIElement_iface );
++        set_ref( &captured, NULL );
++        raise_routed( lost, EV_CAPTURE_LOST, &state );
++        IUIElement_Release( &lost->IUIElement_iface );
++    }
++    update_hover( NULL, &state );
++    set_ref( &pressed, NULL );
++    for (i = 0; i < ARRAY_SIZE(contacts); i++)
++    {
++        struct contact *c = &contacts[i];
++
++        if (!c->used) continue;
++        state.x = c->x;
++        state.y = c->y;
++        state.id = c->id;
++        state.device = c->device;
++        state.primary = FALSE;
++        if (c->captured || c->over) raise_routed( c->captured ? c->captured : c->over, EV_CANCELED, &state );
++        contact_release_capture( c );
++        for (element = c->over; element; element = element->parent) raise_one( element, EV_EXITED, &state );
++        contact_free( c );
++    }
++}
++
+ /* a finger is no longer captured by the element that has it: PointerCaptureLost there */
+ static void contact_release_capture( struct contact *c )
+ {
+@@ -1213,6 +1253,7 @@ void pointer_element_removed( struct xaml_element *element )
+         if (contacts[i].captured && is_ancestor_or_self( element, contacts[i].captured )) set_ref( &contacts[i].captured, NULL );
+     }
+     gestures_element_removed( element );
++    pan_element_removed( element );
+     if (hover && is_ancestor_or_self( element, hover )) set_ref( &hover, NULL );
+     if (pressed && is_ancestor_or_self( element, pressed )) set_ref( &pressed, NULL );
+     if (captured && is_ancestor_or_self( element, captured )) set_ref( &captured, NULL );
+diff --git a/dlls/windows.ui.xaml/private.h b/dlls/windows.ui.xaml/private.h
+index b7cfe60..ac8965a 100644
+--- a/dlls/windows.ui.xaml/private.h
++++ b/dlls/windows.ui.xaml/private.h
+@@ -169,6 +169,15 @@ void selector_item_set_current( struct xaml_element *item, BOOL current );
+ /* panel.c: ItemsWrapGrid and ItemsStackPanel properties from markup */
+ BOOL panel_set_padding( IInspectable *object, const Thickness *padding );
+ void panel_set_holds_groups( IInspectable *object, BOOL groups );
++HRESULT float_view_create( const float *values, UINT32 count, IVectorView_FLOAT **out );   /* scroll_view.c */
++BOOL panel_snap_points( struct xaml_element *element, BOOL vertical, INT32 alignment, float **places, UINT32 *count );
++struct xaml_element *items_panel_in( struct xaml_element *viewer );   /* items.c */
++BOOL scroll_wheel_zoom( struct xaml_element *element, INT32 delta, float x, float y );   /* scroll.c */
++BOOL pan_contact( struct xaml_element *hit, UINT msg, UINT32 id, BOOL primary, float x, float y );   /* pan.c */
++void pan_element_removed( struct xaml_element *element );
++void pointer_cancel_all( void );   /* pointer.c */
++void gestures_cancel( void );   /* gestures.c */
++BOOL gestures_dragging( void );
+ BOOL panel_wrap_orientation( struct xaml_element *element, Orientation *orientation );
+ BOOL wrap_grid_set_markup( IInspectable *object, const WCHAR *name, const WCHAR *value, double number );
+ extern IActivationFactory *row_definition_factory;
+diff --git a/dlls/windows.ui.xaml/scroll.c b/dlls/windows.ui.xaml/scroll.c
+index ea98bad..932350a 100644
+--- a/dlls/windows.ui.xaml/scroll.c
++++ b/dlls/windows.ui.xaml/scroll.c
+@@ -20,7 +20,7 @@
+ #include <math.h>
+ 
+ #include "private.h"
+-#include "control.h"
++#include "scroll.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(xaml);
+ 
+@@ -32,8 +32,9 @@ WINE_DEFAULT_DEBUG_CHANNEL(xaml);
+  * keys 16 px, Page Up / Down a viewport, Home / End to the ends. The scroll bars are Windows 10's: a thin panning
+  * indicator for a moment after scrolling, widened to a draggable 12 px bar while the
+  * pointer is over the ScrollViewer; a press on the track
+- * pages. ChangeView and ScrollToHorizontal/VerticalOffset scroll at once (no animation), and ViewChanged follows
+- * every change. Zooming isn't supported (ZoomFactor stays 1). */
++ * pages. ScrollToHorizontal/VerticalOffset and ZoomToFactor change the view at once and ChangeView over a moment, with
++ * intermediate events, unless it is told not to; a finger moves and zooms it (pan.c). The content is laid out once, as at
++ * a ZoomFactor of 1, and drawn and hit larger or smaller by its layout scale. */
+ 
+ #define WHEEL_STEP 48.0
+ #define LINE_STEP 16.0
+@@ -41,49 +42,19 @@ WINE_DEFAULT_DEBUG_CHANNEL(xaml);
+ #define BAR_THIN 3.0f
+ #define INDICATOR_MS 2000   /* how long an Auto scroll bar's thin indicator shows after scrolling */
+ #define THUMB_MIN 20.0f
++#define CHANGE_VIEW_MS 300    /* ChangeView, animated */
++#define ZOOM_STEP 1.1f        /* a notch of the wheel with Ctrl, or Ctrl and + or - */
+ 
+-struct scroll_state
+-{
+-    IScrollViewer IScrollViewer_iface;
+-    IScrollViewer2 IScrollViewer2_iface;
+-    IScrollViewer3 IScrollViewer3_iface;
+-    IScrollViewer4 IScrollViewer4_iface;
+-    IScrollAnchorProvider IScrollAnchorProvider_iface;
+-    struct button *button;
+-
+-    ScrollBarVisibility h_bar, v_bar;
+-    ScrollMode h_mode, v_mode;
+-    ZoomMode zoom_mode;
+-    boolean h_rail, v_rail, h_chain, v_chain, zoom_chain, scroll_inertia, zoom_inertia, deferred, bring_into_view;
+-    boolean reduce_for_occlusions, render_outside;
+-    SnapPointsAlignment h_snap_align, v_snap_align;
+-    SnapPointsType h_snap, v_snap, zoom_snap;
+-    float min_zoom, max_zoom;
+-    double anchor_h, anchor_v;
+-    IUIElement *top_left_header, *left_header, *top_header;
+-    IUIElement **candidates;     /* RegisterAnchorCandidate's elements (referenced) */
+-    UINT32 candidate_count, candidate_size;
+-    struct xaml_element *anchor; /* the one the view keeps in place, one of them or AnchorRequested's (referenced) */
+-    double anchor_x, anchor_y;   /* where it was in the content (so that scrolling doesn't count as moving) */
+-
+-    double h_offset, v_offset;
+-    double extent_w, extent_h, viewport_w, viewport_h;
+-    Thickness content_padding;   /* a ListView's or GridView's Padding: around the content, scrolled with it */
+-    struct event_list view_changed, view_changing, manipulation_started, manipulation_completed, anchor_requested;
+-
+-    BOOL pointer_over;
+-    DWORD active_until;       /* the tick count until which the indicator shows after scrolling */
+-    int dragging;             /* 0, or 1 / 2 while the horizontal / vertical thumb is dragged */
+-    float drag_start, drag_offset;
+-};
+ 
+ static inline struct scroll_state *scroll_of( struct button *impl )
+ {
+     return impl->scroll;
+ }
+ 
+-static double scrollable_w( struct scroll_state *s ) { return max( 0.0, s->extent_w - s->viewport_w ); }
+-static double scrollable_h( struct scroll_state *s ) { return max( 0.0, s->extent_h - s->viewport_h ); }
++double scroll_max_h( struct scroll_state *s, float zoom ) { return max( 0.0, s->content_w * zoom - s->viewport_w ); }
++double scroll_max_v( struct scroll_state *s, float zoom ) { return max( 0.0, s->content_h * zoom - s->viewport_h ); }
++static double scrollable_w( struct scroll_state *s ) { return scroll_max_h( s, s->zoom ); }
++static double scrollable_h( struct scroll_state *s ) { return scroll_max_v( s, s->zoom ); }
+ 
+ static BOOL scrolls_h( struct scroll_state *s )
+ {
+@@ -95,133 +66,205 @@ static BOOL scrolls_v( struct scroll_state *s )
+     return s->v_bar != ScrollBarVisibility_Disabled && s->v_mode != ScrollMode_Disabled;
+ }
+ 
++BOOL scroll_enabled_h( struct scroll_state *s ) { return scrolls_h( s ); }
++BOOL scroll_enabled_v( struct scroll_state *s ) { return scrolls_v( s ); }
++
+ static BOOL bar_shown( ScrollBarVisibility visibility, double scrollable )
+ {
+     return visibility == ScrollBarVisibility_Visible || (visibility == ScrollBarVisibility_Auto && scrollable > 0);
+ }
+ 
+-/* ViewChanged: the args only have IsIntermediate, always FALSE here (every change is final) */
+-struct view_args
+-{
+-    IScrollViewerViewChangedEventArgs IScrollViewerViewChangedEventArgs_iface;
+-    LONG ref;
+-};
++static UINT_PTR indicator_timer;   /* one for all: each frame looks at every indicator's own time */
+ 
+-static inline struct view_args *impl_from_view_args( IScrollViewerViewChangedEventArgs *iface )
++static void CALLBACK indicator_timer_proc( HWND hwnd, UINT msg, UINT_PTR id, DWORD time )
+ {
+-    return CONTAINING_RECORD( iface, struct view_args, IScrollViewerViewChangedEventArgs_iface );
++    KillTimer( NULL, id );
++    indicator_timer = 0;
++    window_invalidate_render();
+ }
+ 
+-static HRESULT WINAPI view_args_QueryInterface( IScrollViewerViewChangedEventArgs *iface, REFIID iid, void **out )
++/* Windows 10's scroll bars (Auto and Visible alike) show only while the pointer is over the ScrollViewer and for a
++ * moment after it scrolls, so a ScrollViewer whose content is a few pixels too big shows nothing while idle */
++static void show_indicator( struct scroll_state *s )
+ {
+-    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) || IsEqualGUID( iid, &IID_IAgileObject ) ||
+-        IsEqualGUID( iid, &IID_IScrollViewerViewChangedEventArgs ))
+-    {
+-        *out = iface;
+-        IScrollViewerViewChangedEventArgs_AddRef( iface );
+-        return S_OK;
+-    }
+-    *out = NULL;
+-    return E_NOINTERFACE;
++    s->active_until = GetTickCount() + INDICATOR_MS;
++    indicator_timer = SetTimer( NULL, indicator_timer, INDICATOR_MS + 50, indicator_timer_proc );
+ }
+ 
+-static ULONG WINAPI view_args_AddRef( IScrollViewerViewChangedEventArgs *iface )
++static BOOL indicator_shown( struct scroll_state *s )
+ {
+-    return InterlockedIncrement( &impl_from_view_args( iface )->ref );
++    if (s->pointer_over || s->dragging) return TRUE;
++    return (LONG)(s->active_until - GetTickCount()) > 0;
+ }
+ 
+-static ULONG WINAPI view_args_Release( IScrollViewerViewChangedEventArgs *iface )
++static void scroll_anchor_for( struct scroll_state *s, double h, double v );
++
++struct scroll_view scroll_current( struct scroll_state *s )
+ {
+-    struct view_args *impl = impl_from_view_args( iface );
+-    ULONG ref = InterlockedDecrement( &impl->ref );
+-    if (!ref) free( impl );
+-    return ref;
++    struct scroll_view view = { s->h_offset, s->v_offset, s->zoom };
++    return view;
+ }
+ 
+-static HRESULT WINAPI view_args_GetIids( IScrollViewerViewChangedEventArgs *iface, ULONG *count, IID **iids ) { return E_NOTIMPL; }
+-static HRESULT WINAPI view_args_GetRuntimeClassName( IScrollViewerViewChangedEventArgs *iface, HSTRING *name ) { return E_NOTIMPL; }
+-static HRESULT WINAPI view_args_GetTrustLevel( IScrollViewerViewChangedEventArgs *iface, TrustLevel *level ) { *level = BaseTrust; return S_OK; }
+-
+-static HRESULT WINAPI view_args_get_IsIntermediate( IScrollViewerViewChangedEventArgs *iface, boolean *value )
++/* a view the content has: the zoom between MinZoomFactor and MaxZoomFactor, the offsets inside the scrollable range */
++struct scroll_view scroll_clamp( struct scroll_state *s, struct scroll_view view )
+ {
+-    *value = FALSE;
+-    return S_OK;
++    view.zoom = min( max( view.zoom, s->min_zoom ), s->max_zoom );
++    if (!(view.zoom > 0)) view.zoom = s->zoom;
++    view.h = scrolls_h( s ) ? min( max( view.h, 0.0 ), scroll_max_h( s, view.zoom ) ) : 0;
++    view.v = scrolls_v( s ) ? min( max( view.v, 0.0 ), scroll_max_v( s, view.zoom ) ) : 0;
++    return view;
+ }
+ 
+-static const struct IScrollViewerViewChangedEventArgsVtbl view_args_vtbl =
++static BOOL same_view( const struct scroll_view *a, const struct scroll_view *b )
+ {
+-    view_args_QueryInterface, view_args_AddRef, view_args_Release,
+-    view_args_GetIids, view_args_GetRuntimeClassName, view_args_GetTrustLevel,
+-    view_args_get_IsIntermediate,
+-};
++    return a->h == b->h && a->v == b->v && a->zoom == b->zoom;
++}
+ 
+-static void raise_view_changed( struct scroll_state *s )
++/* Show a view (clamped). final is where the change will end, for ViewChanging; intermediate: more of it follows.
++ * FALSE when the view is that one already. */
++BOOL scroll_set_view( struct scroll_state *s, struct scroll_view view, const struct scroll_view *final, BOOL intermediate,
++                      BOOL inertial )
+ {
+-    struct view_args *args;
+-    IUnknown **handlers;
+-    UINT32 i, count = s->view_changed.count;
++    struct scroll_view old = scroll_current( s );
++    IInspectable *outer = s->button->element.outer;
+ 
+-    if (!count || !(args = calloc( 1, sizeof(*args) ))) return;
+-    args->IScrollViewerViewChangedEventArgs_iface.lpVtbl = &view_args_vtbl;
+-    args->ref = 1;
+-    if ((handlers = calloc( count, sizeof(*handlers) )))
++    view = scroll_clamp( s, view );
++    if (same_view( &view, &old )) return FALSE;
++    TRACE( "%p: offset %.1f,%.1f, zoom %.3f%s.\n", s, view.h, view.v, view.zoom, intermediate ? ", intermediate" : "" );
++    IInspectable_AddRef( outer );
++    scroll_raise_changing( s, &view, final ? final : &view, inertial );
++    if (s->candidate_count && view.zoom == 1) scroll_anchor_for( s, view.h, view.v );
++    s->h_offset = view.h;
++    s->v_offset = view.v;
++    s->zoom = view.zoom;
++    s->extent_w = s->content_w * s->zoom;
++    s->extent_h = s->content_h * s->zoom;
++    show_indicator( s );
++    window_invalidate();
++    if (view.v != old.v) element_property_changed( outer, L"VerticalOffset" );
++    if (view.h != old.h) element_property_changed( outer, L"HorizontalOffset" );
++    if (view.zoom != old.zoom)
+     {
+-        for (i = 0; i < count; i++) if ((handlers[i] = s->view_changed.handlers[i])) IUnknown_AddRef( handlers[i] );
+-        for (i = 0; i < count; i++)
+-        {
+-            if (!handlers[i]) continue;
+-            IEventHandler_ScrollViewerViewChangedEventArgs_Invoke( (IEventHandler_ScrollViewerViewChangedEventArgs *)handlers[i],
+-                    s->button->element.outer, &args->IScrollViewerViewChangedEventArgs_iface );
+-            IUnknown_Release( handlers[i] );
+-        }
+-        free( handlers );
++        static const WCHAR *const names[] = { L"ZoomFactor", L"ExtentWidth", L"ExtentHeight", L"ScrollableWidth",
++                                              L"ScrollableHeight" };
++        UINT32 i;
++        for (i = 0; i < ARRAY_SIZE(names); i++) element_property_changed( outer, names[i] );
+     }
+-    IScrollViewerViewChangedEventArgs_Release( &args->IScrollViewerViewChangedEventArgs_iface );
++    scroll_raise_changed( s, intermediate );
++    IInspectable_Release( outer );
++    return TRUE;
+ }
+ 
+-/* scroll to an offset, kept inside the scrollable range; TRUE if the view moved */
+-static UINT_PTR indicator_timer;   /* one for all: each frame looks at every indicator's own time */
++/* ---- view changes that take time ---- */
+ 
+-static void CALLBACK indicator_timer_proc( HWND hwnd, UINT msg, UINT_PTR id, DWORD time )
++#define ANIMATION_INTERVAL 16
++
++static struct scroll_state *animated;   /* those whose view is changing */
++static UINT_PTR animation_timer;
++
++static void animation_remove( struct scroll_state *s )
+ {
+-    KillTimer( NULL, id );
+-    indicator_timer = 0;
+-    window_invalidate_render();
++    struct scroll_state **p;
++
++    for (p = &animated; *p; p = &(*p)->next_animated) if (*p == s) { *p = s->next_animated; break; }
++    s->next_animated = NULL;
++    s->animating = FALSE;
+ }
+ 
+-/* Windows 10's scroll bars (Auto and Visible alike) show only while the pointer is over the ScrollViewer and for a
+- * moment after it scrolls, so a ScrollViewer whose content is a few pixels too big shows nothing while idle */
+-static void show_indicator( struct scroll_state *s )
++/* the view stays where a change under way has brought it; TRUE if there was one */
++BOOL scroll_stop( struct scroll_state *s )
+ {
+-    s->active_until = GetTickCount() + INDICATOR_MS;
+-    indicator_timer = SetTimer( NULL, indicator_timer, INDICATOR_MS + 50, indicator_timer_proc );
++    BOOL inertia = s->inertia;
++
++    if (!s->animating) return FALSE;
++    animation_remove( s );
++    s->inertia = FALSE;
++    if (inertia)
++    {
++        scroll_raise_changed( s, FALSE );
++        scroll_raise_manipulation( s, FALSE );
++    }
++    return TRUE;
+ }
+ 
+-static BOOL indicator_shown( struct scroll_state *s )
++static void animation_step( struct scroll_state *s )
+ {
+-    if (s->pointer_over || s->dragging) return TRUE;
+-    return (LONG)(s->active_until - GetTickCount()) > 0;
++    DWORD elapsed = GetTickCount() - s->anim_start;
++    struct scroll_view view = s->to;
++    BOOL inertia = s->inertia;
++
++    if (elapsed < s->anim_duration)
++    {
++        /* it slows down evenly, as what a finger set going does */
++        double t = (double)elapsed / s->anim_duration;
++        t = 1 - (1 - t) * (1 - t);
++        view.h = s->from.h + (s->to.h - s->from.h) * t;
++        view.v = s->from.v + (s->to.v - s->from.v) * t;
++        view.zoom = s->from.zoom + (s->to.zoom - s->from.zoom) * t;
++        scroll_set_view( s, view, &s->to, TRUE, inertia );
++        return;
++    }
++    animation_remove( s );
++    s->inertia = FALSE;
++    if (!scroll_set_view( s, view, NULL, FALSE, inertia )) scroll_raise_changed( s, FALSE );
++    if (inertia) scroll_raise_manipulation( s, FALSE );
+ }
+ 
+-static void scroll_anchor_for( struct scroll_state *s, double h, double v );
++static void CALLBACK animation_proc( HWND hwnd, UINT msg, UINT_PTR id, DWORD time )
++{
++    struct scroll_state *s, *steps[16];
++    IInspectable *outers[16];
++    UINT32 i, count = 0;
++
++    for (s = animated; s && count < ARRAY_SIZE(steps); s = s->next_animated)
++    {
++        steps[count] = s;
++        IInspectable_AddRef( (outers[count++] = s->button->element.outer) );
++    }
++    for (i = 0; i < count; i++)
++    {
++        if (steps[i]->animating) animation_step( steps[i] );   /* a handler may have stopped it */
++        IInspectable_Release( outers[i] );
++    }
++    if (!animated)
++    {
++        KillTimer( NULL, animation_timer );
++        animation_timer = 0;
++    }
++}
++
++/* change the view to another over some time (ms), with intermediate ViewChanging and ViewChanged events on the way */
++void scroll_animate( struct scroll_state *s, struct scroll_view to, DWORD duration, BOOL inertia )
++{
++    if (s->animating) animation_remove( s );
++    s->inertia = inertia;
++    s->from = scroll_current( s );
++    s->to = scroll_clamp( s, to );
++    s->anim_start = GetTickCount();
++    s->anim_duration = duration;
++    s->animating = TRUE;
++    s->next_animated = animated;
++    animated = s;
++    if (!animation_timer) animation_timer = SetTimer( NULL, 0, ANIMATION_INTERVAL, animation_proc );
++}
+ 
+ static BOOL scroll_to( struct scroll_state *s, double h, double v )
+ {
+-    h = min( max( h, 0.0 ), scrollable_w( s ) );
+-    v = min( max( v, 0.0 ), scrollable_h( s ) );
+-    if (!scrolls_h( s )) h = 0;
+-    if (!scrolls_v( s )) v = 0;
+-    if (h == s->h_offset && v == s->v_offset) return FALSE;
+-    TRACE( "%p: offset %.1f,%.1f.\n", s, h, v );
+-    if (s->candidate_count) scroll_anchor_for( s, h, v );
+-    s->h_offset = h;
+-    s->v_offset = v;
+-    show_indicator( s );
+-    window_invalidate();
+-    element_property_changed( s->button->element.outer, L"VerticalOffset" );
+-    element_property_changed( s->button->element.outer, L"HorizontalOffset" );
+-    raise_view_changed( s );
+-    return TRUE;
++    struct scroll_view view = { h, v, s->zoom };
++
++    scroll_stop( s );
++    return scroll_set_view( s, view, NULL, FALSE, FALSE );
++}
++
++/* zoom, with the point of the content at (x, y) of the viewport staying where it is */
++static BOOL zoom_about( struct scroll_state *s, float zoom, double x, double y )
++{
++    struct scroll_view view = { 0, 0, min( max( zoom, s->min_zoom ), s->max_zoom ) };
++
++    scroll_stop( s );
++    view.h = (s->h_offset + x) / s->zoom * view.zoom - x;
++    view.v = (s->v_offset + y) / s->zoom * view.zoom - y;
++    return scroll_set_view( s, view, NULL, FALSE, FALSE );
+ }
+ 
+ /* scroll the ScrollViewers around an element so that a rect of it (window coordinates) shows, the innermost first */
+@@ -236,6 +279,15 @@ void scroll_bring_into_view( struct xaml_element *element, float x, float y, flo
+         if (wcscmp( e->class_name, L"Windows.UI.Xaml.Controls.ScrollViewer" )) continue;
+         if (!(s = scroll_of( impl_from_element( e ) ))) continue;
+         dh = dv = 0;
++        if (s->zoom != 1 && s->button->content_element)
++        {
++            /* the content's elements are arranged as at a zoom of 1, and drawn larger from its corner */
++            const struct layout_rect *c = &s->button->content_element->bounds;
++            x = c->x + (x - c->x) * s->zoom;
++            y = c->y + (y - c->y) * s->zoom;
++            width *= s->zoom;
++            height *= s->zoom;
++        }
+         if (x < e->bounds.x) dh = x - e->bounds.x;
+         else if (x + width > e->bounds.x + s->viewport_w) dh = min( x - e->bounds.x, x + width - e->bounds.x - s->viewport_w );
+         if (y < e->bounds.y) dv = y - e->bounds.y;
+@@ -416,38 +468,59 @@ static double anchor_shift( double ratio, double offset, double old_scrollable,
+     return moved;
+ }
+ 
++/* where content drawn smaller than the viewport goes in it; stretched content was the viewport's size and is centred */
++static float zoomed_slack( float slack, INT32 alignment )
++{
++    if (slack <= 0.01f || alignment == HorizontalAlignment_Left) return 0;
++    return alignment == HorizontalAlignment_Right ? slack : slack / 2;
++}
++
++/* the sizes are dependency properties that layout sets */
++static void size_changed( struct scroll_state *s, const WCHAR *name, double old, double value )
++{
++    if (fabs( value - old ) > 0.001) element_property_changed( s->button->element.outer, name );
++}
++
+ void scroll_arrange( struct button *impl, struct layout_context *ctx )
+ {
+     struct scroll_state *s = scroll_of( impl );
+     struct xaml_element *child = impl->content_element;
+     struct layout_rect view;
+     double old_h = s->h_offset, old_v = s->v_offset, old_scroll_w = scrollable_w( s ), old_scroll_h = scrollable_h( s );
++    double old_view_w = s->viewport_w, old_view_h = s->viewport_h, old_extent_w = s->extent_w, old_extent_h = s->extent_h;
+     const Thickness *cp = &s->content_padding;
+-    float w, h, pad_w, pad_h;
++    float w, h, pad_w, pad_h, x, y;
+ 
+     viewport_rect( impl, &view );
+     s->viewport_w = view.width;
+     s->viewport_h = view.height;
+     if (!child)
+     {
+-        s->extent_w = s->extent_h = 0;
++        s->extent_w = s->extent_h = s->content_w = s->content_h = 0;
+         s->h_offset = s->v_offset = 0;
+         return;
+     }
+     /* the content's own size, filling the viewport when it is smaller; an axis that doesn't scroll gets the viewport;
+-     * a content padding is part of the extent */
++     * a content padding is part of the extent. All of that is as at a zoom of 1: the content is only drawn larger or
++     * smaller, from its top left corner */
+     pad_w = cp->Left + cp->Right;
+     pad_h = cp->Top + cp->Bottom;
+-    w = scrolls_h( s ) ? max( child->desired_width + pad_w, view.width ) : view.width;
+-    h = scrolls_v( s ) ? max( child->desired_height + pad_h, view.height ) : view.height;
+-    s->extent_w = scrolls_h( s ) ? child->desired_width + pad_w : view.width;
+-    s->extent_h = scrolls_v( s ) ? child->desired_height + pad_h : view.height;
++    s->content_w = scrolls_h( s ) ? child->desired_width + pad_w : view.width;
++    s->content_h = scrolls_v( s ) ? child->desired_height + pad_h : view.height;
++    s->extent_w = s->content_w * s->zoom;
++    s->extent_h = s->content_h * s->zoom;
++    w = max( s->content_w, view.width / max( 1.0f, s->zoom ) );
++    h = max( s->content_h, view.height / max( 1.0f, s->zoom ) );
+     /* the content may have shrunk */
+     s->h_offset = min( s->h_offset, scrollable_w( s ) );
+     s->v_offset = min( s->v_offset, scrollable_h( s ) );
+-    element_arrange( child, ctx, view.x + cp->Left - s->h_offset, view.y + cp->Top - s->v_offset,
+-                     max( 0.0f, w - pad_w ), max( 0.0f, h - pad_h ) );
+-    if (s->candidate_count)
++    x = view.x + cp->Left * s->zoom + zoomed_slack( view.width - w * s->zoom, child->horizontal_alignment );
++    y = view.y + cp->Top * s->zoom + zoomed_slack( view.height - h * s->zoom, child->vertical_alignment );
++    child->layout_scale_x = child->layout_scale_y = s->zoom;
++    child->layout_origin_x = x - s->h_offset;
++    child->layout_origin_y = y - s->v_offset;
++    element_arrange( child, ctx, x - s->h_offset, y - s->v_offset, max( 0.0f, w - pad_w ), max( 0.0f, h - pad_h ) );
++    if (s->candidate_count && s->zoom == 1)
+     {
+         if (s->anchor && within( s->anchor, &impl->element ))
+         {
+@@ -463,13 +536,26 @@ void scroll_arrange( struct button *impl, struct layout_context *ctx )
+                 TRACE( "%p: anchored, offset %.1f,%.1f -> %.1f,%.1f.\n", s, s->h_offset, s->v_offset, nh, nv );
+                 s->h_offset = nh;
+                 s->v_offset = nv;
+-                element_arrange( child, ctx, view.x + cp->Left - s->h_offset, view.y + cp->Top - s->v_offset,
+-                                 max( 0.0f, w - pad_w ), max( 0.0f, h - pad_h ) );
++                child->layout_origin_x = x - s->h_offset;
++                child->layout_origin_y = y - s->v_offset;
++                element_arrange( child, ctx, x - s->h_offset, y - s->v_offset, max( 0.0f, w - pad_w ),
++                                 max( 0.0f, h - pad_h ) );
+             }
+         }
+         choose_anchor( s, &view, s->h_offset, s->v_offset, s->h_offset, s->v_offset );
+     }
+-    if (s->h_offset != old_h || s->v_offset != old_v) raise_view_changed( s );
++    if (s->h_offset != old_h || s->v_offset != old_v)
++    {
++        if (s->h_offset != old_h) element_property_changed( impl->element.outer, L"HorizontalOffset" );
++        if (s->v_offset != old_v) element_property_changed( impl->element.outer, L"VerticalOffset" );
++        scroll_raise_changed( s, s->animating );
++    }
++    size_changed( s, L"ViewportWidth", old_view_w, s->viewport_w );
++    size_changed( s, L"ViewportHeight", old_view_h, s->viewport_h );
++    size_changed( s, L"ExtentWidth", old_extent_w, s->extent_w );
++    size_changed( s, L"ExtentHeight", old_extent_h, s->extent_h );
++    size_changed( s, L"ScrollableWidth", old_scroll_w, scrollable_w( s ) );
++    size_changed( s, L"ScrollableHeight", old_scroll_h, scrollable_h( s ) );
+ }
+ 
+ /* the vertical (or horizontal) scroll bar's track and thumb */
+@@ -600,11 +686,31 @@ void scroll_pointer( struct button *impl, UINT msg, float x, float y )
+     }
+ }
+ 
++static BOOL mandatory( SnapPointsType type )
++{
++    return type == SnapPointsType_Mandatory || type == SnapPointsType_MandatorySingle;
++}
++
+ BOOL scroll_wheel( struct button *impl, INT32 delta, BOOL horizontal )
+ {
+     struct scroll_state *s = scroll_of( impl );
+     double step = WHEEL_STEP * delta / WHEEL_DELTA;
+ 
++    /* from one mandatory snap point to the next */
++    if (mandatory( horizontal || !scrolls_v( s ) || scrollable_h( s ) <= 0 ? s->h_snap : s->v_snap ))
++    {
++        BOOL vertical = !horizontal && scrolls_v( s ) && scrollable_h( s ) > 0;
++        struct scroll_view view = scroll_current( s );
++
++        if (s->animating && !s->inertia) return TRUE;   /* it is on its way to one */
++        if (vertical) view.v = scroll_snap_step( s, TRUE, view.v, -step );
++        else if (!scrolls_h( s ) || scrollable_w( s ) <= 0) return FALSE;
++        else view.h = scroll_snap_step( s, FALSE, view.h, horizontal ? step : -step );
++        view = scroll_clamp( s, view );
++        if (view.h == s->h_offset && view.v == s->v_offset) return TRUE;
++        scroll_animate( s, view, CHANGE_VIEW_MS, FALSE );
++        return TRUE;
++    }
+     /* Windows' wheel scrolls down for a negative delta; a horizontal wheel's positive delta scrolls right */
+     if (!horizontal && (!scrolls_v( s ) || scrollable_h( s ) <= 0) && scrolls_h( s ) && scrollable_w( s ) > 0)
+         return scroll_to( s, s->h_offset - step, s->v_offset ) || TRUE;   /* only sideways: the wheel scrolls across */
+@@ -618,6 +724,10 @@ BOOL scroll_key( struct button *impl, BOOL down, WPARAM vk )
+     struct scroll_state *s = scroll_of( impl );
+ 
+     if (!down) return FALSE;
++    if (s->zoom_mode == ZoomMode_Enabled && GetKeyState( VK_CONTROL ) < 0 &&
++        (vk == VK_ADD || vk == VK_OEM_PLUS || vk == VK_SUBTRACT || vk == VK_OEM_MINUS))
++        return zoom_about( s, vk == VK_ADD || vk == VK_OEM_PLUS ? s->zoom * ZOOM_STEP : s->zoom / ZOOM_STEP,
++                           s->viewport_w / 2, s->viewport_h / 2 );
+     switch (vk)
+     {
+     case VK_UP: return scroll_to( s, s->h_offset, s->v_offset - LINE_STEP );
+@@ -811,6 +921,18 @@ static HRESULT WINAPI sv_GetTrustLevel( IScrollViewer *iface, TrustLevel *level
+     static HRESULT WINAPI sv_get_##name( IScrollViewer *iface, type *value ) \
+     { struct scroll_state *s = impl_from_IScrollViewer( iface ); *value = (expr); (void)s; return S_OK; }
+ 
++#define SV_ZOOM_LIMIT( name, field ) \
++    static HRESULT WINAPI sv_get_##name( IScrollViewer *iface, FLOAT *value ) \
++    { *value = impl_from_IScrollViewer( iface )->field; return S_OK; } \
++    static HRESULT WINAPI sv_put_##name( IScrollViewer *iface, FLOAT value ) \
++    { \
++        if (!(value > 0)) return E_INVALIDARG; \
++        impl_from_IScrollViewer( iface )->field = value; \
++        window_invalidate(); \
++        dp_was_set( (IInspectable *)iface, L ## #name ); \
++        return S_OK; \
++    }
++
+ SV_PROP( HorizontalScrollBarVisibility, ScrollBarVisibility, h_bar )
+ SV_PROP( VerticalScrollBarVisibility, ScrollBarVisibility, v_bar )
+ SV_PROP( IsHorizontalRailEnabled, boolean, h_rail )
+@@ -840,17 +962,22 @@ SV_GET( ScrollableHeight, DOUBLE, scrollable_h( s ) )
+ SV_GET( ComputedVerticalScrollBarVisibility, Visibility,
+         bar_shown( s->v_bar, scrollable_h( s ) ) ? Visibility_Visible : Visibility_Collapsed )
+ SV_GET( ExtentHeight, DOUBLE, s->extent_h )
+-SV_PROP( MinZoomFactor, FLOAT, min_zoom )
+-SV_PROP( MaxZoomFactor, FLOAT, max_zoom )
+-SV_GET( ZoomFactor, FLOAT, 1.0f )
++SV_ZOOM_LIMIT( MinZoomFactor, min_zoom )
++SV_ZOOM_LIMIT( MaxZoomFactor, max_zoom )
++SV_GET( ZoomFactor, FLOAT, s->zoom )
+ SV_PROP( IsDeferredScrollingEnabled, boolean, deferred )
+ SV_PROP( BringIntoViewOnFocusChange, boolean, bring_into_view )
+ 
+ static HRESULT WINAPI sv_get_ZoomSnapPoints( IScrollViewer *iface, IVector_FLOAT **value )
+ {
+-    FIXME( "iface %p: zoom snap points aren't supported.\n", iface );
++    struct scroll_state *s = impl_from_IScrollViewer( iface );
++    HRESULT hr;
++
++    TRACE( "iface %p, value %p.\n", iface, value );
+     *value = NULL;
+-    return E_NOTIMPL;
++    if (!s->zoom_points && FAILED(hr = float_vector_create( NULL, 0, &s->zoom_points ))) return hr;
++    IVector_FLOAT_AddRef( (*value = s->zoom_points) );
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI sv_add_ViewChanged( IScrollViewer *iface, IEventHandler_ScrollViewerViewChangedEventArgs *handler,
+@@ -883,7 +1010,12 @@ static HRESULT WINAPI sv_ScrollToVerticalOffset( IScrollViewer *iface, DOUBLE of
+ 
+ static HRESULT WINAPI sv_ZoomToFactor( IScrollViewer *iface, FLOAT factor )
+ {
+-    FIXME( "iface %p, factor %f: zooming isn't supported.\n", iface, factor );
++    struct scroll_state *s = impl_from_IScrollViewer( iface );
++    struct scroll_view view = { s->h_offset, s->v_offset, factor };
++
++    TRACE( "iface %p, factor %f.\n", iface, factor );
++    scroll_stop( s );
++    scroll_set_view( s, view, NULL, FALSE, FALSE );
+     return S_OK;
+ }
+ 
+@@ -961,7 +1093,6 @@ static HRESULT WINAPI sv2_put_TopHeader( IScrollViewer2 *iface, IUIElement *valu
+ static HRESULT WINAPI sv2_add_ViewChanging( IScrollViewer2 *iface, IEventHandler_ScrollViewerViewChangingEventArgs *handler,
+                                             EventRegistrationToken *token )
+ {
+-    /* every change is immediate, so there are no intermediate views to report */
+     return event_list_add( &impl_from_IScrollViewer2( iface )->view_changing, (IUnknown *)handler, token );
+ }
+ DP_SETTER( sv2_put_TopLeftHeader, IScrollViewer2, IUIElement *, TopLeftHeader )
+@@ -976,25 +1107,66 @@ static BOOL reference_double( IReference_DOUBLE *ref, double *out )
+     return ref && SUCCEEDED(IReference_DOUBLE_get_Value( ref, out ));
+ }
+ 
+-static HRESULT WINAPI sv2_ChangeView( IScrollViewer2 *iface, IReference_DOUBLE *h, IReference_DOUBLE *v,
+-                                      IReference_FLOAT *zoom, boolean *result )
++static BOOL animations_on(void)
++{
++    BOOL on = TRUE;
++    return !SystemParametersInfoW( SPI_GETCLIENTAREAANIMATION, 0, &on, 0 ) || on;
++}
++
++/* NULL leaves the offset or the zoom as it is; the result is whether the view changes */
++static HRESULT change_view( struct scroll_state *s, IReference_DOUBLE *h, IReference_DOUBLE *v, IReference_FLOAT *zoom,
++                            BOOL animate, boolean *result )
+ {
+-    struct scroll_state *s = impl_from_IScrollViewer2( iface );
+-    double h_offset = s->h_offset, v_offset = s->v_offset;
++    struct scroll_view now = scroll_current( s ), view = now;
+ 
+-    reference_double( h, &h_offset );
+-    reference_double( v, &v_offset );
+-    TRACE( "iface %p, offset %.1f,%.1f.\n", iface, h_offset, v_offset );
+-    if (zoom) FIXME( "zooming isn't supported.\n" );
+-    scroll_to( s, h_offset, v_offset );
+-    *result = TRUE;
++    if (!s->viewport_w && !s->viewport_h)
++    {
++        TRACE( "%p isn't laid out yet.\n", s );
++        *result = FALSE;
++        return S_OK;
++    }
++    /* what a change under way leads to stays where the new one doesn't say otherwise */
++    if (s->animating && !s->inertia) view = s->to;
++    reference_double( h, &view.h );
++    reference_double( v, &view.v );
++    if (zoom) IReference_FLOAT_get_Value( zoom, &view.zoom );
++    TRACE( "%p: offset %.1f,%.1f, zoom %.3f.\n", s, view.h, view.v, view.zoom );
++    view = scroll_clamp( s, view );
++    /* a view between mandatory snap points isn't one */
++    if (zoom && mandatory( s->zoom_snap ))
++        view.zoom = scroll_snap_zoom( s, view.zoom, view.zoom );
++    if (h && mandatory( s->h_snap ))
++        view.h = scroll_snap( s, FALSE, view.h, view.h, view.zoom );
++    if (v && mandatory( s->v_snap ))
++        view.v = scroll_snap( s, TRUE, view.v, view.v, view.zoom );
++    view = scroll_clamp( s, view );
++    if (same_view( &view, &now ))
++    {
++        *result = scroll_stop( s );
++        return S_OK;
++    }
++    if (animate && animations_on())
++    {
++        if (s->inertia) scroll_stop( s );
++        scroll_animate( s, view, CHANGE_VIEW_MS, FALSE );
++        *result = TRUE;
++        return S_OK;
++    }
++    scroll_stop( s );
++    *result = scroll_set_view( s, view, NULL, FALSE, FALSE );
+     return S_OK;
+ }
+ 
++static HRESULT WINAPI sv2_ChangeView( IScrollViewer2 *iface, IReference_DOUBLE *h, IReference_DOUBLE *v,
++                                      IReference_FLOAT *zoom, boolean *result )
++{
++    return change_view( impl_from_IScrollViewer2( iface ), h, v, zoom, TRUE, result );
++}
++
+ static HRESULT WINAPI sv2_ChangeViewWithOptionalAnimation( IScrollViewer2 *iface, IReference_DOUBLE *h, IReference_DOUBLE *v,
+                                                            IReference_FLOAT *zoom, boolean disable_animation, boolean *result )
+ {
+-    return sv2_ChangeView( iface, h, v, zoom, result );
++    return change_view( impl_from_IScrollViewer2( iface ), h, v, zoom, !disable_animation, result );
+ }
+ 
+ static const struct IScrollViewer2Vtbl sv2_vtbl =
+@@ -1006,11 +1178,32 @@ static const struct IScrollViewer2Vtbl sv2_vtbl =
+     sv2_ChangeView, sv2_ChangeViewWithOptionalAnimation,
+ };
+ 
+-/* ---- IScrollViewer3: direct manipulation (touch panning), never started here ---- */
++/* ---- IScrollViewer3: direct manipulation, by a finger (pan.c) ---- */
+ 
+ DEFINE_IINSPECTABLE_( sv3, IScrollViewer3, struct scroll_state, impl_from_IScrollViewer3, IScrollViewer3_iface,
+                       impl->button->element.outer )
+ 
++void scroll_raise_manipulation( struct scroll_state *s, BOOL started )
++{
++    struct event_list *list = started ? &s->manipulation_started : &s->manipulation_completed;
++    IInspectable *outer = s->button->element.outer;
++    IUnknown **handlers;
++    UINT32 i, count = list->count;
++
++    TRACE( "%p: direct manipulation %s.\n", s, started ? "started" : "completed" );
++    if (!count || !(handlers = calloc( count, sizeof(*handlers) ))) return;
++    IInspectable_AddRef( outer );
++    for (i = 0; i < count; i++) if ((handlers[i] = list->handlers[i])) IUnknown_AddRef( handlers[i] );
++    for (i = 0; i < count; i++)
++    {
++        if (!handlers[i]) continue;
++        IEventHandler_IInspectable_Invoke( (IEventHandler_IInspectable *)handlers[i], outer, NULL );
++        IUnknown_Release( handlers[i] );
++    }
++    free( handlers );
++    IInspectable_Release( outer );
++}
++
+ static HRESULT WINAPI sv3_add_DirectManipulationStarted( IScrollViewer3 *iface, IEventHandler_IInspectable *handler,
+                                                          EventRegistrationToken *token )
+ {
+@@ -1164,6 +1357,7 @@ HRESULT scroll_init( struct button *impl )
+     s->zoom_mode = ZoomMode_Disabled;
+     s->h_rail = s->v_rail = s->h_chain = s->v_chain = s->zoom_chain = TRUE;
+     s->scroll_inertia = s->zoom_inertia = s->bring_into_view = TRUE;
++    s->zoom = 1;
+     s->min_zoom = 0.1f;
+     s->max_zoom = 10.0f;
+     impl->scroll = s;
+@@ -1201,6 +1395,8 @@ void scroll_destroy( struct button *impl )
+     struct scroll_state *s = impl->scroll;
+ 
+     if (!s) return;
++    if (s->animating) animation_remove( s );
++    if (s->zoom_points) IVector_FLOAT_Release( s->zoom_points );
+     event_list_clear( &s->view_changed );
+     event_list_clear( &s->view_changing );
+     event_list_clear( &s->manipulation_started );
+@@ -1216,6 +1412,39 @@ void scroll_destroy( struct button *impl )
+     impl->scroll = NULL;
+ }
+ 
++struct scroll_state *scroll_from_element( struct xaml_element *element )
++{
++    if (!element || !element->class_name || wcscmp( element->class_name, L"Windows.UI.Xaml.Controls.ScrollViewer" )) return NULL;
++    return scroll_of( impl_from_element( element ) );
++}
++
++/* the content is another element: the one it was is drawn at its own size again */
++void scroll_content_changing( struct button *impl )
++{
++    struct xaml_element *child = impl->content_element;
++
++    if (child && impl->scroll && impl->scroll->zoom != 1) child->layout_scale_x = child->layout_scale_y = 1;
++}
++
++/* the wheel with Ctrl held zooms the nearest ScrollViewer that has ZoomMode Enabled, about the pointer */
++BOOL scroll_wheel_zoom( struct xaml_element *element, INT32 delta, float x, float y )
++{
++    struct scroll_state *s;
++    struct layout_rect view;
++    float px, py;
++
++    for (; element; element = element->parent)
++    {
++        if (!(s = scroll_from_element( element )) || s->zoom_mode != ZoomMode_Enabled) continue;
++        element_point_from_window( element, x, y, &px, &py );
++        viewport_rect( s->button, &view );
++        px -= view.x - element->bounds.x;
++        py -= view.y - element->bounds.y;
++        if (zoom_about( s, s->zoom * powf( ZOOM_STEP, (float)delta / WHEEL_DELTA ), px, py ) || !s->zoom_chain) return TRUE;
++    }
++    return FALSE;
++}
++
+ /* a ListView's or GridView's Padding, for its ScrollViewer: around the items, scrolled with them */
+ void scroll_set_content_padding( IInspectable *object, const Thickness *padding )
+ {
+diff --git a/dlls/windows.ui.xaml/scroll.h b/dlls/windows.ui.xaml/scroll.h
+new file mode 100644
+index 0000000..ab78526
+--- /dev/null
++++ b/dlls/windows.ui.xaml/scroll.h
+@@ -0,0 +1,98 @@
++/* ScrollViewer: what scroll.c, scroll_view.c and pan.c share
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 3 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * An attribution must be kept, under section 7(b) of the GNU General
++ * Public License 3 (see NOTICE in wine-pogue): "Based on wine-pogue by
++ * Geoff Woollams, https://github.com/geoffwoollams/wine-pogue"
++ */
++
++#ifndef __WINE_XAML_SCROLL_H
++#define __WINE_XAML_SCROLL_H
++
++#include "control.h"
++
++struct scroll_view
++{
++    double h, v;
++    float zoom;
++};
++
++struct scroll_state
++{
++    IScrollViewer IScrollViewer_iface;
++    IScrollViewer2 IScrollViewer2_iface;
++    IScrollViewer3 IScrollViewer3_iface;
++    IScrollViewer4 IScrollViewer4_iface;
++    IScrollAnchorProvider IScrollAnchorProvider_iface;
++    struct button *button;
++
++    ScrollBarVisibility h_bar, v_bar;
++    ScrollMode h_mode, v_mode;
++    ZoomMode zoom_mode;
++    boolean h_rail, v_rail, h_chain, v_chain, zoom_chain, scroll_inertia, zoom_inertia, deferred, bring_into_view;
++    boolean reduce_for_occlusions, render_outside;
++    SnapPointsAlignment h_snap_align, v_snap_align;
++    SnapPointsType h_snap, v_snap, zoom_snap;
++    float min_zoom, max_zoom;
++    double anchor_h, anchor_v;
++    IUIElement *top_left_header, *left_header, *top_header;
++    IUIElement **candidates;     /* RegisterAnchorCandidate's elements (referenced) */
++    UINT32 candidate_count, candidate_size;
++    struct xaml_element *anchor; /* the one the view keeps in place, one of them or AnchorRequested's (referenced) */
++    double anchor_x, anchor_y;   /* where it was in the content (so that scrolling doesn't count as moving) */
++
++    double h_offset, v_offset;
++    float zoom;                  /* ZoomFactor: the content is drawn that much larger */
++    double content_w, content_h; /* the extent at a ZoomFactor of 1 */
++    IVector_FLOAT *zoom_points;  /* ZoomSnapPoints */
++    double extent_w, extent_h, viewport_w, viewport_h;
++    Thickness content_padding;   /* a ListView's or GridView's Padding: around the content, scrolled with it */
++    struct event_list view_changed, view_changing, manipulation_started, manipulation_completed, anchor_requested;
++
++    BOOL pointer_over;
++    DWORD active_until;       /* the tick count until which the indicator shows after scrolling */
++    int dragging;             /* 0, or 1 / 2 while the horizontal / vertical thumb is dragged */
++    float drag_start, drag_offset;
++
++    /* a view change that takes time: ChangeView's, or what a finger set going */
++    BOOL animating;
++    BOOL inertia;             /* the finger's: DirectManipulationCompleted once it has ended */
++    struct scroll_view from, to;
++    DWORD anim_start, anim_duration;
++    struct scroll_state *next_animated;
++};
++
++/* scroll.c */
++struct scroll_state *scroll_from_element( struct xaml_element *element );   /* NULL for any other class */
++double scroll_max_h( struct scroll_state *s, float zoom );
++double scroll_max_v( struct scroll_state *s, float zoom );
++BOOL scroll_enabled_h( struct scroll_state *s );
++BOOL scroll_enabled_v( struct scroll_state *s );
++struct scroll_view scroll_current( struct scroll_state *s );
++struct scroll_view scroll_clamp( struct scroll_state *s, struct scroll_view view );
++BOOL scroll_set_view( struct scroll_state *s, struct scroll_view view, const struct scroll_view *final, BOOL intermediate,
++                      BOOL inertial );
++void scroll_animate( struct scroll_state *s, struct scroll_view to, DWORD duration, BOOL inertia );
++BOOL scroll_stop( struct scroll_state *s );
++void scroll_raise_manipulation( struct scroll_state *s, BOOL started );
++
++/* scroll_view.c */
++void scroll_raise_changing( struct scroll_state *s, const struct scroll_view *next, const struct scroll_view *final,
++                            BOOL inertial );
++void scroll_raise_changed( struct scroll_state *s, BOOL intermediate );
++HRESULT float_vector_create( const float *values, UINT32 count, IVector_FLOAT **out );
++HRESULT float_view_create( const float *values, UINT32 count, IVectorView_FLOAT **out );
++double scroll_snap( struct scroll_state *s, BOOL vertical, double start, double natural, float zoom );
++float scroll_snap_zoom( struct scroll_state *s, float start, float natural );
++double scroll_snap_step( struct scroll_state *s, BOOL vertical, double start, double step );
++
++#endif
+diff --git a/dlls/windows.ui.xaml/scroll_view.c b/dlls/windows.ui.xaml/scroll_view.c
+new file mode 100644
+index 0000000..b63ab1c
+--- /dev/null
++++ b/dlls/windows.ui.xaml/scroll_view.c
+@@ -0,0 +1,846 @@
++/* ScrollViewer: its view events, snap points and collections of numbers
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 3 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * An attribution must be kept, under section 7(b) of the GNU General
++ * Public License 3 (see NOTICE in wine-pogue): "Based on wine-pogue by
++ * Geoff Woollams, https://github.com/geoffwoollams/wine-pogue"
++ */
++
++#include <math.h>
++
++#include "private.h"
++#include "scroll.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(xaml);
++
++/* ---- ViewChanged: IsIntermediate while more of the change follows ---- */
++struct view_args
++{
++    IScrollViewerViewChangedEventArgs IScrollViewerViewChangedEventArgs_iface;
++    LONG ref;
++    BOOL intermediate;
++};
++
++static inline struct view_args *impl_from_view_args( IScrollViewerViewChangedEventArgs *iface )
++{
++    return CONTAINING_RECORD( iface, struct view_args, IScrollViewerViewChangedEventArgs_iface );
++}
++
++static HRESULT WINAPI view_args_QueryInterface( IScrollViewerViewChangedEventArgs *iface, REFIID iid, void **out )
++{
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) || IsEqualGUID( iid, &IID_IAgileObject ) ||
++        IsEqualGUID( iid, &IID_IScrollViewerViewChangedEventArgs ))
++    {
++        *out = iface;
++        IScrollViewerViewChangedEventArgs_AddRef( iface );
++        return S_OK;
++    }
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI view_args_AddRef( IScrollViewerViewChangedEventArgs *iface )
++{
++    return InterlockedIncrement( &impl_from_view_args( iface )->ref );
++}
++
++static ULONG WINAPI view_args_Release( IScrollViewerViewChangedEventArgs *iface )
++{
++    struct view_args *impl = impl_from_view_args( iface );
++    ULONG ref = InterlockedDecrement( &impl->ref );
++    if (!ref) free( impl );
++    return ref;
++}
++
++static HRESULT WINAPI view_args_GetIids( IScrollViewerViewChangedEventArgs *iface, ULONG *count, IID **iids ) { return E_NOTIMPL; }
++static HRESULT WINAPI view_args_GetRuntimeClassName( IScrollViewerViewChangedEventArgs *iface, HSTRING *name ) { return E_NOTIMPL; }
++static HRESULT WINAPI view_args_GetTrustLevel( IScrollViewerViewChangedEventArgs *iface, TrustLevel *level ) { *level = BaseTrust; return S_OK; }
++
++static HRESULT WINAPI view_args_get_IsIntermediate( IScrollViewerViewChangedEventArgs *iface, boolean *value )
++{
++    *value = impl_from_view_args( iface )->intermediate;
++    return S_OK;
++}
++
++static const struct IScrollViewerViewChangedEventArgsVtbl view_args_vtbl =
++{
++    view_args_QueryInterface, view_args_AddRef, view_args_Release,
++    view_args_GetIids, view_args_GetRuntimeClassName, view_args_GetTrustLevel,
++    view_args_get_IsIntermediate,
++};
++
++/* the handlers of an event, referenced: one may remove itself or others */
++static IUnknown **handlers_copy( const struct event_list *list, UINT32 *count )
++{
++    IUnknown **handlers;
++    UINT32 i;
++
++    *count = 0;
++    if (!list->count || !(handlers = calloc( list->count, sizeof(*handlers) ))) return NULL;
++    for (i = 0; i < list->count; i++)
++    {
++        if (!list->handlers[i]) continue;
++        IUnknown_AddRef( list->handlers[i] );
++        handlers[(*count)++] = list->handlers[i];
++    }
++    return handlers;
++}
++
++void scroll_raise_changed( struct scroll_state *s, BOOL intermediate )
++{
++    IInspectable *outer = s->button->element.outer;
++    struct view_args *args;
++    IUnknown **handlers;
++    UINT32 i, count;
++
++    if (!(handlers = handlers_copy( &s->view_changed, &count ))) return;
++    if ((args = calloc( 1, sizeof(*args) )))
++    {
++        args->IScrollViewerViewChangedEventArgs_iface.lpVtbl = &view_args_vtbl;
++        args->ref = 1;
++        args->intermediate = intermediate;
++        IInspectable_AddRef( outer );
++        for (i = 0; i < count; i++)
++            IEventHandler_ScrollViewerViewChangedEventArgs_Invoke( (IEventHandler_ScrollViewerViewChangedEventArgs *)handlers[i],
++                    outer, &args->IScrollViewerViewChangedEventArgs_iface );
++        IInspectable_Release( outer );
++        IScrollViewerViewChangedEventArgs_Release( &args->IScrollViewerViewChangedEventArgs_iface );
++    }
++    for (i = 0; i < count; i++) IUnknown_Release( handlers[i] );
++    free( handlers );
++}
++
++/* ---- ViewChanging: the view about to be shown and the one the change ends with ---- */
++
++struct view_object
++{
++    IScrollViewerView IScrollViewerView_iface;
++    LONG ref;
++    struct scroll_view view;
++};
++
++static inline struct view_object *impl_from_IScrollViewerView( IScrollViewerView *iface )
++{
++    return CONTAINING_RECORD( iface, struct view_object, IScrollViewerView_iface );
++}
++
++static HRESULT WINAPI view_QueryInterface( IScrollViewerView *iface, REFIID iid, void **out )
++{
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) || IsEqualGUID( iid, &IID_IAgileObject ) ||
++        IsEqualGUID( iid, &IID_IScrollViewerView ))
++    {
++        IScrollViewerView_AddRef( (*out = iface) );
++        return S_OK;
++    }
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI view_AddRef( IScrollViewerView *iface )
++{
++    return InterlockedIncrement( &impl_from_IScrollViewerView( iface )->ref );
++}
++
++static ULONG WINAPI view_Release( IScrollViewerView *iface )
++{
++    struct view_object *impl = impl_from_IScrollViewerView( iface );
++    ULONG ref = InterlockedDecrement( &impl->ref );
++
++    if (!ref) free( impl );
++    return ref;
++}
++
++static HRESULT WINAPI view_GetIids( IScrollViewerView *iface, ULONG *count, IID **iids ) { return E_NOTIMPL; }
++static HRESULT WINAPI view_GetRuntimeClassName( IScrollViewerView *iface, HSTRING *name )
++{
++    return WindowsCreateString( L"Windows.UI.Xaml.Controls.ScrollViewerView", 41, name );
++}
++static HRESULT WINAPI view_GetTrustLevel( IScrollViewerView *iface, TrustLevel *level ) { *level = BaseTrust; return S_OK; }
++
++static HRESULT WINAPI view_get_HorizontalOffset( IScrollViewerView *iface, DOUBLE *value )
++{
++    *value = impl_from_IScrollViewerView( iface )->view.h;
++    return S_OK;
++}
++
++static HRESULT WINAPI view_get_VerticalOffset( IScrollViewerView *iface, DOUBLE *value )
++{
++    *value = impl_from_IScrollViewerView( iface )->view.v;
++    return S_OK;
++}
++
++static HRESULT WINAPI view_get_ZoomFactor( IScrollViewerView *iface, FLOAT *value )
++{
++    *value = impl_from_IScrollViewerView( iface )->view.zoom;
++    return S_OK;
++}
++
++static const struct IScrollViewerViewVtbl view_vtbl =
++{
++    view_QueryInterface, view_AddRef, view_Release, view_GetIids, view_GetRuntimeClassName, view_GetTrustLevel,
++    view_get_HorizontalOffset, view_get_VerticalOffset, view_get_ZoomFactor,
++};
++
++static HRESULT view_create( const struct scroll_view *view, IScrollViewerView **out )
++{
++    struct view_object *impl;
++
++    *out = NULL;
++    if (!(impl = calloc( 1, sizeof(*impl) ))) return E_OUTOFMEMORY;
++    impl->IScrollViewerView_iface.lpVtbl = &view_vtbl;
++    impl->ref = 1;
++    impl->view = *view;
++    *out = &impl->IScrollViewerView_iface;
++    return S_OK;
++}
++
++struct changing_args
++{
++    IScrollViewerViewChangingEventArgs IScrollViewerViewChangingEventArgs_iface;
++    LONG ref;
++    struct scroll_view next, final;
++    BOOL inertial;
++};
++
++static inline struct changing_args *impl_from_changing_args( IScrollViewerViewChangingEventArgs *iface )
++{
++    return CONTAINING_RECORD( iface, struct changing_args, IScrollViewerViewChangingEventArgs_iface );
++}
++
++static HRESULT WINAPI changing_QueryInterface( IScrollViewerViewChangingEventArgs *iface, REFIID iid, void **out )
++{
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) || IsEqualGUID( iid, &IID_IAgileObject ) ||
++        IsEqualGUID( iid, &IID_IScrollViewerViewChangingEventArgs ))
++    {
++        IScrollViewerViewChangingEventArgs_AddRef( (*out = iface) );
++        return S_OK;
++    }
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI changing_AddRef( IScrollViewerViewChangingEventArgs *iface )
++{
++    return InterlockedIncrement( &impl_from_changing_args( iface )->ref );
++}
++
++static ULONG WINAPI changing_Release( IScrollViewerViewChangingEventArgs *iface )
++{
++    struct changing_args *impl = impl_from_changing_args( iface );
++    ULONG ref = InterlockedDecrement( &impl->ref );
++
++    if (!ref) free( impl );
++    return ref;
++}
++
++static HRESULT WINAPI changing_GetIids( IScrollViewerViewChangingEventArgs *iface, ULONG *count, IID **iids ) { return E_NOTIMPL; }
++static HRESULT WINAPI changing_GetRuntimeClassName( IScrollViewerViewChangingEventArgs *iface, HSTRING *name )
++{
++    return WindowsCreateString( L"Windows.UI.Xaml.Controls.ScrollViewerViewChangingEventArgs", 58, name );
++}
++static HRESULT WINAPI changing_GetTrustLevel( IScrollViewerViewChangingEventArgs *iface, TrustLevel *level )
++{
++    *level = BaseTrust;
++    return S_OK;
++}
++
++static HRESULT WINAPI changing_get_NextView( IScrollViewerViewChangingEventArgs *iface, IScrollViewerView **value )
++{
++    return view_create( &impl_from_changing_args( iface )->next, value );
++}
++
++static HRESULT WINAPI changing_get_FinalView( IScrollViewerViewChangingEventArgs *iface, IScrollViewerView **value )
++{
++    return view_create( &impl_from_changing_args( iface )->final, value );
++}
++
++static HRESULT WINAPI changing_get_IsInertial( IScrollViewerViewChangingEventArgs *iface, boolean *value )
++{
++    *value = impl_from_changing_args( iface )->inertial;
++    return S_OK;
++}
++
++static const struct IScrollViewerViewChangingEventArgsVtbl changing_vtbl =
++{
++    changing_QueryInterface, changing_AddRef, changing_Release, changing_GetIids, changing_GetRuntimeClassName,
++    changing_GetTrustLevel, changing_get_NextView, changing_get_FinalView, changing_get_IsInertial,
++};
++
++void scroll_raise_changing( struct scroll_state *s, const struct scroll_view *next, const struct scroll_view *final,
++                            BOOL inertial )
++{
++    struct changing_args *args;
++    IUnknown **handlers;
++    UINT32 i, count;
++
++    if (!(handlers = handlers_copy( &s->view_changing, &count ))) return;
++    if ((args = calloc( 1, sizeof(*args) )))
++    {
++        args->IScrollViewerViewChangingEventArgs_iface.lpVtbl = &changing_vtbl;
++        args->ref = 1;
++        args->next = *next;
++        args->final = *final;
++        args->inertial = inertial;
++        for (i = 0; i < count; i++)
++            IEventHandler_ScrollViewerViewChangingEventArgs_Invoke( (IEventHandler_ScrollViewerViewChangingEventArgs *)handlers[i],
++                    s->button->element.outer, &args->IScrollViewerViewChangingEventArgs_iface );
++        IScrollViewerViewChangingEventArgs_Release( &args->IScrollViewerViewChangingEventArgs_iface );
++    }
++    for (i = 0; i < count; i++) IUnknown_Release( handlers[i] );
++    free( handlers );
++}
++
++/* ---- IVector<Single> (ZoomSnapPoints) and IVectorView<Single> (GetIrregularSnapPoints) ---- */
++
++struct floats
++{
++    IVector_FLOAT IVector_FLOAT_iface;
++    IVectorView_FLOAT IVectorView_FLOAT_iface;
++    IIterable_FLOAT IIterable_FLOAT_iface;
++    LONG ref;
++    BOOL view;       /* it is an IVectorView, whose values don't change */
++    float *values;
++    UINT32 count, capacity;
++};
++
++struct floats_iterator
++{
++    IIterator_FLOAT IIterator_FLOAT_iface;
++    LONG ref;
++    struct floats *floats;   /* a copy of the values */
++    UINT32 index;
++};
++
++static HRESULT floats_query( struct floats *impl, REFIID iid, void **out )
++{
++    *out = NULL;
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) || IsEqualGUID( iid, &IID_IAgileObject ))
++        *out = impl->view ? (void *)&impl->IVectorView_FLOAT_iface : (void *)&impl->IVector_FLOAT_iface;
++    else if (!impl->view && IsEqualGUID( iid, &IID_IVector_FLOAT )) *out = &impl->IVector_FLOAT_iface;
++    else if (impl->view && IsEqualGUID( iid, &IID_IVectorView_FLOAT )) *out = &impl->IVectorView_FLOAT_iface;
++    else if (IsEqualGUID( iid, &IID_IIterable_FLOAT )) *out = &impl->IIterable_FLOAT_iface;
++    else return E_NOINTERFACE;
++    InterlockedIncrement( &impl->ref );
++    return S_OK;
++}
++
++static ULONG floats_release( struct floats *impl )
++{
++    ULONG ref = InterlockedDecrement( &impl->ref );
++
++    if (ref) return ref;
++    free( impl->values );
++    free( impl );
++    return 0;
++}
++
++#define FLOATS_INSPECTABLE( pfx, type, class_name ) \
++    static inline struct floats *impl_from_##type( type *iface ) { return CONTAINING_RECORD( iface, struct floats, type##_iface ); } \
++    static HRESULT WINAPI pfx##_QueryInterface( type *iface, REFIID iid, void **out ) \
++    { return floats_query( impl_from_##type( iface ), iid, out ); } \
++    static ULONG WINAPI pfx##_AddRef( type *iface ) { return InterlockedIncrement( &impl_from_##type( iface )->ref ); } \
++    static ULONG WINAPI pfx##_Release( type *iface ) { return floats_release( impl_from_##type( iface ) ); } \
++    static HRESULT WINAPI pfx##_GetIids( type *iface, ULONG *count, IID **iids ) { return E_NOTIMPL; } \
++    static HRESULT WINAPI pfx##_GetRuntimeClassName( type *iface, HSTRING *name ) \
++    { return WindowsCreateString( class_name, wcslen( class_name ), name ); } \
++    static HRESULT WINAPI pfx##_GetTrustLevel( type *iface, TrustLevel *level ) { *level = BaseTrust; return S_OK; }
++
++FLOATS_INSPECTABLE( floats, IVector_FLOAT, L"Windows.Foundation.Collections.IVector`1<Single>" )
++FLOATS_INSPECTABLE( floats_view, IVectorView_FLOAT, L"Windows.Foundation.Collections.IVectorView`1<Single>" )
++FLOATS_INSPECTABLE( floats_iterable, IIterable_FLOAT, L"Windows.Foundation.Collections.IIterable`1<Single>" )
++
++static HRESULT floats_at( const struct floats *impl, UINT32 index, float *value )
++{
++    if (index >= impl->count) return E_BOUNDS;
++    *value = impl->values[index];
++    return S_OK;
++}
++
++static HRESULT floats_find( const struct floats *impl, float value, UINT32 *index, BOOLEAN *found )
++{
++    UINT32 i;
++
++    for (i = 0; i < impl->count && impl->values[i] != value; i++) ;
++    *found = i < impl->count;
++    *index = *found ? i : 0;
++    return S_OK;
++}
++
++static HRESULT floats_many( const struct floats *impl, UINT32 start, UINT32 size, float *items, UINT32 *count )
++{
++    *count = 0;
++    if (start > impl->count) return E_BOUNDS;
++    *count = min( size, impl->count - start );
++    memcpy( items, impl->values + start, *count * sizeof(*items) );
++    return S_OK;
++}
++
++static HRESULT floats_insert( struct floats *impl, UINT32 index, float value )
++{
++    if (index > impl->count) return E_BOUNDS;
++    if (impl->count == impl->capacity)
++    {
++        UINT32 capacity = max( 8, impl->capacity * 2 );
++        float *values = realloc( impl->values, capacity * sizeof(*values) );
++
++        if (!values) return E_OUTOFMEMORY;
++        impl->values = values;
++        impl->capacity = capacity;
++    }
++    memmove( &impl->values[index + 1], &impl->values[index], (impl->count - index) * sizeof(*impl->values) );
++    impl->values[index] = value;
++    impl->count++;
++    return S_OK;
++}
++
++static HRESULT WINAPI floats_GetAt( IVector_FLOAT *iface, UINT32 index, FLOAT *value )
++{
++    return floats_at( impl_from_IVector_FLOAT( iface ), index, value );
++}
++
++static HRESULT WINAPI floats_get_Size( IVector_FLOAT *iface, UINT32 *value )
++{
++    *value = impl_from_IVector_FLOAT( iface )->count;
++    return S_OK;
++}
++
++static HRESULT WINAPI floats_GetView( IVector_FLOAT *iface, IVectorView_FLOAT **value )
++{
++    struct floats *impl = impl_from_IVector_FLOAT( iface );
++    return float_view_create( impl->values, impl->count, value );
++}
++
++static HRESULT WINAPI floats_IndexOf( IVector_FLOAT *iface, FLOAT element, UINT32 *index, BOOLEAN *value )
++{
++    return floats_find( impl_from_IVector_FLOAT( iface ), element, index, value );
++}
++
++static HRESULT WINAPI floats_SetAt( IVector_FLOAT *iface, UINT32 index, FLOAT value )
++{
++    struct floats *impl = impl_from_IVector_FLOAT( iface );
++
++    if (index >= impl->count) return E_BOUNDS;
++    impl->values[index] = value;
++    return S_OK;
++}
++
++static HRESULT WINAPI floats_InsertAt( IVector_FLOAT *iface, UINT32 index, FLOAT value )
++{
++    return floats_insert( impl_from_IVector_FLOAT( iface ), index, value );
++}
++
++static HRESULT WINAPI floats_RemoveAt( IVector_FLOAT *iface, UINT32 index )
++{
++    struct floats *impl = impl_from_IVector_FLOAT( iface );
++
++    if (index >= impl->count) return E_BOUNDS;
++    impl->count--;
++    memmove( &impl->values[index], &impl->values[index + 1], (impl->count - index) * sizeof(*impl->values) );
++    return S_OK;
++}
++
++static HRESULT WINAPI floats_Append( IVector_FLOAT *iface, FLOAT value )
++{
++    struct floats *impl = impl_from_IVector_FLOAT( iface );
++    return floats_insert( impl, impl->count, value );
++}
++
++static HRESULT WINAPI floats_RemoveAtEnd( IVector_FLOAT *iface )
++{
++    struct floats *impl = impl_from_IVector_FLOAT( iface );
++
++    if (!impl->count) return E_BOUNDS;
++    impl->count--;
++    return S_OK;
++}
++
++static HRESULT WINAPI floats_Clear( IVector_FLOAT *iface )
++{
++    impl_from_IVector_FLOAT( iface )->count = 0;
++    return S_OK;
++}
++
++static HRESULT WINAPI floats_GetMany( IVector_FLOAT *iface, UINT32 start, UINT32 size, FLOAT *items, UINT32 *value )
++{
++    return floats_many( impl_from_IVector_FLOAT( iface ), start, size, items, value );
++}
++
++static HRESULT WINAPI floats_ReplaceAll( IVector_FLOAT *iface, UINT32 count, FLOAT *items )
++{
++    struct floats *impl = impl_from_IVector_FLOAT( iface );
++    HRESULT hr = S_OK;
++    UINT32 i;
++
++    impl->count = 0;
++    for (i = 0; i < count && SUCCEEDED(hr); i++) hr = floats_insert( impl, i, items[i] );
++    return hr;
++}
++
++static const struct IVector_FLOATVtbl floats_vtbl =
++{
++    floats_QueryInterface, floats_AddRef, floats_Release, floats_GetIids, floats_GetRuntimeClassName, floats_GetTrustLevel,
++    floats_GetAt, floats_get_Size, floats_GetView, floats_IndexOf, floats_SetAt, floats_InsertAt, floats_RemoveAt,
++    floats_Append, floats_RemoveAtEnd, floats_Clear, floats_GetMany, floats_ReplaceAll,
++};
++
++static HRESULT WINAPI floats_view_GetAt( IVectorView_FLOAT *iface, UINT32 index, FLOAT *value )
++{
++    return floats_at( impl_from_IVectorView_FLOAT( iface ), index, value );
++}
++
++static HRESULT WINAPI floats_view_get_Size( IVectorView_FLOAT *iface, UINT32 *value )
++{
++    *value = impl_from_IVectorView_FLOAT( iface )->count;
++    return S_OK;
++}
++
++static HRESULT WINAPI floats_view_IndexOf( IVectorView_FLOAT *iface, FLOAT element, UINT32 *index, BOOLEAN *value )
++{
++    return floats_find( impl_from_IVectorView_FLOAT( iface ), element, index, value );
++}
++
++static HRESULT WINAPI floats_view_GetMany( IVectorView_FLOAT *iface, UINT32 start, UINT32 size, FLOAT *items, UINT32 *value )
++{
++    return floats_many( impl_from_IVectorView_FLOAT( iface ), start, size, items, value );
++}
++
++static const struct IVectorView_FLOATVtbl floats_view_vtbl =
++{
++    floats_view_QueryInterface, floats_view_AddRef, floats_view_Release, floats_view_GetIids,
++    floats_view_GetRuntimeClassName, floats_view_GetTrustLevel,
++    floats_view_GetAt, floats_view_get_Size, floats_view_IndexOf, floats_view_GetMany,
++};
++
++static inline struct floats_iterator *impl_from_IIterator_FLOAT( IIterator_FLOAT *iface )
++{
++    return CONTAINING_RECORD( iface, struct floats_iterator, IIterator_FLOAT_iface );
++}
++
++static HRESULT WINAPI floats_iterator_QueryInterface( IIterator_FLOAT *iface, REFIID iid, void **out )
++{
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) || IsEqualGUID( iid, &IID_IAgileObject ) ||
++        IsEqualGUID( iid, &IID_IIterator_FLOAT ))
++    {
++        IIterator_FLOAT_AddRef( (*out = iface) );
++        return S_OK;
++    }
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI floats_iterator_AddRef( IIterator_FLOAT *iface )
++{
++    return InterlockedIncrement( &impl_from_IIterator_FLOAT( iface )->ref );
++}
++
++static ULONG WINAPI floats_iterator_Release( IIterator_FLOAT *iface )
++{
++    struct floats_iterator *impl = impl_from_IIterator_FLOAT( iface );
++    ULONG ref = InterlockedDecrement( &impl->ref );
++
++    if (ref) return ref;
++    floats_release( impl->floats );
++    free( impl );
++    return 0;
++}
++
++static HRESULT WINAPI floats_iterator_GetIids( IIterator_FLOAT *iface, ULONG *count, IID **iids ) { return E_NOTIMPL; }
++static HRESULT WINAPI floats_iterator_GetRuntimeClassName( IIterator_FLOAT *iface, HSTRING *name )
++{
++    return WindowsCreateString( L"Windows.Foundation.Collections.IIterator`1<Single>", 50, name );
++}
++static HRESULT WINAPI floats_iterator_GetTrustLevel( IIterator_FLOAT *iface, TrustLevel *level ) { *level = BaseTrust; return S_OK; }
++
++static HRESULT WINAPI floats_iterator_get_Current( IIterator_FLOAT *iface, FLOAT *value )
++{
++    struct floats_iterator *impl = impl_from_IIterator_FLOAT( iface );
++    return floats_at( impl->floats, impl->index, value );
++}
++
++static HRESULT WINAPI floats_iterator_get_HasCurrent( IIterator_FLOAT *iface, boolean *value )
++{
++    struct floats_iterator *impl = impl_from_IIterator_FLOAT( iface );
++    *value = impl->index < impl->floats->count;
++    return S_OK;
++}
++
++static HRESULT WINAPI floats_iterator_MoveNext( IIterator_FLOAT *iface, boolean *value )
++{
++    struct floats_iterator *impl = impl_from_IIterator_FLOAT( iface );
++
++    if (impl->index < impl->floats->count) impl->index++;
++    *value = impl->index < impl->floats->count;
++    return S_OK;
++}
++
++static HRESULT WINAPI floats_iterator_GetMany( IIterator_FLOAT *iface, UINT32 size, FLOAT *items, UINT32 *value )
++{
++    struct floats_iterator *impl = impl_from_IIterator_FLOAT( iface );
++    HRESULT hr = floats_many( impl->floats, impl->index, size, items, value );
++
++    impl->index += *value;
++    return hr;
++}
++
++static const struct IIterator_FLOATVtbl floats_iterator_vtbl =
++{
++    floats_iterator_QueryInterface, floats_iterator_AddRef, floats_iterator_Release, floats_iterator_GetIids,
++    floats_iterator_GetRuntimeClassName, floats_iterator_GetTrustLevel,
++    floats_iterator_get_Current, floats_iterator_get_HasCurrent, floats_iterator_MoveNext, floats_iterator_GetMany,
++};
++
++static struct floats *floats_create( const float *values, UINT32 count, BOOL view );
++
++static HRESULT WINAPI floats_iterable_First( IIterable_FLOAT *iface, IIterator_FLOAT **value )
++{
++    struct floats *floats = impl_from_IIterable_FLOAT( iface );
++    struct floats_iterator *impl;
++
++    *value = NULL;
++    if (!(impl = calloc( 1, sizeof(*impl) ))) return E_OUTOFMEMORY;
++    if (!(impl->floats = floats_create( floats->values, floats->count, TRUE )))
++    {
++        free( impl );
++        return E_OUTOFMEMORY;
++    }
++    impl->IIterator_FLOAT_iface.lpVtbl = &floats_iterator_vtbl;
++    impl->ref = 1;
++    *value = &impl->IIterator_FLOAT_iface;
++    return S_OK;
++}
++
++static const struct IIterable_FLOATVtbl floats_iterable_vtbl =
++{
++    floats_iterable_QueryInterface, floats_iterable_AddRef, floats_iterable_Release, floats_iterable_GetIids,
++    floats_iterable_GetRuntimeClassName, floats_iterable_GetTrustLevel, floats_iterable_First,
++};
++
++static struct floats *floats_create( const float *values, UINT32 count, BOOL view )
++{
++    struct floats *impl;
++
++    if (!(impl = calloc( 1, sizeof(*impl) ))) return NULL;
++    impl->IVector_FLOAT_iface.lpVtbl = &floats_vtbl;
++    impl->IVectorView_FLOAT_iface.lpVtbl = &floats_view_vtbl;
++    impl->IIterable_FLOAT_iface.lpVtbl = &floats_iterable_vtbl;
++    impl->ref = 1;
++    impl->view = view;
++    if (count && !(impl->values = malloc( count * sizeof(*values) )))
++    {
++        free( impl );
++        return NULL;
++    }
++    if (count) memcpy( impl->values, values, count * sizeof(*values) );
++    impl->count = impl->capacity = count;
++    return impl;
++}
++
++HRESULT float_vector_create( const float *values, UINT32 count, IVector_FLOAT **out )
++{
++    struct floats *impl = floats_create( values, count, FALSE );
++
++    *out = impl ? &impl->IVector_FLOAT_iface : NULL;
++    return impl ? S_OK : E_OUTOFMEMORY;
++}
++
++HRESULT float_view_create( const float *values, UINT32 count, IVectorView_FLOAT **out )
++{
++    struct floats *impl = floats_create( values, count, TRUE );
++
++    *out = impl ? &impl->IVectorView_FLOAT_iface : NULL;
++    return impl ? S_OK : E_OUTOFMEMORY;
++}
++
++/* ---- snap points ----
++ *
++ * A panel (or an app's own element) in the ScrollViewer names the places where scrolling may end, by its
++ * IScrollSnapPointsInfo or, for the items panels that don't have it, by panel_snap_points. The alignment says which part
++ * of the viewport goes to such a place: its start, its middle or its end. */
++
++struct snap_points
++{
++    double *values;      /* scroll offsets */
++    UINT32 count, size;
++};
++
++static void snap_add( struct snap_points *points, double value, double max )
++{
++    value = min( max( value, 0.0 ), max );
++    if (points->count == points->size)
++    {
++        UINT32 size = max( 32, points->size * 2 );
++        double *values = realloc( points->values, size * sizeof(*values) );
++        if (!values) return;
++        points->values = values;
++        points->size = size;
++    }
++    points->values[points->count++] = value;
++}
++
++/* the places an element names */
++static BOOL snap_places( struct xaml_element *element, BOOL vertical, SnapPointsAlignment alignment, float **places, UINT32 *count )
++{
++    Orientation orientation = vertical ? Orientation_Vertical : Orientation_Horizontal;
++    IScrollSnapPointsInfo *info;
++    IVectorView_FLOAT *view = NULL;
++    boolean regular = FALSE;
++    float offset = 0, step;
++    UINT32 i;
++
++    if (panel_snap_points( element, vertical, alignment, places, count )) return TRUE;
++    if (SUCCEEDED(IInspectable_QueryInterface( element->outer, &IID_IScrollSnapPointsInfo, (void **)&info )))
++    {
++        BOOL ret = FALSE;
++
++        if (vertical) IScrollSnapPointsInfo_get_AreVerticalSnapPointsRegular( info, &regular );
++        else IScrollSnapPointsInfo_get_AreHorizontalSnapPointsRegular( info, &regular );
++        if (regular && SUCCEEDED(IScrollSnapPointsInfo_GetRegularSnapPoints( info, orientation, alignment, &offset, &step )) &&
++            step > 0)
++        {
++            double length = vertical ? element->bounds.height : element->bounds.width;
++
++            *count = min( length / step + 1, 100000 );
++            if ((*places = calloc( *count, sizeof(**places) )))
++            {
++                for (i = 0; i < *count; i++) (*places)[i] = offset + i * step;
++                ret = TRUE;
++            }
++        }
++        else if (!regular && SUCCEEDED(IScrollSnapPointsInfo_GetIrregularSnapPoints( info, orientation, alignment, &view )) && view)
++        {
++            IVectorView_FLOAT_get_Size( view, count );
++            if (*count && (*places = calloc( *count, sizeof(**places) )))
++            {
++                IVectorView_FLOAT_GetMany( view, 0, *count, *places, count );
++                ret = TRUE;
++            }
++            IVectorView_FLOAT_Release( view );
++        }
++        IScrollSnapPointsInfo_Release( info );
++        if (ret) return TRUE;
++    }
++    return FALSE;
++}
++
++/* the offsets a view may end at, along one axis at a zoom */
++static struct snap_points snap_points( struct scroll_state *s, BOOL vertical, float zoom )
++{
++    SnapPointsAlignment alignment = vertical ? s->v_snap_align : s->h_snap_align;
++    double viewport = vertical ? s->viewport_h : s->viewport_w;
++    double end = vertical ? scroll_max_v( s, zoom ) : scroll_max_h( s, zoom ), part, start;
++    /* a list's items panel, or the content itself */
++    struct xaml_element *content = s->button->content_element, *source = items_panel_in( &s->button->element );
++    struct snap_points points = { 0 };
++    float *places = NULL;
++    UINT32 i, count = 0;
++
++    if (!content) return points;
++    if (!source) source = content;
++    if (!snap_places( source, vertical, alignment, &places, &count )) return points;
++    part = alignment == SnapPointsAlignment_Center ? viewport / 2 : alignment == SnapPointsAlignment_Far ? viewport : 0;
++    start = (vertical ? s->content_padding.Top : s->content_padding.Left) +
++            (vertical ? source->bounds.y - content->bounds.y : source->bounds.x - content->bounds.x);
++    for (i = 0; i < count; i++) snap_add( &points, (start + places[i]) * zoom - part, end );
++    free( places );
++    return points;
++}
++
++/* The offset a scroll that started at start and would end at natural ends at instead, by the axis' SnapPointsType.
++ * Mandatory: the nearest point; Optional: that too, when it is near; the Single ones go no further than the first point
++ * on the way. */
++double scroll_snap( struct scroll_state *s, BOOL vertical, double start, double natural, float zoom )
++{
++    SnapPointsType type = vertical ? s->v_snap : s->h_snap;
++    double viewport = vertical ? s->viewport_h : s->viewport_w, best = natural, distance = INFINITY;
++    BOOL optional = type == SnapPointsType_Optional || type == SnapPointsType_OptionalSingle;
++    BOOL single = type == SnapPointsType_OptionalSingle || type == SnapPointsType_MandatorySingle;
++    struct snap_points points;
++    UINT32 i;
++
++    if (type == SnapPointsType_None) return natural;
++    points = snap_points( s, vertical, zoom );
++    if (single && fabs( natural - start ) > 1)
++    {
++        double first = INFINITY;
++
++        for (i = 0; i < points.count; i++)
++        {
++            double ahead = natural > start ? points.values[i] - start : start - points.values[i];
++            if (ahead > 1 && ahead < first) first = ahead;
++        }
++        if (isfinite( first ) && fabs( natural - start ) > first) natural = natural > start ? start + first : start - first;
++        best = natural;
++    }
++    for (i = 0; i < points.count; i++)
++    {
++        if (fabs( points.values[i] - natural ) >= distance) continue;
++        distance = fabs( points.values[i] - natural );
++        best = points.values[i];
++    }
++    free( points.values );
++    if (optional && distance > viewport / 4) return natural;
++    TRACE( "%p: %s snaps to %.1f instead of %.1f.\n", s, vertical ? "vertical" : "horizontal", best, natural );
++    return best;
++}
++
++/* from one snap point to another at least one further on, for the wheel */
++double scroll_snap_step( struct scroll_state *s, BOOL vertical, double start, double step )
++{
++    struct snap_points points = snap_points( s, vertical, s->zoom );
++    double best = start, furthest = start + step;
++    BOOL found = FALSE;
++    UINT32 i;
++
++    if (!points.count) return furthest;
++    /* the furthest one the step reaches, or the next one when it reaches none */
++    for (i = 0; i < points.count; i++)
++    {
++        double ahead = step > 0 ? points.values[i] - start : start - points.values[i];
++        double got = fabs( best - start );
++
++        if (ahead <= 1) continue;
++        if (!found || (ahead <= fabs( step ) ? ahead > got : got > fabs( step ) && ahead < got)) best = points.values[i];
++        found = TRUE;
++    }
++    free( points.values );
++    return best;
++}
++
++float scroll_snap_zoom( struct scroll_state *s, float start, float natural )
++{
++    BOOL single = s->zoom_snap == SnapPointsType_OptionalSingle || s->zoom_snap == SnapPointsType_MandatorySingle;
++    BOOL optional = s->zoom_snap == SnapPointsType_Optional || s->zoom_snap == SnapPointsType_OptionalSingle;
++    float best = natural, distance = INFINITY, first = INFINITY, value;
++    UINT32 i, count = 0;
++
++    if (s->zoom_snap == SnapPointsType_None || !s->zoom_points) return natural;
++    IVector_FLOAT_get_Size( s->zoom_points, &count );
++    if (single && natural != start)
++    {
++        for (i = 0; i < count; i++)
++        {
++            IVector_FLOAT_GetAt( s->zoom_points, i, &value );
++            value = natural > start ? value - start : start - value;
++            if (value > 0.001f && value < first) first = value;
++        }
++        if (isfinite( first ) && fabsf( natural - start ) > first) natural = natural > start ? start + first : start - first;
++        best = natural;
++    }
++    for (i = 0; i < count; i++)
++    {
++        IVector_FLOAT_GetAt( s->zoom_points, i, &value );
++        if (fabsf( value - natural ) >= distance) continue;
++        distance = fabsf( value - natural );
++        best = value;
++    }
++    return optional && distance > natural / 5 ? natural : best;
++}
+diff --git a/dlls/windows.ui.xaml/window.c b/dlls/windows.ui.xaml/window.c
+index 2f50f01..956f2e5 100644
+--- a/dlls/windows.ui.xaml/window.c
++++ b/dlls/windows.ui.xaml/window.c
+@@ -747,6 +747,22 @@ static BOOL window_touch( struct xaml_window *window, UINT msg, WPARAM wparam, L
+     y = pt.y / scale;
+     TRACE( "pointer %u (%s) message %#x at %f,%f, flags %#x.\n", id, type == PT_TOUCH ? "touch" : "pen", msg, x, y,
+            HIWORD( wparam ) );
++    if (type == PT_TOUCH)
++    {
++        BOOL taken;
++
++        pointer_set_source( id, device );
++        taken = pan_contact( pointer_hit( window, x, y ), msg, id, IS_POINTER_PRIMARY_WPARAM( wparam ), x, y );
++        if (taken)
++        {
++            /* a ScrollViewer moves with the finger: the control pressed gives it up, without a click */
++            if (GetCapture() == window->hwnd) ReleaseCapture();
++            if (window->hover) window_pointer( window, WM_MOUSELEAVE, 0, 0 );
++            if (msg == WM_POINTERUP && IS_POINTER_PRIMARY_WPARAM( wparam )) after_touch = TRUE;
++        }
++        pointer_clear_source();
++        if (taken) return TRUE;
++    }
+     if (!IS_POINTER_PRIMARY_WPARAM( wparam ))
+     {
+         pointer_contact( pointer_hit( window, x, y ), msg, id, device, x, y );
+@@ -806,6 +822,10 @@ static BOOL window_wheel( struct xaml_window *window, WPARAM wparam, LPARAM lpar
+     if (pointer_input( pointer_hit( window, pt.x / scale, pt.y / scale ), horizontal ? WM_MOUSEHWHEEL : WM_MOUSEWHEEL,
+                        wparam, pt.x / scale, pt.y / scale ))
+         return TRUE;
++    if (!horizontal && (GET_KEYSTATE_WPARAM( wparam ) & MK_CONTROL) &&
++        scroll_wheel_zoom( element_hit_test( root, pt.x / scale, pt.y / scale ), GET_WHEEL_DELTA_WPARAM( wparam ),
++                           pt.x / scale, pt.y / scale ))
++        return TRUE;
+     /* Shift turns the vertical wheel into a horizontal one, as on Windows */
+     if (!horizontal && (GET_KEYSTATE_WPARAM( wparam ) & MK_SHIFT)) horizontal = TRUE;
+     for (element = element_hit_test( root, pt.x / scale, pt.y / scale ); element; element = element->parent)

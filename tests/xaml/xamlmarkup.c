@@ -2023,10 +2023,10 @@ static void check_scroll_focus(struct main_page *page)
     check(c == 0xffffff, "and the content is clipped below the viewport (%06lx at 10,120)", c);
 
     ref = double_ref(100);
-    IScrollViewer2_ChangeView(sv2, NULL, (IReference_DOUBLE *)ref, NULL, &result);
+    IScrollViewer2_ChangeViewWithOptionalAnimation(sv2, NULL, (IReference_DOUBLE *)ref, NULL, TRUE, &result);
     if (ref) IInspectable_Release(ref);
     IScrollViewer_get_VerticalOffset(sv, &d);
-    check(result && d == 100, "ChangeView(null, 100, null) scrolls to 100 (%g)", d);
+    check(result && d == 100, "ChangeView(null, 100, null, true) scrolls to 100 (%g)", d);
     check(view_changed_count == 1, "and raises ViewChanged once (%d)", view_changed_count);
     snapshot();
     c = px(x + 10, y + 10);
