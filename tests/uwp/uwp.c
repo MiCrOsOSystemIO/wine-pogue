@@ -642,6 +642,116 @@ static void test_package_links(void)
     CHECK( file_from_uri( L"ms-appdata:///other/save.dat", NULL ) == E_INVALIDARG );
 }
 
+/* LocalSettings: a value set to what it was doesn't write the file again, but whatever another process has done to the
+ * file in between, setting a value writes this process's settings, as ever */
+static HRESULT set_local_setting( const WCHAR *name, INT32 number )
+{
+    __FIMap_2_HSTRING_IInspectable *map = NULL;
+    IApplicationDataContainer *container = NULL;
+    IPropertyValueStatics *values = NULL;
+    IApplicationDataStatics *statics = NULL;
+    IApplicationData *data = NULL;
+    IInspectable *value = NULL;
+    IPropertySet *set = NULL;
+    HSTRING str;
+    boolean replaced;
+    HRESULT hr;
+
+    WindowsCreateString( L"Windows.Storage.ApplicationData", 31, &str );
+    hr = RoGetActivationFactory( str, &IID_IApplicationDataStatics, (void **)&statics );
+    WindowsDeleteString( str );
+    WindowsCreateString( L"Windows.Foundation.PropertyValue", 32, &str );
+    if (SUCCEEDED(hr)) hr = RoGetActivationFactory( str, &IID_IPropertyValueStatics, (void **)&values );
+    WindowsDeleteString( str );
+    if (SUCCEEDED(hr)) hr = IApplicationDataStatics_get_Current( statics, &data );
+    if (SUCCEEDED(hr)) hr = IApplicationData_get_LocalSettings( data, &container );
+    if (SUCCEEDED(hr)) hr = IApplicationDataContainer_get_Values( container, &set );
+    if (SUCCEEDED(hr)) hr = IPropertySet_QueryInterface( set, &IID___FIMap_2_HSTRING_IInspectable, (void **)&map );
+    if (SUCCEEDED(hr)) hr = IPropertyValueStatics_CreateInt32( values, number, &value );
+    WindowsCreateString( name, wcslen( name ), &str );
+    if (SUCCEEDED(hr)) hr = __FIMap_2_HSTRING_IInspectable_Insert( map, str, value, &replaced );
+    WindowsDeleteString( str );
+    if (value) IInspectable_Release( value );
+    if (map) __FIMap_2_HSTRING_IInspectable_Release( map );
+    if (set) IPropertySet_Release( set );
+    if (container) IApplicationDataContainer_Release( container );
+    if (data) IApplicationData_Release( data );
+    if (values) IPropertyValueStatics_Release( values );
+    if (statics) IApplicationDataStatics_Release( statics );
+    return hr;
+}
+
+static DWORD read_settings( const WCHAR *path, char *text, DWORD size, ULONGLONG *id )
+{
+    BY_HANDLE_FILE_INFORMATION info = {0};
+    HANDLE file = CreateFileW( path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL );
+    DWORD got = 0;
+
+    memset( text, 0, size );
+    if (file == INVALID_HANDLE_VALUE) return 0;
+    GetFileInformationByHandle( file, &info );
+    *id = (ULONGLONG)info.nFileIndexHigh << 32 | info.nFileIndexLow;
+    ReadFile( file, text, size - 1, &got, NULL );
+    CloseHandle( file );
+    return got;
+}
+
+static void test_settings_saved(void)
+{
+    WCHAR data[MAX_PATH], family[128], path[MAX_PATH], keep[MAX_PATH + 8], exe[MAX_PATH], cmd[MAX_PATH + 32];
+    char first[1024], text[1024];
+    STARTUPINFOW si = {sizeof(si)};
+    PROCESS_INFORMATION pi = {0};
+    UINT32 family_len = ARRAY_SIZE(family);
+    ULONGLONG id = 0, now = 0;
+    DWORD written;
+    HANDLE file;
+
+    GetCurrentPackageFamilyName( &family_len, family );
+    GetEnvironmentVariableW( L"LOCALAPPDATA", data, MAX_PATH );
+    swprintf( path, MAX_PATH, L"%s\\Packages\\%s\\Settings\\local.dat", data, family );
+    DeleteFileW( path );
+
+    OK( set_local_setting( L"a", 1 ) );
+    CHECK( read_settings( path, first, sizeof(first), &id ) );
+    /* the first file stays under another name, so that no other can get its number */
+    swprintf( keep, ARRAY_SIZE(keep), L"%s.keep", path );
+    DeleteFileW( keep );
+    CHECK( CreateHardLinkW( keep, path, NULL ) );
+    OK( set_local_setting( L"a", 1 ) );
+    CHECK( read_settings( path, text, sizeof(text), &now ) && !strcmp( first, text ) );
+    CHECK( now == id );
+    OK( set_local_setting( L"a", 2 ) );
+    CHECK( read_settings( path, text, sizeof(text), &now ) && strcmp( first, text ) );
+    CHECK( now != id );
+    OK( set_local_setting( L"a", 1 ) );
+    CHECK( read_settings( path, text, sizeof(text), &now ) && !strcmp( first, text ) );
+
+    /* another process saves its own */
+    GetModuleFileNameW( NULL, exe, MAX_PATH );
+    swprintf( cmd, ARRAY_SIZE(cmd), L"\"%s\" package setting", exe );
+    CHECK( CreateProcessW( exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi ) );
+    CHECK( !WaitForSingleObject( pi.hProcess, 30000 ) );
+    CloseHandle( pi.hThread );
+    CloseHandle( pi.hProcess );
+    CHECK( read_settings( path, text, sizeof(text), &now ) > strlen( first ) && !strncmp( first, text, strlen( first ) ) );
+    OK( set_local_setting( L"a", 1 ) );
+    CHECK( read_settings( path, text, sizeof(text), &now ) && !strcmp( first, text ) );
+
+    /* the file is changed where it is, to another of the same size */
+    file = CreateFileW( path, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL );
+    Sleep( 20 );
+    CHECK( WriteFile( file, "9", 1, &written, NULL ) );
+    CloseHandle( file );
+    OK( set_local_setting( L"a", 1 ) );
+    CHECK( read_settings( path, text, sizeof(text), &now ) && !strcmp( first, text ) );
+
+    CHECK( DeleteFileW( path ) );
+    OK( set_local_setting( L"a", 1 ) );
+    CHECK( read_settings( path, text, sizeof(text), &now ) && !strcmp( first, text ) );
+    DeleteFileW( keep );
+}
+
 static void test_endpoint_pair(void)
 {
     IEndpointPairFactory *f = factory( L"Windows.Networking.EndpointPair", &IID_IEndpointPairFactory );
@@ -4772,7 +4882,9 @@ int main( int argc, char **argv )
     }
     if (argc > 1 && !strcmp( argv[1], "package" ))
     {
+        if (argc > 2) return FAILED(set_local_setting( L"b", 2 ));   /* test_settings_saved's other process */
         printf( "package links\n" ); test_package_links();
+        printf( "settings saved\n" ); test_settings_saved();
         printf( "%d checks, %d failures\n", checks, failures );
         return failures != 0;
     }
