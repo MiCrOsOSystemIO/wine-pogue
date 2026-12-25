@@ -1089,10 +1089,18 @@ BOOL xaml_generated_raise( IInspectable *target, const WCHAR *name, IInspectable
 {
     typedef HRESULT (WINAPI *invoke_fn)( IUnknown *handler, IInspectable *sender, IInspectable *args );
     IUnknown **handlers = NULL;
+    IInspectable *typed;
     IDependencyObject *key;
     struct gen_event *event;
     UINT32 i, count = 0;
 
+    /* an element's handlers are kept with its other events (gen_event_add) */
+    if (element_from_object( target ))
+    {
+        BOOL listened = element_event_listened( element_from_object( target ), name, FALSE );
+        if (listened) element_event_invoke( element_from_object( target ), name, args );
+        return listened;
+    }
     if (!(key = gen_key( target ))) return FALSE;
     EnterCriticalSection( &gen_events_cs );
     if ((event = gen_event_find( key, name, FALSE )) && (count = event->handlers.count) &&
@@ -1101,12 +1109,14 @@ BOOL xaml_generated_raise( IInspectable *target, const WCHAR *name, IInspectable
     LeaveCriticalSection( &gen_events_cs );
     IDependencyObject_Release( key );
     if (!handlers) return FALSE;
+    typed = sender ? event_typed_sender( sender, name ) : NULL;
     for (i = 0; i < count; i++)
     {
         if (!handlers[i]) continue;
-        ((invoke_fn)(*(void ***)handlers[i])[3])( handlers[i], sender, args );
+        ((invoke_fn)(*(void ***)handlers[i])[3])( handlers[i], typed ? typed : sender, args );
         IUnknown_Release( handlers[i] );
     }
+    if (typed) IInspectable_Release( typed );
     free( handlers );
     return TRUE;
 }

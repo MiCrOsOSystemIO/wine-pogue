@@ -9,7 +9,11 @@ them through the class's interfaces, and the code reads back what they set (Hand
 Every interface of a class and of its base classes (IRoutedEventArgs) is on the object, with the IIDs and vtable order of
 the metadata. A getter of an object of one of these classes makes it on first use (TranslationBehavior, DragUIOverride);
 the few other methods are args.c's (GetPosition, TryGetPosition, Complete, TryCancel, TrySetNewFocusedElement,
-GetDeferral), and methods returning nothing do nothing.
+GetDeferral), and methods returning nothing do nothing. A property that is an object of a class is given as the class's
+default interface, whatever interface of the object the code raising the event set.
+
+It also makes event_senders, the interface a TypedEventHandler of each event has its sender as: the default one of the
+class that has the event.
 """
 import os, re, struct, sys
 
@@ -29,6 +33,30 @@ DataContextChangedEventArgs Controls.Primitives.DragStartedEventArgs Controls.Pr
 Controls.Primitives.DragCompletedEventArgs EffectiveViewportChangedEventArgs
 Controls.AnchorRequestedEventArgs Input.ExecuteRequestedEventArgs Input.CanExecuteRequestedEventArgs
 Controls.TextBoxTextChangingEventArgs Controls.TextBoxBeforeTextChangingEventArgs
+Controls.TextBoxSelectionChangingEventArgs Controls.RichEditBoxSelectionChangingEventArgs
+Controls.RichEditBoxTextChangingEventArgs Controls.TextControlCopyingToClipboardEventArgs
+Controls.TextControlCuttingToClipboardEventArgs Controls.TextCompositionStartedEventArgs
+Controls.TextCompositionChangedEventArgs Controls.TextCompositionEndedEventArgs Controls.ContextMenuEventArgs
+Controls.PasswordBoxPasswordChangingEventArgs Controls.CandidateWindowBoundsChangedEventArgs
+Controls.IsTextTrimmedChangedEventArgs Controls.ComboBoxTextSubmittedEventArgs Controls.PivotItemEventArgs
+Controls.SemanticZoomViewChangedEventArgs Controls.HubSectionHeaderClickEventArgs Controls.SectionsInViewChangedEventArgs
+Controls.DragItemsCompletedEventArgs Controls.DynamicOverflowItemsChangingEventArgs Controls.BackClickEventArgs
+Controls.FocusEngagedEventArgs Controls.FocusDisengagedEventArgs Controls.TreeViewItemInvokedEventArgs
+Controls.TreeViewDragItemsStartingEventArgs Controls.TreeViewDragItemsCompletedEventArgs
+Controls.ToggleSplitButtonIsCheckedChangedEventArgs Media.Imaging.SvgImageSourceOpenedEventArgs
+Media.Imaging.SvgImageSourceFailedEventArgs Media.LoadedImageSourceLoadCompletedEventArgs
+Controls.DatePickerValueChangedEventArgs Controls.DatePickerSelectedValueChangedEventArgs Controls.DatePickedEventArgs
+Controls.TimePickerValueChangedEventArgs Controls.TimePickerSelectedValueChangedEventArgs Controls.TimePickedEventArgs
+Controls.CalendarDatePickerDateChangedEventArgs Controls.CalendarViewSelectedDatesChangedEventArgs
+Controls.CalendarViewDayItemChangingEventArgs Controls.ColorChangedEventArgs Controls.PickerConfirmedEventArgs
+Controls.ItemsPickedEventArgs Controls.RefreshRequestedEventArgs Controls.RefreshStateChangedEventArgs
+Controls.RefreshInteractionRatioChangedEventArgs Controls.NavigationViewItemInvokedEventArgs
+Controls.NavigationViewDisplayModeChangedEventArgs Controls.NavigationViewBackRequestedEventArgs
+Controls.NavigationViewSelectionChangedEventArgs Controls.NavigationViewPaneClosingEventArgs
+Controls.SearchBoxQueryChangedEventArgs Controls.SearchBoxQuerySubmittedEventArgs
+Controls.SearchBoxResultSuggestionChosenEventArgs XamlRootChangedEventArgs Controls.TextControlPasteEventArgs
+Controls.Primitives.FlyoutBaseClosingEventArgs Controls.DragItemsStartingEventArgs Data.CurrentChangingEventArgs
+Controls.Primitives.ItemsChangedEventArgs
 '''.split()
 NS = 'Windows.UI.Xaml.'
 
@@ -107,6 +135,31 @@ class Gen:
             n = self.w.typename_of(r[3]) if r[3][1] else None
         return out
 
+    def default_guid(self, t):
+        """the IID a value of a class or interface is given as, or None"""
+        if t.kind != 'named' or t.name not in self.w.types: return None
+        i = self.w.types[t.name]
+        if self.w.kind(i) == 'interface': return self.w.guid(i)
+        if self.w.kind(i) != 'runtimeclass': return None
+        ifaces = self.class_ifaces(t.name)
+        return self.w.guid(self.w.types[ifaces[0]]) if ifaces else None
+
+    def default_name(self, t):
+        return t.name if self.w.kind(self.w.types[t.name]) == 'interface' else self.class_ifaces(t.name)[0]
+
+    def senders(self):
+        """(event, IID of its sender) of XAML's typed events"""
+        out = set()
+        for n, i in self.w.types.items():
+            if not n.startswith(NS) or self.w.kind(i) != 'interface': continue
+            for m in self.w.methods(i):
+                if not m['name'].startswith('add_') or not m['args']: continue
+                t = m['args'][0][1]
+                if t.kind != 'generic' or not t.name.startswith('Windows.Foundation.TypedEventHandler'): continue
+                g = self.default_guid(t.args[0])
+                if g: out.add((m['name'][4:], t.args[0].name, g))
+        return sorted(out)
+
     def emit(self):
         out, tables, structs, entries = [], [], set(), []
         guids = {}
@@ -157,6 +210,10 @@ class Gen:
                         i = names.index(name[4:])
                         k = slots[i][1]
                         if k == 'string': body += '    return args_get_string( iface, %d, value );\n' % i
+                        elif k == 'object' and self.default_guid(m['ret']):
+                            g = 'IID_args_' + cid(self.default_name(m['ret']))
+                            guids[g] = self.default_guid(m['ret'])
+                            body += '    return args_get_object_as( iface, %d, &%s, value );\n' % (i, g)
                         elif k == 'object': body += '    return args_get_object( iface, %d, value );\n' % i
                         else: body += '    return args_get_value( iface, %d, value, sizeof(*value) );\n' % i
                     elif name.startswith('put_') and len(m['args']) == 1 and name[4:] in names:
@@ -188,6 +245,11 @@ class Gen:
                 'const struct args_class args_class_%s = { L"%s", %d, args_iids_%s, args_vtbls_%s, %d, args_names_%s, '
                 'args_kinds_%s, args_autos_%s };\n\n' % (c, n, len(vtbls), c, c, len(slots), c, c, c))
             entries.append('    &args_class_%s,\n' % c)
+        senders = []
+        for event, cls, g in self.senders():
+            name = 'IID_args_' + cid(self.class_ifaces(cls)[0])
+            guids[name] = g
+            senders.append('    { L"%s", &%s },   /* %s */\n' % (event, name, cls[len(NS):]))
         head = ['/* Generated by scripts/xaml-args-gen.py from Windows metadata: do not edit, run the script again. */\n\n'
                 '#include "private.h"\n#include "args.h"\n\nWINE_DEFAULT_DEBUG_CHANNEL(xaml);\n\n']
         for s in sorted(structs):
@@ -201,7 +263,8 @@ class Gen:
                 n, a.fields[0], a.fields[1], a.fields[2], ','.join('0x%02x' % x for x in a.bytes[8:])))
         head.append('\n')
         head += ['const struct args_class args_class_%s;\n' % cid(n) for n in self.classes] + ['\n']
-        return ''.join(head + out + tables) + 'const struct args_class *const args_classes[] =\n{\n%s    NULL\n};\n' % ''.join(entries)
+        return ''.join(head + out + tables) + 'const struct args_class *const args_classes[] =\n{\n%s    NULL\n};\n' % ''.join(entries) + (
+            '\nconst struct event_sender event_senders[] =\n{\n%s    { NULL, NULL }\n};\n' % ''.join(senders))
 
 
 if __name__ == '__main__':
