@@ -1,0 +1,67 @@
+Subject: combase: In a runner, the stream reference and memory stream classes come from uwp-storage.dll.
+
+windows.storage.dll is another build's in a runner and leaves RandomAccessStreamReference and others as stubs; Wine's
+own is beside it as uwp-storage.dll. An update of the prefix registers the classes to windows.storage.dll again, so
+the start of an app looks at them each time. Paint 3D stopped as its 3D shapes were left.
+
+diff --git a/dlls/combase/roapi.c b/dlls/combase/roapi.c
+index c380c6d..3b1b1e5 100644
+--- a/dlls/combase/roapi.c
++++ b/dlls/combase/roapi.c
+@@ -51,7 +51,6 @@ static const struct { const WCHAR *dll; const WCHAR *classes[8]; } package_wine_
+ {
+     /* DLLs from GE-Proton the runner and the scripts provide, and Wine's own classes older prefixes lack */
+     { L"uwp-wintypes.dll", { L"Windows.Storage.Streams.DataReader" } },
+-    { L"windows.storage.dll", { L"Windows.Storage.Streams.InMemoryRandomAccessStream" } },
+     { L"iertutil.dll", { L"Windows.Foundation.WwwFormUrlDecoder" } },
+     { L"wpnapps.dll", { L"Windows.Security.Credentials.PasswordVault", L"Windows.Security.Credentials.PasswordCredential",
+                         L"Windows.Devices.Sensors.Accelerometer", L"Windows.Devices.Sensors.Gyrometer",
+@@ -60,6 +59,40 @@ static const struct { const WCHAR *dll; const WCHAR *classes[8]; } package_wine_
+                         L"Windows.UI.Notifications.ScheduledToastNotification" } },
+ };
+ 
++/* In a runner, windows.storage.dll is GE-Proton's, which leaves these as stubs, and Wine's own is beside it under this
++ * name. An update of the prefix registers them to windows.storage.dll again, so this is looked at each start. */
++static const WCHAR storage_dll[] = L"C:\\windows\\system32\\uwp-storage.dll";
++static const WCHAR *storage_classes[] =
++{
++    L"Windows.Storage.Streams.RandomAccessStreamReference",
++    L"Windows.Storage.Streams.InMemoryRandomAccessStream",
++    L"Windows.Storage.Streams.RandomAccessStream",
++};
++
++static void register_storage_classes(void)
++{
++    static const WCHAR replaced[] = L"windows.storage.dll";
++    WCHAR key[256], dll[MAX_PATH];
++    DWORD i, size, len;
++    HKEY hkey;
++
++    if (GetFileAttributesW(storage_dll) == INVALID_FILE_ATTRIBUTES) return;
++    for (i = 0; i < ARRAY_SIZE(storage_classes); i++)
++    {
++        swprintf(key, ARRAY_SIZE(key), L"Software\\Microsoft\\WindowsRuntime\\ActivatableClassId\\%s", storage_classes[i]);
++        if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, key, 0, NULL, 0, KEY_READ | KEY_WRITE, NULL, &hkey, NULL)) continue;
++        size = sizeof(dll);
++        if (RegGetValueW(hkey, NULL, L"DllPath", RRF_RT_REG_SZ, NULL, dll, &size)) wcscpy(dll, replaced);
++        len = wcslen(dll);
++        if (len >= ARRAY_SIZE(replaced) - 1 && !wcsicmp(dll + len - (ARRAY_SIZE(replaced) - 1), replaced))
++        {
++            RegSetValueExW(hkey, L"DllPath", 0, REG_SZ, (const BYTE *)storage_dll, sizeof(storage_dll));
++            TRACE("%s is in %s\n", debugstr_w(storage_classes[i]), debugstr_w(storage_dll));
++        }
++        RegCloseKey(hkey);
++    }
++}
++
+ static char *read_manifest(const WCHAR *dir)
+ {
+     WCHAR path[MAX_PATH];
+@@ -258,6 +291,7 @@ static BOOL WINAPI register_package(INIT_ONCE *once, void *param, void **context
+             set_key_if_new(key, L"DllPath", value);
+         }
+     }
++    register_storage_classes();
+     remove_timezone_mui_names();
+     return TRUE;
+ }
