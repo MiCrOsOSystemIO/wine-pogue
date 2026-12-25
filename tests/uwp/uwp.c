@@ -612,6 +612,11 @@ static void test_storage_file( const WCHAR *dir )
 /* run from a package folder (run.sh makes one): ms-appx: and ms-appdata: links */
 static void test_package_links(void)
 {
+    IRandomAccessStreamReferenceStatics *references = factory( L"Windows.Storage.Streams.RandomAccessStreamReference",
+                                                               &IID_IRandomAccessStreamReferenceStatics );
+    IUriRuntimeClassFactory *uris = factory( L"Windows.Foundation.Uri", &IID_IUriRuntimeClassFactory );
+    IRandomAccessStreamReference *reference = NULL;
+    IUriRuntimeClass *uri = NULL;
     WCHAR root[MAX_PATH], data[MAX_PATH], family[128], path[MAX_PATH], got[MAX_PATH];
     UINT32 len = MAX_PATH, family_len = ARRAY_SIZE(family);
     HANDLE file;
@@ -622,6 +627,10 @@ static void test_package_links(void)
     swprintf( path, MAX_PATH, L"%s\\Assets\\hello world.txt", root );
     CHECK( !wcsicmp( got, path ) );
     OK( file_from_uri( L"ms-appx:///Assets/hello world.txt", NULL ) );
+    /* in a runner this class has to come from uwp-storage.dll, whatever the prefix has registered */
+    OK( IUriRuntimeClassFactory_CreateUri( uris, hs( L"ms-appx:///Assets/hello%20world.txt" ), &uri ) );
+    OK( IRandomAccessStreamReferenceStatics_CreateFromUri( references, uri, &reference ) );
+    CHECK( reference != NULL );
     OK( file_from_uri( L"ms-appx-web:///Assets/hello%20world.txt", NULL ) );
     CHECK( file_from_uri( L"ms-appx:///Assets/../AppxManifest.xml", NULL ) == E_INVALIDARG ||
            file_from_uri( L"ms-appx:///Assets/../AppxManifest.xml", NULL ) == S_OK );   /* Uri may normalise it */
@@ -1768,7 +1777,8 @@ static void test_theme_transitions(void)
 
     panel = activate( L"Windows.UI.Xaml.Controls.Grid", &IID_IPanel );
     OK( IPanel_get_ChildrenTransitions( panel, &got ) );
-    CHECK( got == NULL );
+    CHECK( got != NULL && got != collection );   /* one to add to */
+    if (got) __FIVector_1_Windows__CUI__CXaml__CMedia__CAnimation__CTransition_Release( got );
     OK( IPanel_put_ChildrenTransitions( panel, collection ) );
     OK( IPanel_get_ChildrenTransitions( panel, &got ) );
     CHECK( got == collection );

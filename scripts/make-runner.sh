@@ -105,6 +105,16 @@ for d in sys.argv[1:]:
                 sys.exit("%s: no room in the DOS stub for the builtin marker" % p)
             f.seek(0x40)
             f.write(MARK)
+    # Wine loads a builtin DLL by the name inside it: uwp-storage.dll, a copy of windows.storage.dll, needs its own
+    p = os.path.join(d, "uwp-storage.dll")
+    with open(p, "rb") as f:
+        data = f.read()
+    old, new = b"windows.storage.dll\0", b"uwp-storage.dll\0"
+    if old in data:
+        with open(p, "wb") as f:
+            f.write(data.replace(old, new.ljust(len(old), b"\0")))
+    elif new not in data:
+        sys.exit("%s: its own name isn't in it" % p)
 PY
 
 info "Stripping (Linux libraries: unneeded symbols; Windows DLLs: debug information; Electron stays as its makers built it)"

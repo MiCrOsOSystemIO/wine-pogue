@@ -1,0 +1,532 @@
+Subject: windows.ui.xaml: handlers that remove what raised them, and odd SVG pictures.
+
+A handler of ScrollViewer's, Pivot's, CalendarView's, CommandBar's and the pointers' events may drop the control, or
+change the collection being gone through. A deferral of EnteredBackground is one object for each GetDeferral and is
+completed once, by Complete or Close. What an app sets in a property's changed callback is its own value, also while
+markup sets the property. An SVG picture whose currentColor names itself, or with dashes too fine to draw, a line without
+points or hundreds of layers no longer stops the app.
+
+diff --git a/dlls/windows.ui.xaml/application.c b/dlls/windows.ui.xaml/application.c
+index 3ffa6cf..cb2b406 100644
+--- a/dlls/windows.ui.xaml/application.c
++++ b/dlls/windows.ui.xaml/application.c
+@@ -851,13 +851,23 @@ static HRESULT application_create( IInspectable *outer, IInspectable **inner, IA
+ struct background_args
+ {
+     ILeavingBackgroundEventArgs ILeavingBackgroundEventArgs_iface;   /* or IEnteredBackgroundEventArgs, the same vtable */
+-    IDeferral IDeferral_iface;
+-    IClosable IClosable_iface;
+     LONG ref;
+     BOOL entered;
+     LONG deferrals;                       /* given out and not completed yet */
+ };
+ 
++struct deferral
++{
++    IDeferral IDeferral_iface;
++    IClosable IClosable_iface;
++    LONG ref;
++    LONG completed;
++    struct background_args *args;         /* referenced */
++};
++
++static const struct IDeferralVtbl deferral_vtbl;
++static const struct IClosableVtbl deferral_closable_vtbl;
++
+ static inline struct background_args *impl_from_ILeavingBackgroundEventArgs( ILeavingBackgroundEventArgs *iface )
+ {
+     return CONTAINING_RECORD( iface, struct background_args, ILeavingBackgroundEventArgs_iface );
+@@ -917,10 +927,18 @@ static HRESULT WINAPI background_args_GetDeferral( ILeavingBackgroundEventArgs *
+ {
+     struct background_args *impl = impl_from_ILeavingBackgroundEventArgs( iface );
+ 
++    struct deferral *deferral;
++
+     if (!value) return E_POINTER;
++    *value = NULL;
++    if (!(deferral = calloc( 1, sizeof(*deferral) ))) return E_OUTOFMEMORY;
++    deferral->IDeferral_iface.lpVtbl = &deferral_vtbl;
++    deferral->IClosable_iface.lpVtbl = &deferral_closable_vtbl;
++    deferral->ref = 1;
++    ILeavingBackgroundEventArgs_AddRef( iface );
++    deferral->args = impl;
+     InterlockedIncrement( &impl->deferrals );
+-    *value = &impl->IDeferral_iface;
+-    IDeferral_AddRef( *value );
++    *value = &deferral->IDeferral_iface;
+     return S_OK;
+ }
+ 
+@@ -935,15 +953,20 @@ static const struct ILeavingBackgroundEventArgsVtbl background_args_vtbl =
+     background_args_GetDeferral,
+ };
+ 
+-/* the deferral: a Windows.Foundation.Deferral of its own (it keeps the arguments alive) */
+-static inline struct background_args *impl_from_IDeferral( IDeferral *iface )
++/* the deferral: a Windows.Foundation.Deferral of its own for each GetDeferral, completed once, by Complete or Close */
++static inline struct deferral *impl_from_IDeferral( IDeferral *iface )
+ {
+-    return CONTAINING_RECORD( iface, struct background_args, IDeferral_iface );
++    return CONTAINING_RECORD( iface, struct deferral, IDeferral_iface );
++}
++
++static void deferral_finish( struct deferral *impl )
++{
++    if (!InterlockedExchange( &impl->completed, TRUE )) InterlockedDecrement( &impl->args->deferrals );
+ }
+ 
+ static HRESULT WINAPI deferral_QueryInterface( IDeferral *iface, REFIID iid, void **out )
+ {
+-    struct background_args *impl = impl_from_IDeferral( iface );
++    struct deferral *impl = impl_from_IDeferral( iface );
+ 
+     if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) ||
+         IsEqualGUID( iid, &IID_IAgileObject ) || IsEqualGUID( iid, &IID_IDeferral ))
+@@ -961,12 +984,21 @@ static HRESULT WINAPI deferral_QueryInterface( IDeferral *iface, REFIID iid, voi
+ 
+ static ULONG WINAPI deferral_AddRef( IDeferral *iface )
+ {
+-    return background_args_AddRef( &impl_from_IDeferral( iface )->ILeavingBackgroundEventArgs_iface );
++    return InterlockedIncrement( &impl_from_IDeferral( iface )->ref );
+ }
+ 
+ static ULONG WINAPI deferral_Release( IDeferral *iface )
+ {
+-    return background_args_Release( &impl_from_IDeferral( iface )->ILeavingBackgroundEventArgs_iface );
++    struct deferral *impl = impl_from_IDeferral( iface );
++    ULONG ref = InterlockedDecrement( &impl->ref );
++
++    if (!ref)
++    {
++        deferral_finish( impl );
++        ILeavingBackgroundEventArgs_Release( &impl->args->ILeavingBackgroundEventArgs_iface );
++        free( impl );
++    }
++    return ref;
+ }
+ 
+ static HRESULT WINAPI deferral_GetIids( IDeferral *iface, ULONG *count, IID **iids )
+@@ -989,7 +1021,7 @@ static HRESULT WINAPI deferral_GetTrustLevel( IDeferral *iface, TrustLevel *leve
+ static HRESULT WINAPI deferral_Complete( IDeferral *iface )
+ {
+     TRACE( "iface %p.\n", iface );
+-    InterlockedDecrement( &impl_from_IDeferral( iface )->deferrals );
++    deferral_finish( impl_from_IDeferral( iface ) );
+     return S_OK;
+ }
+ 
+@@ -1004,9 +1036,9 @@ static const struct IDeferralVtbl deferral_vtbl =
+     deferral_Complete,
+ };
+ 
+-static inline struct background_args *impl_from_IClosable( IClosable *iface )
++static inline struct deferral *impl_from_IClosable( IClosable *iface )
+ {
+-    return CONTAINING_RECORD( iface, struct background_args, IClosable_iface );
++    return CONTAINING_RECORD( iface, struct deferral, IClosable_iface );
+ }
+ 
+ static HRESULT WINAPI deferral_closable_QueryInterface( IClosable *iface, REFIID iid, void **out )
+@@ -1042,6 +1074,7 @@ static HRESULT WINAPI deferral_closable_GetTrustLevel( IClosable *iface, TrustLe
+ 
+ static HRESULT WINAPI deferral_closable_Close( IClosable *iface )
+ {
++    deferral_finish( impl_from_IClosable( iface ) );
+     return S_OK;
+ }
+ 
+@@ -1067,8 +1100,6 @@ static void raise_background( struct application *app, BOOL entered )
+     TRACE( "entered %d, %u handler slots.\n", entered, count );
+     if (!count || !(args = calloc( 1, sizeof(*args) ))) return;
+     args->ILeavingBackgroundEventArgs_iface.lpVtbl = &background_args_vtbl;
+-    args->IDeferral_iface.lpVtbl = &deferral_vtbl;
+-    args->IClosable_iface.lpVtbl = &deferral_closable_vtbl;
+     args->ref = 1;
+     args->entered = entered;
+     if ((handlers = calloc( count, sizeof(*handlers) )))
+diff --git a/dlls/windows.ui.xaml/calendar.c b/dlls/windows.ui.xaml/calendar.c
+index dfb1ceb..90cbc1f 100644
+--- a/dlls/windows.ui.xaml/calendar.c
++++ b/dlls/windows.ui.xaml/calendar.c
+@@ -925,8 +925,9 @@ static void selected_dates_changed( struct calendar_view *view, const INT64 *add
+                                     const INT64 *removed, UINT32 removed_count )
+ {
+     struct dates *new_dates = dates_create( added, added_count, TRUE ), *old_dates = dates_create( removed, removed_count, TRUE );
+-    IInspectable *args;
++    IInspectable *args, *object = view->element->outer;
+ 
++    IInspectable_AddRef( object );   /* a handler may drop it */
+     TRACE( "%p: %u added, %u removed.\n", view->element, added_count, removed_count );
+     window_invalidate_render();
+     if (new_dates && old_dates &&
+@@ -940,6 +941,7 @@ static void selected_dates_changed( struct calendar_view *view, const INT64 *add
+     if (new_dates) dates_release( new_dates );
+     if (old_dates) dates_release( old_dates );
+     if (view->picker && !view->setting) date_picker_picked( view->picker, added_count ? added : NULL );
++    IInspectable_Release( object );
+ }
+ 
+ static BOOL day_blacked_out( struct calendar_view *view, INT64 day )
+@@ -1479,7 +1481,10 @@ static void view_property_changed( struct xaml_element *element, const WCHAR *na
+         view_range( view, &first, &last );
+         for (i = view->selected->count; i; i--)
+         {
+-            INT64 day = day_from_date( view->selected->ticks[i - 1] );
++            INT64 day;
++
++            if (i > view->selected->count) continue;   /* a handler of the one before took others out */
++            day = day_from_date( view->selected->ticks[i - 1] );
+             if (day < first || day > last) vector_RemoveAt( &view->selected->vector_vtbl, i - 1 );
+         }
+         view_show_day( view, view->focus );
+diff --git a/dlls/windows.ui.xaml/commandbar.c b/dlls/windows.ui.xaml/commandbar.c
+index 3df4443..8367f4b 100644
+--- a/dlls/windows.ui.xaml/commandbar.c
++++ b/dlls/windows.ui.xaml/commandbar.c
+@@ -262,7 +262,7 @@ static void set_compact( struct command_bar *bar )
+         if ((item = command_at( &bar->primary, i ))) item->compact = !bar->open;
+ }
+ 
+-static void bar_set_open( struct command_bar *bar, BOOL open )
++static void bar_open_or_close( struct command_bar *bar, BOOL open )
+ {
+     struct button *item;
+     struct bar_menu *menu;
+@@ -305,6 +305,15 @@ static void bar_set_open( struct command_bar *bar, BOOL open )
+     raise_bar_event( bar, open ? &bar->opened : &bar->closed, open ? "Opened" : "Closed" );
+ }
+ 
++static void bar_set_open( struct command_bar *bar, BOOL open )
++{
++    IInspectable *object = bar->button->element.outer;
++
++    IInspectable_AddRef( object );   /* its handlers may drop it */
++    bar_open_or_close( bar, open );
++    IInspectable_Release( object );
++}
++
+ /* a command was clicked: the bar closes, unless it is sticky */
+ void bar_command_clicked( struct button *impl )
+ {
+diff --git a/dlls/windows.ui.xaml/cvs.c b/dlls/windows.ui.xaml/cvs.c
+index 22b14d6..19c7a25 100644
+--- a/dlls/windows.ui.xaml/cvs.c
++++ b/dlls/windows.ui.xaml/cvs.c
+@@ -426,7 +426,8 @@ static boolean move_current( struct view *impl, INT32 index )
+     if (index != impl->current)
+     {
+         if (!current_may_change( impl )) return impl->current >= 0 && impl->current < size;
+-        impl->current = index;
++        size = vector_size( impl->items );   /* a handler may have changed them */
++        impl->current = index = max( -1, min( index, size ) );
+         for (i = 0; i < impl->current_changed.count; i++)
+         {
+             IEventHandler_IInspectable *handler = (IEventHandler_IInspectable *)impl->current_changed.handlers[i];
+diff --git a/dlls/windows.ui.xaml/dependency.c b/dlls/windows.ui.xaml/dependency.c
+index 54e9f6d..9dbcdb7 100644
+--- a/dlls/windows.ui.xaml/dependency.c
++++ b/dlls/windows.ui.xaml/dependency.c
+@@ -1065,6 +1065,7 @@ static void raise_changed( IDependencyObject *key, struct dependency_property *i
+     IDependencyPropertyChangedCallback **callbacks = NULL;
+     struct dp_object *obj;
+     UINT32 i, count = 0;
++    BOOL setting;
+ 
+     TRACE( "%p %s: %p -> %p.\n", key, debugstr_w(impl->name), old_value, new_value );
+     /* a built-in class's property kept as its generated class's (SplitView.IsPaneOpen): the layout code reads it */
+@@ -1081,7 +1082,9 @@ static void raise_changed( IDependencyObject *key, struct dependency_property *i
+             args->dp = &impl->IDependencyProperty_iface;
+             if ((args->old_value = old_value)) IInspectable_AddRef( old_value );
+             if ((args->new_value = new_value)) IInspectable_AddRef( new_value );
++            setting = markup_pause_setting( FALSE );   /* what the app sets in it is its own */
+             hr = IPropertyChangedCallback_Invoke( metadata->changed, key, &args->IDependencyPropertyChangedEventArgs_iface );
++            markup_pause_setting( setting );
+             if (FAILED(hr)) WARN( "%s changed callback failed, hr %#lx.\n", debugstr_w(impl->name), hr );
+             IDependencyPropertyChangedEventArgs_Release( &args->IDependencyPropertyChangedEventArgs_iface );
+         }
+@@ -1101,7 +1104,9 @@ static void raise_changed( IDependencyObject *key, struct dependency_property *i
+     LeaveCriticalSection( &dp_cs );
+     for (i = 0; i < count; i++)
+     {
++        setting = markup_pause_setting( FALSE );
+         IDependencyPropertyChangedCallback_Invoke( callbacks[i], key, &impl->IDependencyProperty_iface );
++        markup_pause_setting( setting );
+         IDependencyPropertyChangedCallback_Release( callbacks[i] );
+     }
+     free( callbacks );
+diff --git a/dlls/windows.ui.xaml/image.c b/dlls/windows.ui.xaml/image.c
+index 447cb08..928d785 100644
+--- a/dlls/windows.ui.xaml/image.c
++++ b/dlls/windows.ui.xaml/image.c
+@@ -391,6 +391,12 @@ static BOOL svg_realize( struct bitmap_image *bitmap, UINT32 width, UINT32 heigh
+     width = min( max( width, 1 ), 4096 );
+     height = min( max( height, 1 ), 4096 );
+     if (bitmap->pixels.bits && bitmap->pixels.width >= width && bitmap->pixels.height >= height) return TRUE;
++    if (bitmap->pixels.bits)
++    {
++        /* large enough for each of those that show it */
++        width = max( width, bitmap->pixels.width );
++        height = max( height, bitmap->pixels.height );
++    }
+     if (!(bits = svg_draw( bitmap->svg, width, height ))) return bitmap->pixels.bits != NULL;
+     bitmap_drop_pixels( bitmap );
+     bitmap->pixels.bits = bits;
+diff --git a/dlls/windows.ui.xaml/pan.c b/dlls/windows.ui.xaml/pan.c
+index edf6cf4..9cc80b6 100644
+--- a/dlls/windows.ui.xaml/pan.c
++++ b/dlls/windows.ui.xaml/pan.c
+@@ -147,9 +147,14 @@ static void begin( struct xaml_element *viewer )
+     TRACE( "%p: a finger moves the ScrollViewer.\n", viewer );
+     set_ref( &pan.viewer, viewer );
+     pan.state = PAN_ACTIVE;
++    IUIElement_AddRef( &viewer->IUIElement_iface );   /* its handlers may remove it */
+     scroll_stop( s );
+-    rebase( s );
+-    scroll_raise_manipulation( s, TRUE );
++    if (pan.viewer == viewer)
++    {
++        rebase( s );
++        scroll_raise_manipulation( s, TRUE );
++    }
++    IUIElement_Release( &viewer->IUIElement_iface );
+ }
+ 
+ static void end( void )
+@@ -194,7 +199,7 @@ static void release_velocity( double *h, double *v )
+     *v = (pan.samples[last].v - pan.samples[i].v) / (pan.samples[last].time - pan.samples[i].time);
+ }
+ 
+-static void release( struct scroll_state *s )
++static void release_view( struct scroll_state *s )
+ {
+     struct scroll_view now = scroll_current( s ), to = now;
+     double vh, vv, speed, distance;
+@@ -231,6 +236,16 @@ static void release( struct scroll_state *s )
+     scroll_animate( s, to, duration, TRUE );
+ }
+ 
++static void release( struct xaml_element *viewer )
++{
++    struct scroll_state *s = scroll_from_element( viewer );
++
++    if (!s) return;
++    IUIElement_AddRef( &viewer->IUIElement_iface );   /* its handlers may remove it */
++    release_view( s );
++    IUIElement_Release( &viewer->IUIElement_iface );
++}
++
+ /* A message (WM_POINTERDOWN, WM_POINTERUPDATE or WM_POINTERUP) of a finger, over the element hit. FALSE: it is an ordinary
+  * pointer's. */
+ BOOL pan_contact( struct xaml_element *hit, UINT msg, UINT32 id, BOOL primary, float x, float y )
+@@ -247,7 +262,7 @@ BOOL pan_contact( struct xaml_element *hit, UINT msg, UINT32 id, BOOL primary, f
+     case WM_POINTERDOWN:
+         if (primary)
+         {
+-            if (pan.state == PAN_ACTIVE && (s = scroll_from_element( pan.viewer ))) release( s );
++            if (pan.state == PAN_ACTIVE) release( pan.viewer );
+             end();
+             i = 0;
+             set_ref( &pan.target, hit );
+@@ -281,7 +296,10 @@ BOOL pan_contact( struct xaml_element *hit, UINT msg, UINT32 id, BOOL primary, f
+         pan.fingers[i].y = y;
+         if (pan.state == PAN_ACTIVE)
+         {
+-            if ((s = scroll_from_element( pan.viewer ))) follow( s );
++            viewer = pan.viewer;
++            IUIElement_AddRef( &viewer->IUIElement_iface );
++            if ((s = scroll_from_element( viewer ))) follow( s );
++            IUIElement_Release( &viewer->IUIElement_iface );
+             return TRUE;
+         }
+         if (pan.state != PAN_PRESSED || gestures_holding() || gestures_dragging()) return FALSE;
+@@ -301,7 +319,8 @@ BOOL pan_contact( struct xaml_element *hit, UINT msg, UINT32 id, BOOL primary, f
+         IUIElement_AddRef( &viewer->IUIElement_iface );
+         gestures_cancel();
+         pointer_cancel_all();
+-        begin( viewer );
++        /* a handler of those may have removed what the finger is on */
++        if (pan.state == PAN_PRESSED && pan.count) begin( viewer );
+         IUIElement_Release( &viewer->IUIElement_iface );
+         return TRUE;
+ 
+@@ -321,7 +340,7 @@ BOOL pan_contact( struct xaml_element *hit, UINT msg, UINT32 id, BOOL primary, f
+             pan.rail_h = pan.rail_v = FALSE;
+             return TRUE;
+         }
+-        if (s) release( s );
++        release( pan.viewer );
+         end();
+         return TRUE;
+     }
+diff --git a/dlls/windows.ui.xaml/pivot.c b/dlls/windows.ui.xaml/pivot.c
+index 81b9179..3445760 100644
+--- a/dlls/windows.ui.xaml/pivot.c
++++ b/dlls/windows.ui.xaml/pivot.c
+@@ -383,7 +383,11 @@ static void pivot_tell( struct pivot *pivot )
+     IInspectable *item = index >= 0 ? vector_get( pivot->items, index ) : NULL, *old = pivot->told;
+ 
+     if (item == old) return;
+-    if (item) IInspectable_AddRef( item );
++    if (item)
++    {
++        IInspectable_AddRef( item );
++        IInspectable_AddRef( item );   /* a handler may select another */
++    }
+     pivot->told = item;
+     IInspectable_AddRef( pivot->element->outer );
+     raise_item_event( pivot, L"PivotItemUnloading", old );
+@@ -391,8 +395,9 @@ static void pivot_tell( struct pivot *pivot )
+     element_raise_selection_changed( pivot->element, old, item );
+     raise_item_event( pivot, L"PivotItemLoaded", item );
+     raise_item_event( pivot, L"PivotItemUnloaded", old );
+-    IInspectable_Release( pivot->element->outer );
++    if (item) IInspectable_Release( item );
+     if (old) IInspectable_Release( old );
++    IInspectable_Release( pivot->element->outer );
+ }
+ 
+ /* SelectedIndex and SelectedItem as the one of them that changed says */
+diff --git a/dlls/windows.ui.xaml/pointer.c b/dlls/windows.ui.xaml/pointer.c
+index 466b5ef..80ceb4a 100644
+--- a/dlls/windows.ui.xaml/pointer.c
++++ b/dlls/windows.ui.xaml/pointer.c
+@@ -1033,6 +1033,20 @@ static void contact_free( struct contact *c )
+     c->used = FALSE;
+ }
+ 
++/* PointerExited for all a finger is over; a handler may remove any of them */
++static void contact_left( struct contact *c, struct pointer_state *state )
++{
++    struct xaml_element *element = c->over, *parent;
++
++    if (element) IUIElement_AddRef( &element->IUIElement_iface );
++    for (; element; element = parent)
++    {
++        if ((parent = element->parent)) IUIElement_AddRef( &parent->IUIElement_iface );
++        raise_one( element, EV_EXITED, state );
++        IUIElement_Release( &element->IUIElement_iface );
++    }
++}
++
+ /* a WM_POINTERDOWN, WM_POINTERUPDATE or WM_POINTERUP of a touch contact that isn't the primary one, with the deepest
+  * element at its position: PointerEntered and PointerPressed as it touches, PointerMoved, and PointerReleased then
+  * PointerExited as it lifts, as Windows raises them for each finger */
+@@ -1081,7 +1095,7 @@ void pointer_contact( struct xaml_element *target, UINT msg, UINT32 id, INT32 de
+             raise_routed( lost, EV_CAPTURE_LOST, &state );
+             IUIElement_Release( &lost->IUIElement_iface );
+         }
+-        for (element = c->over; element; element = element->parent) raise_one( element, EV_EXITED, &state );
++        contact_left( c, &state );
+         contact_free( c );
+         break;
+     }
+@@ -1094,7 +1108,7 @@ static void contact_release_capture( struct contact *c );
+ void pointer_cancel_all( void )
+ {
+     struct pointer_state state = last_state;
+-    struct xaml_element *lost, *element;
++    struct xaml_element *lost;
+     UINT32 i;
+ 
+     state.timestamp = timestamp_now();
+@@ -1122,7 +1136,7 @@ void pointer_cancel_all( void )
+         state.primary = FALSE;
+         if (c->captured || c->over) raise_routed( c->captured ? c->captured : c->over, EV_CANCELED, &state );
+         contact_release_capture( c );
+-        for (element = c->over; element; element = element->parent) raise_one( element, EV_EXITED, &state );
++        contact_left( c, &state );
+         contact_free( c );
+     }
+ }
+diff --git a/dlls/windows.ui.xaml/svg.c b/dlls/windows.ui.xaml/svg.c
+index 61c7b42..725ca24 100644
+--- a/dlls/windows.ui.xaml/svg.c
++++ b/dlls/windows.ui.xaml/svg.c
+@@ -38,6 +38,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(xaml);
+ #define ROWS 16               /* lines measured per pixel row */
+ #define MAX_DEPTH 64          /* of elements in elements, and of use, masks and gradients naming each other */
+ #define MAX_POINTS 2000000    /* of one shape */
++#define MAX_DASHES 100000     /* in one line */
+ #define MAX_DRAWN 200000      /* elements drawn, as uses of uses multiply */
+ 
+ struct attribute { char *name, *value; };
+@@ -98,9 +99,9 @@ static char *copy_text( const char *start, const char *end )
+     {
+         static const struct { const char *name; char c; } entities[] =
+             { { "&amp;", '&' }, { "&lt;", '<' }, { "&gt;", '>' }, { "&quot;", '"' }, { "&apos;", '\'' } };
+-        UINT32 i;
++        UINT32 i = ARRAY_SIZE(entities);
+ 
+-        for (i = 0; *start == '&' && i < ARRAY_SIZE(entities); i++)
++        if (*start == '&') for (i = 0; i < ARRAY_SIZE(entities); i++)
+         {
+             size_t len = strlen( entities[i].name );
+             if (end - start < len || strncmp( start, entities[i].name, len )) continue;
+@@ -108,7 +109,7 @@ static char *copy_text( const char *start, const char *end )
+             start += len;
+             break;
+         }
+-        if (*start != '&' || i == ARRAY_SIZE(entities)) *out++ = *start++;
++        if (i == ARRAY_SIZE(entities)) *out++ = *start++;
+     }
+     *out = 0;
+     return text;
+@@ -150,7 +151,7 @@ static void split_style( struct node *node )
+     const char *p = attr( node, "style" ), *end, *colon, *a, *b;
+     UINT32 i;
+ 
+-    while (p && *p)
++    while (p && *p && node->attribute_count < 1000)
+     {
+         char *name, *value;
+ 
+@@ -819,6 +820,7 @@ static void stroke_line( struct shape *out, const struct pen *pen, const struct
+     double half = pen->width / 2;
+     UINT32 i, segments = closed ? count : count - 1;
+ 
++    if (!count) return;
+     if (count < 2)
+     {
+         /* a dot shows its caps only */
+@@ -856,11 +858,20 @@ static void stroke_dashes( struct shape *out, const struct pen *pen, const struc
+ {
+     UINT32 i, dash = 0, used = 0, segments = closed ? count : count - 1;
+     struct point *line = malloc( (segments + 2) * sizeof(*line) );
+-    double total = 0, left;
++    double total = 0, length_all = 0, left;
+     BOOL on;
+ 
+     if (!line) { out->failed = TRUE; return; }
+     for (i = 0; i < pen->dash_count; i++) total += pen->dashes[i];
++    for (i = 0; i < segments; i++) length_all += hypot( p[(i + 1) % count].x - p[i].x, p[(i + 1) % count].y - p[i].y );
++    /* too fine a pattern to see, or none: solid */
++    if (!isfinite( total ) || !isfinite( length_all ) || !isfinite( pen->offset ) || total <= 0 ||
++        length_all / total * pen->dash_count > MAX_DASHES)
++    {
++        free( line );
++        stroke_line( out, pen, p, count, closed );
++        return;
++    }
+     left = fmod( pen->offset, total );
+     if (left < 0) left += total;
+     while (left >= pen->dashes[dash]) { left -= pen->dashes[dash]; dash = (dash + 1) % pen->dash_count; }
+@@ -1137,8 +1148,8 @@ static BOOL read_color( const char *text, const struct state *state, float *c )
+     if (!strcmp( text, "transparent" )) { c[3] = 0; return TRUE; }
+     if (!strcmp( text, "currentColor" ))
+     {
+-        if (state->color && strcmp( state->color, "currentColor" )) return read_color( state->color, state, c );
+-        return TRUE;
++        struct state none = { .color = NULL };
++        return state->color ? read_color( state->color, &none, c ) : TRUE;
+     }
+     if (text[0] == '#')
+     {
+@@ -1538,6 +1549,8 @@ static void draw_node( const struct svg *svg, const struct node *node, struct la
+     opacity = min( max( length_attr( node, "opacity", 1, 1 ), 0.0 ), 1.0 );
+     if ((mask = find_url( svg, attr( node, "mask" ), NULL )) && strcmp( mask->name, "mask" )) mask = NULL;
+     if ((clip = find_url( svg, attr( node, "clip-path" ), NULL )) && strcmp( clip->name, "clipPath" )) clip = NULL;
++    /* a layer is as much work as its size */
++    if (opacity != 1 || mask || clip) *svg->drawn += layer->width * layer->height / 4096;
+     if ((opacity == 1 && !mask && !clip) || !layer_create( &own, layer->width, layer->height ))
+     {
+         draw_content( svg, node, layer, &state, depth );

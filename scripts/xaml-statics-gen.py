@@ -52,6 +52,7 @@ MEMBER_HAND = {('IControl', 'Focus'): 'control_focus', ('IControl', 'get_FocusSt
                ('IConnectedAnimationService', 'GetAnimation'): 'connected_get',
                ('IConnectedAnimation', 'TryStart'): 'connected_try_start', ('IConnectedAnimation', 'Cancel'): 'connected_cancel',
                ('IMenuFlyout', 'get_Items'): 'menu_get_items', ('IMenuFlyoutSubItem', 'get_Items'): 'menu_get_items',
+               ('IFrameworkElement6', 'get_ActualTheme'): 'element_actual_theme',
                ('IRichTextBlock', 'Focus'): 'element_focus_member', ('IRichTextBlockOverflow', 'Focus'): 'element_focus_member',
                ('ISettingsFlyout', 'Show'): 'settings_flyout_show',
                ('ISettingsFlyout', 'ShowIndependent'): 'settings_flyout_show_independent',
@@ -61,6 +62,23 @@ MEMBER_HAND = {('IControl', 'Focus'): 'control_focus', ('IControl', 'get_FocusSt
 # the out parameter, {0}, {1}... the others
 _OK = 'return S_OK;'
 CODE = {
+        ('IUIElement9', 'get_Translation'): 'return element_facade_get( GEN_TARGET, FACADE_TRANSLATION, (float *){result} );',
+        ('IUIElement9', 'put_Translation'): 'return element_facade_put( GEN_TARGET, FACADE_TRANSLATION, (const float *)&{0} );',
+        ('IUIElement9', 'get_Rotation'): 'return element_facade_get( GEN_TARGET, FACADE_ROTATION, (float *){result} );',
+        ('IUIElement9', 'put_Rotation'): 'return element_facade_put( GEN_TARGET, FACADE_ROTATION, (const float *)&{0} );',
+        ('IUIElement9', 'get_Scale'): 'return element_facade_get( GEN_TARGET, FACADE_SCALE, (float *){result} );',
+        ('IUIElement9', 'put_Scale'): 'return element_facade_put( GEN_TARGET, FACADE_SCALE, (const float *)&{0} );',
+        ('IUIElement9', 'get_CenterPoint'): 'return element_facade_get( GEN_TARGET, FACADE_CENTER_POINT, (float *){result} );',
+        ('IUIElement9', 'put_CenterPoint'): 'return element_facade_put( GEN_TARGET, FACADE_CENTER_POINT, (const float *)&{0} );',
+        ('IUIElement9', 'get_RotationAxis'): 'return element_facade_get( GEN_TARGET, FACADE_ROTATION_AXIS, (float *){result} );',
+        ('IUIElement9', 'put_RotationAxis'): 'return element_facade_put( GEN_TARGET, FACADE_ROTATION_AXIS, (const float *)&{0} );',
+        ('IUIElement9', 'get_TransformMatrix'): 'return element_facade_get( GEN_TARGET, FACADE_TRANSFORM_MATRIX, (float *){result} );',
+        ('IUIElement9', 'put_TransformMatrix'): 'return element_facade_put( GEN_TARGET, FACADE_TRANSFORM_MATRIX, (const float *)&{0} );',
+        ('IUIElement10', 'get_ActualOffset'): 'return element_actual_offset( GEN_TARGET, (float *){result} );',
+        ('IUIElement10', 'get_ActualSize'): 'return element_actual_size( GEN_TARGET, (float *){result} );',
+        ('IUIElement10', 'get_XamlRoot'): 'return element_xaml_root( GEN_TARGET, {result} );',
+        ('IUIElement10', 'put_XamlRoot'): 'return element_set_xaml_root( GEN_TARGET, {0} );',
+        ('IUIElement10', 'get_UIContext'): 'return element_ui_context( GEN_TARGET, {result} );',
         ('IAutomationPeerStatics', 'ListenerExists'): '*{result} = FALSE;   /* no screen reader listens */\n    return S_OK;',
         ('IAutomationPeerStatics3', 'GenerateRawElementProviderRuntimeId'):
             'static LONG next;\n    UINT32 id[2] = {{ 0x77696e65, (UINT32)InterlockedIncrement( &next ) }};\n'
@@ -71,7 +89,7 @@ CODE = {
         ('IGeometryStatics', 'get_StandardFlatteningTolerance'): '*{result} = 0.25;\n    return S_OK;',
         ('ITextPointer', 'GetCharacterRect'): 'memset( {result}, 0, sizeof(*{result}) );\n    return S_OK;',
         ('ITextPointer', 'GetPositionAtOffset'): 'IInspectable_AddRef( (*{result} = GEN_TARGET) );\n    return S_OK;',
-        ('ISvgImageSource', 'SetSourceAsync'): 'return async_done_int_create( &{result_iid}, 0, {result} );',
+        ('ISvgImageSource', 'SetSourceAsync'): 'return async_done_int_create( &{result_iid}, svg_source_set_stream( iface, p_streamSource ), {result} );',
         ('IMapControl2', 'StartContinuousRotate'): _OK,
         ('IMapControl2', 'StartContinuousTilt'): _OK,
         ('IMapControl2', 'StartContinuousZoom'): _OK,
@@ -152,9 +170,11 @@ CODE = {
         ('IRenderTargetBitmap', 'GetPixelsAsync'): 'INT32 width = 0, height = 0;\n    gen_IRenderTargetBitmap_get_PixelWidth( iface, &width );\n    gen_IRenderTargetBitmap_get_PixelHeight( iface, &height );\n    return render_target_get_pixels( width, height, &{result_iid}, {result} );',
         ('IUIElement3', 'StartDragAsync'): 'return async_done_int_create( &{result_iid}, 0, {result} );',
        ('IAutoSuggestBoxTextChangedEventArgs', 'CheckCurrent'): '*{result} = TRUE;\n    return S_OK;',
-        ('ICalendarView', 'SetDisplayDate'): _OK, ('ICalendarView', 'SetYearDecadeDisplayDimensions'): _OK,
-        ('ICalendarDatePicker', 'SetDisplayDate'): _OK, ('ICalendarDatePicker', 'SetYearDecadeDisplayDimensions'): _OK,
-        ('ICalendarViewDayItem', 'SetDensityColors'): _OK, ('IControl4', 'RemoveFocusEngagement'): _OK,
+        ('ICalendarView', 'SetDisplayDate'): 'return calendar_set_display_date( GEN_TARGET, {0}.UniversalTime );',
+        ('ICalendarView', 'SetYearDecadeDisplayDimensions'): 'return calendar_set_dimensions( GEN_TARGET, {0}, {1} );',
+        ('ICalendarDatePicker', 'SetDisplayDate'): 'return calendar_set_display_date( GEN_TARGET, {0}.UniversalTime );',
+        ('ICalendarDatePicker', 'SetYearDecadeDisplayDimensions'): 'return calendar_set_dimensions( GEN_TARGET, {0}, {1} );',
+        ('ICalendarViewDayItem', 'SetDensityColors'): 'return calendar_item_set_density( GEN_TARGET, {0} );', ('IControl4', 'RemoveFocusEngagement'): _OK,
         ('IListViewBase2', 'SetDesiredContainerUpdateDuration'): _OK,
         ('IListViewBase5', 'IsDragSource'): '*{result} = FALSE;\n    return S_OK;',
         ('IMediaTransportControls3', 'Show'): _OK, ('IMediaTransportControls3', 'Hide'): _OK,
@@ -170,10 +190,10 @@ CODE = {
         ('IContainerContentChangingEventArgs', 'RegisterUpdateCallbackWithPhase'): _OK,
         ('IUIElementStatics3', 'TryStartDirectManipulation'): '*{result} = FALSE;\n    return S_OK;',
         ('IUIElementStatics8', 'RegisterAsScrollPort'): _OK,
-        ('IDatePickerFlyout', 'ShowAtAsync'): 'return picker_show_at( GEN_TARGET, &{result_iid}, 0, {result} );',
-        ('ITimePickerFlyout', 'ShowAtAsync'): 'return picker_show_at( GEN_TARGET, &{result_iid}, 0, {result} );',
-        ('IListPickerFlyout', 'ShowAtAsync'): 'return picker_show_at( GEN_TARGET, &{result_iid}, 1, {result} );',
-        ('IPickerFlyout', 'ShowAtAsync'): 'return picker_show_at( GEN_TARGET, &{result_iid}, 2, {result} );',
+        ('IDatePickerFlyout', 'ShowAtAsync'): 'return picker_show_at( GEN_TARGET, {0}, &{result_iid}, 0, {result} );',
+        ('ITimePickerFlyout', 'ShowAtAsync'): 'return picker_show_at( GEN_TARGET, {0}, &{result_iid}, 0, {result} );',
+        ('IListPickerFlyout', 'ShowAtAsync'): 'return picker_show_at( GEN_TARGET, {0}, &{result_iid}, 1, {result} );',
+        ('IPickerFlyout', 'ShowAtAsync'): 'return picker_show_at( GEN_TARGET, {0}, &{result_iid}, 2, {result} );',
         ('IMenuFlyout2', 'ShowAt'): 'return menu_flyout_show_at( GEN_TARGET, {0}, {1}.X, {1}.Y );',
         ('IConnectedAnimation2', 'TryStartWithCoordinatedElements'): 'return connected_try_start( GEN_TARGET, {0}, {result} );',
         ('IConnectedAnimation2', 'SetAnimationComponent'): _OK,
@@ -204,6 +224,14 @@ CODE = {
             '    if (FAILED(hr = IInspectable_QueryInterface( GEN_TARGET, &IID_IFrame, (void **)&frame ))) return hr;\n'
             '    hr = IFrame_Navigate( frame, name, {1}, {result} );\n    IFrame_Release( frame );\n    return hr;'}
 # the values Windows gives properties nothing has set, where they aren't zero (Boolean, Int32 or Double)
+# (class, property) -> the text of a structure property nobody set
+STRUCT_DEFAULTS = {('FrameworkElement', 'FocusVisualPrimaryThickness'): '{ 2, 2, 2, 2 }',
+                   ('FrameworkElement', 'FocusVisualSecondaryThickness'): '{ 1, 1, 1, 1 }'}
+# the same of a TimeSpan (100 ns) or an unsigned number
+OTHER_DEFAULTS = {('ScalarTransition', 'Duration'): '(gen_TimeSpan){ 3000000 }',
+                  ('Vector3Transition', 'Duration'): '(gen_TimeSpan){ 3000000 }',
+                  ('BrushTransition', 'Duration'): '(gen_TimeSpan){ 1500000 }',
+                  ('Vector3Transition', 'Components'): '7'}
 DEFAULTS = {('SemanticZoom', 'IsZoomedInViewActive'): True, ('SemanticZoom', 'CanChangeViews'): True,
             ('SemanticZoom', 'IsZoomOutButtonEnabled'): True,
             ('NavigationView', 'IsPaneOpen'): True, ('NavigationView', 'IsSettingsVisible'): True,
@@ -233,7 +261,42 @@ DEFAULTS = {('SemanticZoom', 'IsZoomedInViewActive'): True, ('SemanticZoom', 'Ca
             ('ColorPicker', 'MaxHue'): 359, ('ColorPicker', 'MaxSaturation'): 100, ('ColorPicker', 'MaxValue'): 100,
             ('ColorPicker', 'MinSaturation'): 0, ('KeyboardAccelerator', 'IsEnabled'): True, ('ColorPicker', 'IsMoreButtonVisible'): False,
             ('Control', 'IsEnabled'): True, ('Control', 'IsTabStop'): True,
-            ('Control', 'HorizontalContentAlignment'): 1, ('Control', 'VerticalContentAlignment'): 1}
+            ('Control', 'HorizontalContentAlignment'): 1, ('Control', 'VerticalContentAlignment'): 1,
+            ('AdaptiveTrigger', 'MinWindowHeight'): -1.0, ('AdaptiveTrigger', 'MinWindowWidth'): -1.0,
+            ('BitmapIcon', 'ShowAsMonochrome'): True, ('BitmapIconSource', 'ShowAsMonochrome'): True,
+            ('CalendarView', 'DayItemFontSize'): 20.0, ('CalendarView', 'FirstOfMonthLabelFontSize'): 12.0,
+            ('CalendarView', 'FirstOfYearDecadeLabelFontSize'): 12.0, ('CalendarView', 'HorizontalDayItemAlignment'): 1,
+            ('CalendarView', 'HorizontalFirstOfMonthLabelAlignment'): 1, ('CalendarView', 'IsOutOfScopeEnabled'): True,
+            ('CalendarView', 'MonthYearItemFontSize'): 20.0, ('CalendarView', 'SelectionMode'): 1,
+            ('CalendarView', 'VerticalDayItemAlignment'): 1, ('ComboBox', 'IsTextSearchEnabled'): True,
+            ('ComboBox', 'MaxDropDownHeight'): float('inf'), ('ContentPresenter', 'HorizontalContentAlignment'): 3,
+            ('ContentPresenter', 'IsTextScaleFactorEnabled'): True, ('ContentPresenter', 'TextWrapping'): 1,
+            ('ContentPresenter', 'VerticalContentAlignment'): 3, ('Control', 'FontSize'): 14.0,
+            ('Control', 'FontStretch'): 5, ('Control', 'IsTextScaleFactorEnabled'): True,
+            ('Control', 'TabIndex'): 2147483647, ('CurrentChangingEventArgs', 'IsCancelable'): True,
+            ('FlyoutPresenter', 'IsDefaultShadowEnabled'): True, ('FlyoutShowOptions', 'Placement'): 13,
+            ('FontIcon', 'IsTextScaleFactorEnabled'): True, ('FontIconSource', 'FontSize'): 20.0,
+            ('FontIconSource', 'IsTextScaleFactorEnabled'): True, ('FrameworkElement', 'AllowFocusOnInteraction'): True,
+            ('GravityConnectedAnimationConfiguration', 'IsShadowEnabled'): True,
+            ('GridViewItemPresenter', 'DisabledOpacity'): 0.55, ('GridViewItemPresenter', 'DragOpacity'): 0.8,
+            ('GridViewItemPresenter', 'GridViewItemPresenterHorizontalContentAlignment'): 3,
+            ('GridViewItemPresenter', 'GridViewItemPresenterVerticalContentAlignment'): 3,
+            ('GridViewItemPresenter', 'ReorderHintOffset'): 16.0,
+            ('GridViewItemPresenter', 'SelectionCheckMarkVisualEnabled'): True,
+            ('HandwritingView', 'AreCandidatesEnabled'): True, ('HandwritingView', 'IsSwitchToKeyboardEnabled'): True,
+            ('Hub', 'DefaultSectionIndex'): -1, ('Hub', 'Orientation'): 1,
+            ('ListBox', 'SingleSelectionFollowsFocus'): True, ('ListViewBase', 'SingleSelectionFollowsFocus'): True,
+            ('ListViewItemPresenter', 'DisabledOpacity'): 0.55, ('ListViewItemPresenter', 'DragOpacity'): 0.8,
+            ('ListViewItemPresenter', 'ListViewItemPresenterHorizontalContentAlignment'): 3,
+            ('ListViewItemPresenter', 'ListViewItemPresenterVerticalContentAlignment'): 3,
+            ('ListViewItemPresenter', 'ReorderHintOffset'): 10.0,
+            ('ListViewItemPresenter', 'SelectionCheckMarkVisualEnabled'): True,
+            ('ListViewItemPresenter', 'SelectionIndicatorMode'): 1,
+            ('MediaTransportControls', 'ShowAndHideAutomatically'): True,
+            ('MenuFlyoutPresenter', 'IsDefaultShadowEnabled'): True,
+            ('SvgImageSource', 'RasterizePixelHeight'): float('inf'),
+            ('SvgImageSource', 'RasterizePixelWidth'): float('inf'), ('SymbolIconSource', 'Symbol'): 57629,
+            ('ToolTip', 'Placement'): 10}
 
 HAND.update({('IConnectedAnimationServiceStatics', 'GetForCurrentView'): 'connected_service_get',
              ('ISelectorStatics', 'GetIsSelectionActive'): 'selector_is_selection_active',
@@ -565,12 +628,18 @@ class Gen:
         if kind and default is not None:
             want = {bool: 'Boolean', int: 'Int32', float: 'Double'}[type(default)]
             if kind != want: sys.exit('DEFAULTS: %s.%s is a %s, not a %s' % (owner, prop, kind, want))
-            lit = ('TRUE' if default else 'FALSE') if isinstance(default, bool) else repr(default)
+            lit = ('TRUE' if default else 'FALSE') if isinstance(default, bool) else \
+                  'INFINITY' if default == float('inf') else repr(default)
             return 'GEN_M_GET_DEFAULT( %s, %s, %s, %s, %s, %s )\n' % (fn, owner, prop, ct, kind, lit)
+        if kind and pfx == 'GEN_M' and (owner, prop) in OTHER_DEFAULTS:
+            return 'GEN_M_GET_DEFAULT( %s, %s, %s, %s, %s, %s )\n' % (fn, owner, prop, ct, kind, OTHER_DEFAULTS[(owner, prop)])
         if kind: return '%s_GET( %s, %s, %s, %s, %s )\n' % (pfx, fn, owner, prop, ct, kind)
         if t.kind == 'named' and self.kind_of(t.name) == 'struct':
             try: iid = self.reference_iid(t)
             except KeyError: return None
+            if pfx == 'GEN_M' and (owner, prop) in STRUCT_DEFAULTS:
+                return 'GEN_M_GET_STRUCT_DEFAULT( %s, %s, %s, %s, %s, %s )\n' % (fn, owner, prop, ct, iid,
+                                                                                 STRUCT_DEFAULTS[(owner, prop)])
             return '%s_GET_STRUCT( %s, %s, %s, %s, %s )\n' % (pfx, fn, owner, prop, ct, iid)
         return None
 
@@ -775,7 +844,7 @@ static HRESULT gen_get( IInspectable *target, const WCHAR *owner, const WCHAR *n
     if (markup_bag_get( target, name, value )) return S_OK;   /* a storyboard's or an animation's */
     if (!(key = gen_key( target ))) return E_INVALIDARG;
     if (!(dp = dp_builtin( owner, name ))) hr = E_OUTOFMEMORY;
-    else hr = dp_get_value( key, dp, value );
+    else hr = dp_get_stored_value( key, dp, value );
     if (SUCCEEDED(hr) && !*value && (dp = dp_attached( gen_attached_owner( owner, buf, ARRAY_SIZE(buf) ), name, NULL )))
         hr = dp_get_value( key, dp, value );
     IDependencyObject_Release( key );
@@ -813,6 +882,27 @@ static IPropertyValueStatics *gen_property_values(void)
     return statics;
 }
 
+/* a number or boolean that markup kept as text ("0", "True") */
+static BOOL gen_text_number( IPropertyValue *property, double *value )
+{
+    PropertyType type;
+    HSTRING text;
+    WCHAR *end;
+    const WCHAR *str;
+
+    if (FAILED(IPropertyValue_get_Type( property, &type )) || type != PropertyType_String) return FALSE;
+    if (FAILED(IPropertyValue_GetString( property, &text ))) return FALSE;
+    str = WindowsGetStringRawBuffer( text, NULL );
+    if (!wcsicmp( str, L"True" ) || !wcsicmp( str, L"False" )) *value = !wcsicmp( str, L"True" );
+    else
+    {
+        *value = wcstod( str, &end );
+        if (end == str || *end) str = NULL;
+    }
+    WindowsDeleteString( text );
+    return str != NULL;
+}
+
 #define GEN_BOX( kind, type ) \
     static inline HRESULT gen_box_##kind( type value, IInspectable **out ) \
     { \
@@ -824,8 +914,14 @@ static IPropertyValueStatics *gen_property_values(void)
     { \
         IPropertyValue *property; \
         HRESULT hr; \
+        double number; \
         if (FAILED(IInspectable_QueryInterface( object, &IID_IPropertyValue, (void **)&property ))) return S_OK; \
-        if (FAILED(hr = IPropertyValue_Get##kind( property, value ))) WARN( "not a " #kind ": %#lx\n", hr ); \
+        if (FAILED(hr = IPropertyValue_Get##kind( property, value )) && PropertyType_##kind != PropertyType_String && gen_text_number( property, &number )) \
+        { \
+            *value = __builtin_choose_expr( PropertyType_##kind == PropertyType_String, NULL, number ); \
+            hr = S_OK; \
+        } \
+        if (FAILED(hr)) WARN( "not a " #kind ": %#lx\n", hr ); \
         IPropertyValue_Release( property ); \
         return S_OK; \
     }
@@ -995,10 +1091,18 @@ BOOL xaml_generated_raise( IInspectable *target, const WCHAR *name, IInspectable
 {
     typedef HRESULT (WINAPI *invoke_fn)( IUnknown *handler, IInspectable *sender, IInspectable *args );
     IUnknown **handlers = NULL;
+    IInspectable *typed;
     IDependencyObject *key;
     struct gen_event *event;
     UINT32 i, count = 0;
 
+    /* an element's handlers are kept with its other events (gen_event_add) */
+    if (element_from_object( target ))
+    {
+        BOOL listened = element_event_listened( element_from_object( target ), name, FALSE );
+        if (listened) element_event_invoke( element_from_object( target ), name, args );
+        return listened;
+    }
     if (!(key = gen_key( target ))) return FALSE;
     EnterCriticalSection( &gen_events_cs );
     if ((event = gen_event_find( key, name, FALSE )) && (count = event->handlers.count) &&
@@ -1007,12 +1111,14 @@ BOOL xaml_generated_raise( IInspectable *target, const WCHAR *name, IInspectable
     LeaveCriticalSection( &gen_events_cs );
     IDependencyObject_Release( key );
     if (!handlers) return FALSE;
+    typed = sender ? event_typed_sender( sender, name ) : NULL;
     for (i = 0; i < count; i++)
     {
         if (!handlers[i]) continue;
-        ((invoke_fn)(*(void ***)handlers[i])[3])( handlers[i], sender, args );
+        ((invoke_fn)(*(void ***)handlers[i])[3])( handlers[i], typed ? typed : sender, args );
         IUnknown_Release( handlers[i] );
     }
+    if (typed) IInspectable_Release( typed );
     free( handlers );
     return TRUE;
 }
@@ -1198,14 +1304,15 @@ static HRESULT gen_set_boxed( IInspectable *target, const WCHAR *owner, const WC
     return hr;
 }
 
-/* the accessors: of an attached property on a target (GEN_A_*), or of the tear-off's object (GEN_M_*) */
+/* the accessors: of an attached property on a target (GEN_A_*), or of the tear-off's object (GEN_M_*). The names are
+ * made strings before they are passed on: some are macros of the XAML header (BackgroundSizing) */
 #define GEN_GET_BODY( target, owner, name, kind ) \
     { \
         IInspectable *value; \
         HRESULT hr; \
         if (!result) return E_POINTER; \
         memset( result, 0, sizeof(*result) ); \
-        if (FAILED(hr = gen_get( target, L ## #owner, L ## #name, &value )) || !value) return hr; \
+        if (FAILED(hr = gen_get( target, owner, name, &value )) || !value) return hr; \
         hr = kind; \
         IInspectable_Release( value ); \
         return hr; \
@@ -1216,10 +1323,10 @@ static HRESULT gen_set_boxed( IInspectable *target, const WCHAR *owner, const WC
     { return gen_get_object( target, L ## #owner, L ## #name, iid, result ); }
 #define GEN_A_GET( fn, owner, name, type, kind ) \
     static HRESULT WINAPI fn( void *iface, IInspectable *target, type *result ) \
-    GEN_GET_BODY( target, owner, name, gen_unbox_##kind( value, result ) )
+    GEN_GET_BODY( target, L ## #owner, L ## #name, gen_unbox_##kind( value, result ) )
 #define GEN_A_GET_STRUCT( fn, owner, name, type, iid ) \
     static HRESULT WINAPI fn( void *iface, IInspectable *target, type *result ) \
-    GEN_GET_BODY( target, owner, name, gen_unbox_struct( value, &iid, result, sizeof(*result) ) )
+    GEN_GET_BODY( target, L ## #owner, L ## #name, gen_unbox_struct( value, &iid, result, sizeof(*result) ) )
 #define GEN_A_PUT_OBJ( fn, owner, name ) \
     static HRESULT WINAPI fn( void *iface, IInspectable *target, IInspectable *value ) \
     { return gen_set( target, L ## #owner, L ## #name, value ); }
@@ -1314,7 +1421,7 @@ static HRESULT gen_get_vector( IInspectable *target, const WCHAR *owner, const W
     { return gen_get_vector( GEN_TARGET, L ## #owner, L ## #name, &iids, result ); }
 #define GEN_M_GET( fn, owner, name, type, kind ) \
     static HRESULT WINAPI fn( void *iface, type *result ) \
-    GEN_GET_BODY( GEN_TARGET, owner, name, gen_unbox_##kind( value, result ) )
+    GEN_GET_BODY( GEN_TARGET, L ## #owner, L ## #name, gen_unbox_##kind( value, result ) )
 #define GEN_M_GET_DEFAULT( fn, owner, name, type, kind, def ) \
     static HRESULT WINAPI fn( void *iface, type *result ) \
     { \
@@ -1329,7 +1436,20 @@ static HRESULT gen_get_vector( IInspectable *target, const WCHAR *owner, const W
     }
 #define GEN_M_GET_STRUCT( fn, owner, name, type, iid ) \
     static HRESULT WINAPI fn( void *iface, type *result ) \
-    GEN_GET_BODY( GEN_TARGET, owner, name, gen_unbox_struct( value, &iid, result, sizeof(*result) ) )
+    GEN_GET_BODY( GEN_TARGET, L ## #owner, L ## #name, gen_unbox_struct( value, &iid, result, sizeof(*result) ) )
+#define GEN_M_GET_STRUCT_DEFAULT( fn, owner, name, type, iid, ... ) \
+    static HRESULT WINAPI fn( void *iface, type *result ) \
+    { \
+        static const type def = __VA_ARGS__; \
+        IInspectable *value; \
+        HRESULT hr; \
+        if (!result) return E_POINTER; \
+        *result = def; \
+        if (FAILED(hr = gen_get( GEN_TARGET, L ## #owner, L ## #name, &value )) || !value) return hr; \
+        hr = gen_unbox_struct( value, &iid, result, sizeof(*result) ); \
+        IInspectable_Release( value ); \
+        return hr; \
+    }
 #define GEN_M_PUT_OBJ( fn, owner, name ) \
     static HRESULT WINAPI fn( void *iface, IInspectable *value ) \
     { return gen_set( GEN_TARGET, L ## #owner, L ## #name, value ); }
@@ -1708,13 +1828,17 @@ def main():
                '    const WCHAR *parent;\n    UINT count;\n    const struct gen_type_iface *ifaces;\n};\n')
     for full, parent, entries in types:
         if not entries: continue
+        picture = full == 'Windows.UI.Xaml.Media.Imaging.SvgImageSource'   # its base is no class of ours
+        if picture: out.append('/* IImageSource has no members */\nstatic void *gen_IImageSource_vtbl[] = { GEN_TEAROFF };')
         out.append('static const struct gen_type_iface gen_%s_ifaces[] =\n{' % full.replace('.', '_'))
         for s, cname, fns in entries:
             out.append('    { &IID_%s, gen_%s_vtbl },' % (cname, cname))
+        if picture: out.append('    { &gen_IID_Windows_UI_Xaml_Media_IImageSource, gen_IImageSource_vtbl },')
         out.append('};')
     out.append('\nstatic const struct gen_type gen_types[] =\n{')
     for full, parent, entries in sorted(types, key=lambda c: [ord(ch) for ch in c[0]]):
-        out.append('    { L"%s", %s, %d, %s },' % (full, 'L"%s"' % parent if parent else 'NULL', len(entries),
+        out.append('    { L"%s", %s, %d, %s },' % (full, 'L"%s"' % parent if parent else 'NULL',
+                                                  len(entries) + (full == 'Windows.UI.Xaml.Media.Imaging.SvgImageSource'),
                                                   'gen_%s_ifaces' % full.replace('.', '_') if entries else 'NULL'))
     out.append('};')
     out.append(g.markup_table())

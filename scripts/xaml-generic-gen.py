@@ -118,6 +118,9 @@ def main():
                 if len(m['args']) == 2 and m['args'][1][1].kind == 'byref':
                     call = '    return generic_create( &generic_classes[%d], %s, %s, (void **)value );\n' % (
                         len(rows), names[0], names[1])
+                elif m['name'] == 'CreateInstanceWithUriSource' and n.endswith('.SvgImageSource'):
+                    call = ('    return svg_source_with_uri( generic_create( &generic_classes[%d], %s, %s, (void **)value ), *value, %s );\n' %
+                            (len(rows), names[1], names[2], names[0]))
                 else:
                     call = ('    FIXME( "%s.%s is not implemented.\\n" );\n    *value = NULL;\n    return E_NOTIMPL;\n' %
                             (factory.rsplit('.', 1)[1], m['name']))

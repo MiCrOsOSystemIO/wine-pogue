@@ -1,0 +1,1471 @@
+Subject: windows.ui.xaml: Classes apps derive from, selectors that are asked, and captured pointers.
+
+An app couldn't make or derive a class from StyleSelector, GroupStyleSelector, GroupStyle, VisualStateManager,
+ContentPresenter, AdaptiveTrigger, BindingBase, DataTemplateKey, VisualTransition, the property transitions, the
+connected animations' configurations and a few more: they have their factories.
+
+ItemContainerStyleSelector and GroupStyleSelector were kept and never asked. Each item's container has the style, and
+each group the header, that they give. VisualStateManager.GoToState goes through the GoToStateCore of the
+CustomVisualStateManager set on the element that has the states.
+
+UIElement.PointerCaptures was always null. It has the pointers the element captured, and ReleasePointerCapture lets go
+of the finger it is given, with its PointerCaptureLost; only the first finger was released before.
+
+An EventTrigger in text markup (XamlReader.Load) keeps its actions.
+diff --git a/dlls/windows.ui.xaml/Makefile.in b/dlls/windows.ui.xaml/Makefile.in
+index 81920e3..6228d67 100644
+--- a/dlls/windows.ui.xaml/Makefile.in
++++ b/dlls/windows.ui.xaml/Makefile.in
+@@ -8,6 +8,7 @@ SOURCES = \
+ 	automation_ids.c \
+ 	anim_gen.c \
+ 	animation.c \
++	appclass.c \
+ 	args.c \
+ 	args_gen.c \
+ 	acrylic.c \
+diff --git a/dlls/windows.ui.xaml/appclass.c b/dlls/windows.ui.xaml/appclass.c
+new file mode 100644
+index 0000000..4e78b1c
+--- /dev/null
++++ b/dlls/windows.ui.xaml/appclass.c
+@@ -0,0 +1,302 @@
++/* Windows.UI.Xaml classes an app makes or derives its own from that are kept as objects of another kind here: those
++ * markup has as property bags (GroupStyle, VisualTransition, the property transitions), those that only hold what they
++ * are given (DataTemplateKey, the connected animations' configurations, ...), and ones with a factory that didn't
++ * compose. Their properties are the generated ones (statics_gen.c).
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 3 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * An attribution must be kept, under section 7(b) of the GNU General
++ * Public License 3 (see NOTICE in wine-pogue): "Based on wine-pogue by
++ * Geoff Woollams, https://github.com/geoffwoollams/wine-pogue"
++ */
++
++#include "private.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(xaml);
++
++static const GUID IID_IGroupStyle_ = {0x71ca300b,0xb89e,0x4184,{0xb0,0xdf,0xa9,0xe9,0x54,0x47,0xde,0x8d}};
++static const GUID IID_IGroupStyleFactory_ = {0x56ff664f,0xe2d7,0x4f49,{0x80,0x3d,0xc7,0x27,0xcd,0xf9,0x37,0x2d}};
++static const GUID IID_IVisualTransition_ = {0x55c5905e,0x2bc7,0x400d,{0xaa,0xa4,0x1a,0x29,0x81,0x49,0x1e,0xe0}};
++static const GUID IID_IVisualTransitionFactory_ = {0xea75864f,0xd1e0,0x4dae,{0xb4,0x29,0x89,0xfc,0x32,0x27,0x24,0xf4}};
++static const GUID IID_IVisualStateManager_ = {0x6fda9f9a,0x6fab,0x4112,{0x92,0x58,0x10,0x06,0xa3,0xc3,0x47,0x6e}};
++static const GUID IID_IVisualStateManagerFactory_ = {0x85e598fd,0xa575,0x47b6,{0x9e,0x30,0x38,0x3c,0xd0,0x85,0x85,0xf2}};
++static const GUID IID_IBindingBase_ = {0x1589a2ab,0x3d15,0x49bc,{0xa4,0x47,0x8a,0x54,0x48,0xe5,0x88,0x70}};
++static const GUID IID_IBindingBaseFactory_ = {0x22dafc3a,0x7701,0x4666,{0xa1,0xba,0x98,0x59,0xbd,0xcf,0xec,0x34}};
++static const GUID IID_ICurrentChangingEventArgs_ = {0xf9891e29,0x51cc,0x47dd,{0xa5,0xb9,0x35,0xdc,0x49,0x14,0xaf,0x69}};
++static const GUID IID_ICurrentChangingEventArgsFactory_ = {0x153bbeee,0x62f3,0x48cf,{0x81,0x83,0x8b,0xe2,0x6d,0xe3,0xa6,0x6e}};
++static const GUID IID_IDataTemplateKey_ = {0x873b6c28,0xcceb,0x4b61,{0x86,0xfa,0xb2,0xce,0xc3,0x9c,0xc2,0xfa}};
++static const GUID IID_IDataTemplateKeyFactory_ = {0xe96b2959,0xd982,0x4152,{0x91,0xcb,0xde,0x0e,0x4d,0xfd,0x76,0x93}};
++static const GUID IID_IElementFactoryGetArgs_ = {0xfb508774,0x41a3,0x5829,{0x92,0x55,0xcf,0x45,0x2d,0x04,0x1d,0xf4}};
++static const GUID IID_IElementFactoryGetArgsFactory_ = {0xc3b6dae7,0x883b,0x5fd7,{0xbe,0x80,0x20,0x59,0xd8,0x77,0xe7,0x83}};
++static const GUID IID_IElementFactoryRecycleArgs_ = {0x86f16b14,0x37e8,0x5dd8,{0xa9,0x0c,0x25,0xd3,0x71,0x03,0x18,0xb0}};
++static const GUID IID_IElementFactoryRecycleArgsFactory_ = {0x8d926509,0xea0d,0x541b,{0x82,0x71,0xf9,0xe9,0x11,0x8f,0x5e,0x7c}};
++static const GUID IID_IBrushTransition_ = {0x1116972c,0x9dad,0x5429,{0xa7,0xdd,0xb2,0xb7,0xd0,0x61,0xab,0x8e}};
++static const GUID IID_IBrushTransitionFactory_ = {0x3dbe7368,0x13d4,0x510c,{0xa2,0x15,0x75,0x39,0xf4,0x78,0x7b,0x52}};
++static const GUID IID_IScalarTransition_ = {0x4cb68238,0xe15d,0x524e,{0xa7,0x3c,0x9d,0x4d,0xcf,0xbe,0xa2,0x26}};
++static const GUID IID_IScalarTransitionFactory_ = {0xc9b1e9ee,0x90da,0x5ddd,{0xbe,0x64,0x3e,0x47,0x97,0x7e,0xa2,0x80}};
++static const GUID IID_IVector3Transition_ = {0xd2e209dc,0xc4a2,0x5101,{0x9a,0x68,0xfa,0x01,0x50,0x50,0x55,0x89}};
++static const GUID IID_IVector3TransitionFactory_ = {0xc3706699,0xee9b,0x50dc,{0x88,0x07,0xf5,0x1d,0x5a,0x75,0x94,0x95}};
++static const GUID IID_IContentPresenter_ = {0x79fde5b4,0xcd37,0x491c,{0x88,0x45,0xda,0xf4,0x72,0xde,0xff,0xf6}};
++static const GUID IID_IContentPresenterFactory_ = {0x3339d4f7,0x4815,0x44c4,{0x9f,0x76,0x68,0xc8,0x38,0x80,0xef,0x10}};
++static const GUID IID_IAdaptiveTrigger_ = {0xa5f04119,0x0cd9,0x49f1,{0xa2,0x3f,0x44,0xe5,0x47,0xab,0x9f,0x1a}};
++static const GUID IID_IAdaptiveTriggerFactory_ = {0xc966d482,0x5aeb,0x4841,{0x92,0x47,0xc1,0xa0,0xbd,0xd6,0xf5,0x9f}};
++static const GUID IID_IGravityConnectedAnimationConfiguration_ = {0xc751a4b7,0x0459,0x5142,{0xb8,0x91,0xae,0xaa,0xc1,0xd4,0x18,0x22}};
++static const GUID IID_IGravityConnectedAnimationConfigurationFactory_ = {0xe822c41f,0x3656,0x5090,{0x92,0xf5,0xc2,0x17,0xea,0xac,0xb6,0x82}};
++static const GUID IID_IBasicConnectedAnimationConfiguration_ = {0xe675f9b5,0xa4d6,0x5353,{0x83,0xe6,0xc8,0x9e,0x7c,0xf8,0xd4,0x56}};
++static const GUID IID_IBasicConnectedAnimationConfigurationFactory_ = {0x95e6844a,0x4377,0x503c,{0xbe,0xe2,0x11,0xdf,0xcd,0x55,0x70,0xe6}};
++static const GUID IID_IDirectConnectedAnimationConfiguration_ = {0xee5d736f,0x5738,0x5d86,{0xb7,0x70,0x15,0x19,0x48,0xcf,0x36,0x5e}};
++static const GUID IID_IDirectConnectedAnimationConfigurationFactory_ = {0x059263e9,0xd2b3,0x5a77,{0x9c,0xf4,0xe2,0x6d,0x8b,0x54,0x26,0x08}};
++static const GUID IID_IManipulationStartedRoutedEventArgs_ = {0x5db1aa05,0x9f80,0x48b6,{0xae,0x6c,0x4f,0x11,0x9d,0xe8,0xff,0x13}};
++static const GUID IID_IManipulationStartedRoutedEventArgsFactory_ = {0x84c1daa7,0x7272,0x4463,{0xb6,0xc3,0xa4,0x0b,0x9b,0xa1,0x51,0xfc}};
++
++struct class_desc
++{
++    const WCHAR *name;
++    const WCHAR *bag;          /* markup's name for it, if it is a property bag, or NULL for a DependencyObject */
++    const GUID *iid;           /* its default interface */
++    const GUID *factory_iid;   /* its composable factory: CreateInstance( outer, inner, value ) first */
++};
++
++static const struct class_desc classes[] =
++{
++    { L"Windows.UI.Xaml.Controls.GroupStyle", L"GroupStyle", &IID_IGroupStyle_, &IID_IGroupStyleFactory_ },
++    { L"Windows.UI.Xaml.VisualTransition", L"VisualTransition", &IID_IVisualTransition_, &IID_IVisualTransitionFactory_ },
++    { L"Windows.UI.Xaml.BrushTransition", L"BrushTransition", &IID_IBrushTransition_, &IID_IBrushTransitionFactory_ },
++    { L"Windows.UI.Xaml.ScalarTransition", L"ScalarTransition", &IID_IScalarTransition_, &IID_IScalarTransitionFactory_ },
++    { L"Windows.UI.Xaml.Vector3Transition", L"Vector3Transition", &IID_IVector3Transition_, &IID_IVector3TransitionFactory_ },
++    { L"Windows.UI.Xaml.AdaptiveTrigger", L"AdaptiveTrigger", &IID_IAdaptiveTrigger_, &IID_IAdaptiveTriggerFactory_ },
++    { L"Windows.UI.Xaml.VisualStateManager", NULL, &IID_IVisualStateManager_, &IID_IVisualStateManagerFactory_ },
++    { L"Windows.UI.Xaml.Data.BindingBase", NULL, &IID_IBindingBase_, &IID_IBindingBaseFactory_ },
++    { L"Windows.UI.Xaml.Data.CurrentChangingEventArgs", NULL, &IID_ICurrentChangingEventArgs_, &IID_ICurrentChangingEventArgsFactory_ },
++    { L"Windows.UI.Xaml.DataTemplateKey", NULL, &IID_IDataTemplateKey_, &IID_IDataTemplateKeyFactory_ },
++    { L"Windows.UI.Xaml.ElementFactoryGetArgs", NULL, &IID_IElementFactoryGetArgs_, &IID_IElementFactoryGetArgsFactory_ },
++    { L"Windows.UI.Xaml.ElementFactoryRecycleArgs", NULL, &IID_IElementFactoryRecycleArgs_, &IID_IElementFactoryRecycleArgsFactory_ },
++    { L"Windows.UI.Xaml.Media.Animation.BasicConnectedAnimationConfiguration", NULL, &IID_IBasicConnectedAnimationConfiguration_, &IID_IBasicConnectedAnimationConfigurationFactory_ },
++    { L"Windows.UI.Xaml.Media.Animation.DirectConnectedAnimationConfiguration", NULL, &IID_IDirectConnectedAnimationConfiguration_, &IID_IDirectConnectedAnimationConfigurationFactory_ },
++    { L"Windows.UI.Xaml.Media.Animation.GravityConnectedAnimationConfiguration", NULL, &IID_IGravityConnectedAnimationConfiguration_, &IID_IGravityConnectedAnimationConfigurationFactory_ },
++    { L"Windows.UI.Xaml.Input.ManipulationStartedRoutedEventArgs", NULL, &IID_IManipulationStartedRoutedEventArgs_, &IID_IManipulationStartedRoutedEventArgsFactory_ },
++    { L"Windows.UI.Xaml.Controls.ContentPresenter", NULL, &IID_IContentPresenter_, &IID_IContentPresenterFactory_ },
++};
++
++struct class_factory
++{
++    IActivationFactory IActivationFactory_iface;
++    const void *const *composable_vtbl;
++    LONG ref;
++    const struct class_desc *desc;
++    IActivationFactory *base;   /* the class's own, for its statics and for objects that aren't composed, or NULL */
++};
++
++static struct class_factory *impl_from_factory( IActivationFactory *iface )
++{
++    return CONTAINING_RECORD( iface, struct class_factory, IActivationFactory_iface );
++}
++
++static struct class_factory *impl_from_composable( void *iface )
++{
++    return CONTAINING_RECORD( iface, struct class_factory, composable_vtbl );
++}
++
++static HRESULT class_create( struct class_factory *factory, IInspectable *outer, IInspectable **inner, void **value )
++{
++    const struct class_desc *desc = factory->desc;
++    IInspectable *object;
++    void *iface;
++    HRESULT hr;
++
++    TRACE( "%s, outer %p.\n", debugstr_w(desc->name), outer );
++    *value = NULL;
++    if (inner) *inner = NULL;
++    if (outer && !inner) return E_INVALIDARG;
++    if (outer && !wcscmp( desc->name, L"Windows.UI.Xaml.Controls.ContentPresenter" ))
++        return content_presenter_compose( outer, inner, value );
++    if (outer) hr = dependency_object_create_class( desc->name, outer, inner, value );
++    else if (factory->base && (hr = IActivationFactory_ActivateInstance( factory->base, (IInspectable **)value )) != E_NOTIMPL);
++    else if (desc->bag) hr = (*value = markup_create_bag( desc->bag )) ? S_OK : E_OUTOFMEMORY;
++    else hr = dependency_object_create_class( desc->name, NULL, NULL, value );
++    if (FAILED(hr)) return hr;
++
++    object = outer ? *inner : *value;
++    if (FAILED(IInspectable_QueryInterface( object, desc->iid, &iface ))) return S_OK;
++    IUnknown_Release( (IUnknown *)*value );   /* its reference (the outer object's, if composed) is iface's now */
++    *value = iface;
++    return S_OK;
++}
++
++static HRESULT WINAPI factory_QueryInterface( IActivationFactory *iface, REFIID iid, void **out )
++{
++    struct class_factory *impl = impl_from_factory( iface );
++
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) ||
++        IsEqualGUID( iid, &IID_IAgileObject ) || IsEqualGUID( iid, &IID_IActivationFactory )) *out = iface;
++    else if (IsEqualGUID( iid, impl->desc->factory_iid )) *out = &impl->composable_vtbl;
++    else if (impl->base) return IActivationFactory_QueryInterface( impl->base, iid, out );
++    else
++    {
++        *out = NULL;
++        return E_NOINTERFACE;
++    }
++    IActivationFactory_AddRef( iface );
++    return S_OK;
++}
++
++static ULONG WINAPI factory_AddRef( IActivationFactory *iface )
++{
++    return InterlockedIncrement( &impl_from_factory( iface )->ref );
++}
++
++static ULONG WINAPI factory_Release( IActivationFactory *iface )
++{
++    struct class_factory *impl = impl_from_factory( iface );
++    ULONG ref = InterlockedDecrement( &impl->ref );
++
++    if (!ref)
++    {
++        if (impl->base) IActivationFactory_Release( impl->base );
++        free( impl );
++    }
++    return ref;
++}
++
++static HRESULT WINAPI factory_GetIids( IActivationFactory *iface, ULONG *count, IID **iids )
++{
++    *count = 0;
++    if (!(*iids = CoTaskMemAlloc( sizeof(**iids) ))) return E_OUTOFMEMORY;
++    **iids = *impl_from_factory( iface )->desc->factory_iid;
++    *count = 1;
++    return S_OK;
++}
++
++static HRESULT WINAPI factory_GetRuntimeClassName( IActivationFactory *iface, HSTRING *name )
++{
++    const WCHAR *class_name = impl_from_factory( iface )->desc->name;
++    return WindowsCreateString( class_name, wcslen( class_name ), name );
++}
++
++static HRESULT WINAPI factory_GetTrustLevel( IActivationFactory *iface, TrustLevel *level )
++{
++    *level = BaseTrust;
++    return S_OK;
++}
++
++static HRESULT WINAPI factory_ActivateInstance( IActivationFactory *iface, IInspectable **instance )
++{
++    if (!instance) return E_POINTER;
++    return class_create( impl_from_factory( iface ), NULL, NULL, (void **)instance );
++}
++
++static const IActivationFactoryVtbl factory_vtbl =
++{
++    factory_QueryInterface, factory_AddRef, factory_Release, factory_GetIids, factory_GetRuntimeClassName,
++    factory_GetTrustLevel, factory_ActivateInstance,
++};
++
++static HRESULT WINAPI composable_QueryInterface( void *iface, REFIID iid, void **out )
++{
++    return factory_QueryInterface( &impl_from_composable( iface )->IActivationFactory_iface, iid, out );
++}
++static ULONG WINAPI composable_AddRef( void *iface )
++{
++    return factory_AddRef( &impl_from_composable( iface )->IActivationFactory_iface );
++}
++static ULONG WINAPI composable_Release( void *iface )
++{
++    return factory_Release( &impl_from_composable( iface )->IActivationFactory_iface );
++}
++static HRESULT WINAPI composable_GetIids( void *iface, ULONG *count, IID **iids )
++{
++    return factory_GetIids( &impl_from_composable( iface )->IActivationFactory_iface, count, iids );
++}
++static HRESULT WINAPI composable_GetRuntimeClassName( void *iface, HSTRING *name )
++{
++    return factory_GetRuntimeClassName( &impl_from_composable( iface )->IActivationFactory_iface, name );
++}
++static HRESULT WINAPI composable_GetTrustLevel( void *iface, TrustLevel *level )
++{
++    *level = BaseTrust;
++    return S_OK;
++}
++
++static HRESULT WINAPI composable_CreateInstance( void *iface, IInspectable *outer, IInspectable **inner, void **value )
++{
++    if (!value) return E_POINTER;
++    return class_create( impl_from_composable( iface ), outer, inner, value );
++}
++
++static const void *const composable_vtbl[] =
++{
++    composable_QueryInterface, composable_AddRef, composable_Release, composable_GetIids, composable_GetRuntimeClassName,
++    composable_GetTrustLevel, composable_CreateInstance,
++};
++
++/* IDataTemplateKeyFactory */
++static HRESULT WINAPI key_CreateInstanceWithType( void *iface, IInspectable *type, IInspectable *outer, IInspectable **inner,
++                                                  void **value )
++{
++    HRESULT hr;
++
++    if (!value) return E_POINTER;
++    if (SUCCEEDED(hr = class_create( impl_from_composable( iface ), outer, inner, value )))
++        markup_set_generated( outer ? *inner : *value, L"DataTemplateKey", L"DataType", type );
++    return hr;
++}
++
++static const void *const key_vtbl[] =
++{
++    composable_QueryInterface, composable_AddRef, composable_Release, composable_GetIids, composable_GetRuntimeClassName,
++    composable_GetTrustLevel, composable_CreateInstance, key_CreateInstanceWithType,
++};
++
++/* ICurrentChangingEventArgsFactory */
++static HRESULT WINAPI changing_CreateWithCancelableParameter( void *iface, boolean cancelable, IInspectable *outer,
++                                                              IInspectable **inner, void **value )
++{
++    IPropertyValueStatics *statics;
++    IInspectable *boxed = NULL;
++    HSTRING str;
++    HRESULT hr;
++
++    if (!value) return E_POINTER;
++    WindowsCreateString( RuntimeClass_Windows_Foundation_PropertyValue, wcslen( RuntimeClass_Windows_Foundation_PropertyValue ), &str );
++    hr = RoGetActivationFactory( str, &IID_IPropertyValueStatics, (void **)&statics );
++    WindowsDeleteString( str );
++    if (FAILED(hr)) return hr;
++    hr = IPropertyValueStatics_CreateBoolean( statics, cancelable, &boxed );
++    IPropertyValueStatics_Release( statics );
++    if (FAILED(hr)) return hr;
++    if (SUCCEEDED(hr = class_create( impl_from_composable( iface ), outer, inner, value )))
++        markup_set_generated( outer ? *inner : *value, L"CurrentChangingEventArgs", L"IsCancelable", boxed );
++    IInspectable_Release( boxed );
++    return hr;
++}
++
++static const void *const changing_vtbl[] =
++{
++    composable_QueryInterface, composable_AddRef, composable_Release, composable_GetIids, composable_GetRuntimeClassName,
++    composable_GetTrustLevel, composable_CreateInstance, changing_CreateWithCancelableParameter,
++};
++
++/* the factory of one of these classes, around the one it has (whose reference it takes), or that one */
++IActivationFactory *class_factory_get( const WCHAR *name, IActivationFactory *base )
++{
++    struct class_factory *impl;
++    UINT32 i;
++
++    for (i = 0; i < ARRAY_SIZE(classes); i++) if (!wcscmp( classes[i].name, name )) break;
++    if (i == ARRAY_SIZE(classes) || !(impl = calloc( 1, sizeof(*impl) ))) return base;
++    impl->IActivationFactory_iface.lpVtbl = &factory_vtbl;
++    impl->composable_vtbl = classes[i].factory_iid == &IID_IDataTemplateKeyFactory_ ? key_vtbl :
++                            classes[i].factory_iid == &IID_ICurrentChangingEventArgsFactory_ ? changing_vtbl : composable_vtbl;
++    impl->ref = 1;
++    impl->desc = &classes[i];
++    impl->base = base;
++    return &impl->IActivationFactory_iface;
++}
+diff --git a/dlls/windows.ui.xaml/classes.idl b/dlls/windows.ui.xaml/classes.idl
+index f3fb287..2defd5f 100644
+--- a/dlls/windows.ui.xaml/classes.idl
++++ b/dlls/windows.ui.xaml/classes.idl
+@@ -2397,3 +2397,59 @@ namespace Windows.UI.Xaml.Automation {
+         [default] interface IInspectable;
+     }
+ }
++
++/* classes an app makes or derives its own from (appclass.c, composable.c) */
++namespace Windows.UI.Xaml.Controls {
++    runtimeclass GroupStyle;
++    runtimeclass GroupStyleSelector;
++    runtimeclass StyleSelector;
++}
++namespace Windows.UI.Xaml {
++    runtimeclass BrushTransition;
++    runtimeclass DataTemplateKey;
++    runtimeclass ScalarTransition;
++    runtimeclass Vector3Transition;
++    [activatable(Windows.Foundation.UniversalApiContract, 1.0), contract(Windows.Foundation.UniversalApiContract, 1.0)]
++    runtimeclass ElementFactoryGetArgs
++    {
++        [default] interface IInspectable;
++    }
++    [activatable(Windows.Foundation.UniversalApiContract, 1.0), contract(Windows.Foundation.UniversalApiContract, 1.0)]
++    runtimeclass ElementFactoryRecycleArgs
++    {
++        [default] interface IInspectable;
++    }
++    [activatable(Windows.Foundation.UniversalApiContract, 1.0), contract(Windows.Foundation.UniversalApiContract, 1.0)]
++    runtimeclass VisualTransition
++    {
++        [default] interface IInspectable;
++    }
++}
++namespace Windows.UI.Xaml.Data {
++    runtimeclass BindingBase;
++    [activatable(Windows.Foundation.UniversalApiContract, 1.0), contract(Windows.Foundation.UniversalApiContract, 1.0)]
++    runtimeclass CurrentChangingEventArgs
++    {
++        [default] interface IInspectable;
++    }
++}
++namespace Windows.UI.Xaml.Input {
++    runtimeclass ManipulationStartedRoutedEventArgs;
++}
++namespace Windows.UI.Xaml.Media.Animation {
++    [activatable(Windows.Foundation.UniversalApiContract, 1.0), contract(Windows.Foundation.UniversalApiContract, 1.0)]
++    runtimeclass BasicConnectedAnimationConfiguration
++    {
++        [default] interface IInspectable;
++    }
++    [activatable(Windows.Foundation.UniversalApiContract, 1.0), contract(Windows.Foundation.UniversalApiContract, 1.0)]
++    runtimeclass DirectConnectedAnimationConfiguration
++    {
++        [default] interface IInspectable;
++    }
++    [activatable(Windows.Foundation.UniversalApiContract, 1.0), contract(Windows.Foundation.UniversalApiContract, 1.0)]
++    runtimeclass GravityConnectedAnimationConfiguration
++    {
++        [default] interface IInspectable;
++    }
++}
+diff --git a/dlls/windows.ui.xaml/composable.c b/dlls/windows.ui.xaml/composable.c
+index 8bd4cff..e98e99c 100644
+--- a/dlls/windows.ui.xaml/composable.c
++++ b/dlls/windows.ui.xaml/composable.c
+@@ -27,7 +27,19 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(xaml);
+ 
+-enum composable_kind { COMPOSABLE_MARKUP_EXTENSION, COMPOSABLE_TEMPLATE_SELECTOR, COMPOSABLE_RESOURCE_LOADER };
++enum composable_kind
++{
++    COMPOSABLE_MARKUP_EXTENSION, COMPOSABLE_TEMPLATE_SELECTOR, COMPOSABLE_RESOURCE_LOADER, COMPOSABLE_STYLE_SELECTOR,
++    COMPOSABLE_GROUP_STYLE_SELECTOR,
++};
++
++/* StyleSelector and GroupStyleSelector */
++static const GUID IID_IStyleSelector_ = {0xd1113f67,0xd8c1,0x4ae4,{0x98,0xf0,0xd8,0x50,0x45,0x02,0xf0,0x8b}};
++static const GUID IID_IStyleSelectorFactory_ = {0x9e942ae7,0x3761,0x447f,{0x8f,0x97,0x29,0xe3,0x9d,0x5e,0xb3,0x10}};
++static const GUID IID_IStyleSelectorOverrides_ = {0x08add66d,0x0e2e,0x43a0,{0xae,0xca,0x8f,0xaa,0x94,0xb9,0xd0,0x17}};
++static const GUID IID_IGroupStyleSelector_ = {0x6dda119e,0x9a74,0x478f,{0xa3,0x39,0x5b,0xb5,0x2d,0xe6,0xc5,0x1e}};
++static const GUID IID_IGroupStyleSelectorFactory_ = {0xbf570d33,0xb2f6,0x481f,{0xa4,0x50,0xc8,0x0c,0x29,0x1f,0xb2,0x2d}};
++static const GUID IID_IGroupStyleSelectorOverrides_ = {0xf691cab2,0x77ad,0x4d3d,{0xa5,0x1c,0x8e,0xf9,0xc3,0x83,0x64,0x56}};
+ 
+ /* Windows.UI.Xaml.Resources.CustomXamlResourceLoader's interfaces aren't in Wine's headers */
+ static const GUID IID_ICustomXamlResourceLoader_ = {0x511a84ab,0x4a88,0x419f,{0x85,0x2e,0x54,0x08,0x3b,0x90,0xb0,0x78}};
+@@ -61,6 +73,8 @@ static inline struct composable *impl_from_default2( void *iface )
+ static const GUID *default_iid( enum composable_kind kind )
+ {
+     if (kind == COMPOSABLE_RESOURCE_LOADER) return &IID_ICustomXamlResourceLoader_;
++    if (kind == COMPOSABLE_STYLE_SELECTOR) return &IID_IStyleSelector_;
++    if (kind == COMPOSABLE_GROUP_STYLE_SELECTOR) return &IID_IGroupStyleSelector_;
+     return kind == COMPOSABLE_MARKUP_EXTENSION ? &IID_IMarkupExtension : &IID_IDataTemplateSelector;
+ }
+ 
+@@ -76,6 +90,9 @@ static HRESULT WINAPI inner_QueryInterface( void *iface, REFIID iid, void **out
+         *out = &impl->default2_vtbl;
+     else if (impl->kind == COMPOSABLE_RESOURCE_LOADER && IsEqualGUID( iid, &IID_ICustomXamlResourceLoaderOverrides_ ))
+         *out = &impl->default2_vtbl;
++    else if ((impl->kind == COMPOSABLE_STYLE_SELECTOR && IsEqualGUID( iid, &IID_IStyleSelectorOverrides_ )) ||
++             (impl->kind == COMPOSABLE_GROUP_STYLE_SELECTOR && IsEqualGUID( iid, &IID_IGroupStyleSelectorOverrides_ )))
++        *out = &impl->default2_vtbl;
+     else if (IsEqualGUID( iid, &IID_IWeakReferenceSource ))
+         *out = &impl->weak.IWeakReferenceSource_iface;
+     else
+@@ -116,6 +133,10 @@ static HRESULT WINAPI inner_GetRuntimeClassName( void *iface, HSTRING *name )
+ 
+     if (INNER_FROM( iface )->kind == COMPOSABLE_MARKUP_EXTENSION)
+         return WindowsCreateString( markup, ARRAY_SIZE(markup) - 1, name );
++    if (INNER_FROM( iface )->kind == COMPOSABLE_STYLE_SELECTOR)
++        return WindowsCreateString( L"Windows.UI.Xaml.Controls.StyleSelector", 38, name );
++    if (INNER_FROM( iface )->kind == COMPOSABLE_GROUP_STYLE_SELECTOR)
++        return WindowsCreateString( L"Windows.UI.Xaml.Controls.GroupStyleSelector", 43, name );
+     if (INNER_FROM( iface )->kind == COMPOSABLE_RESOURCE_LOADER)
+         return WindowsCreateString( loader, ARRAY_SIZE(loader) - 1, name );
+     return WindowsCreateString( selector, ARRAY_SIZE(selector) - 1, name );
+@@ -219,6 +240,79 @@ static HRESULT WINAPI loader_GetResource( void *iface, HSTRING id, HSTRING objec
+     return S_OK;
+ }
+ 
++/* StyleSelector.SelectStyle( item, container ): what the app's SelectStyleCore answers; its own answers null */
++static HRESULT WINAPI style_selector_SelectStyle( void *iface, IInspectable *item, void *container, IInspectable **value )
++{
++    typedef HRESULT (WINAPI *select_fn)( void *, IInspectable *, void *, IInspectable ** );
++    void *overrides;
++    HRESULT hr;
++
++    TRACE( "iface %p, item %p, container %p, value %p.\n", iface, item, container, value );
++    if (!value) return E_POINTER;
++    *value = NULL;
++    if (FAILED(hr = outer_QueryInterface( iface, &IID_IStyleSelectorOverrides_, &overrides ))) return hr;
++    hr = ((select_fn)(*(void ***)overrides)[6])( overrides, item, container, value );
++    IUnknown_Release( (IUnknown *)overrides );
++    return hr;
++}
++
++static HRESULT WINAPI style_selector_SelectStyleCore( void *iface, IInspectable *item, void *container, IInspectable **value )
++{
++    if (!value) return E_POINTER;
++    *value = NULL;
++    return S_OK;
++}
++
++/* the same of GroupStyleSelector */
++static HRESULT WINAPI group_selector_SelectGroupStyle( void *iface, IInspectable *group, UINT32 level, IInspectable **value )
++{
++    typedef HRESULT (WINAPI *select_fn)( void *, IInspectable *, UINT32, IInspectable ** );
++    void *overrides;
++    HRESULT hr;
++
++    TRACE( "iface %p, group %p, level %u, value %p.\n", iface, group, level, value );
++    if (!value) return E_POINTER;
++    *value = NULL;
++    if (FAILED(hr = outer_QueryInterface( iface, &IID_IGroupStyleSelectorOverrides_, &overrides ))) return hr;
++    hr = ((select_fn)(*(void ***)overrides)[6])( overrides, group, level, value );
++    IUnknown_Release( (IUnknown *)overrides );
++    return hr;
++}
++
++static HRESULT WINAPI group_selector_SelectGroupStyleCore( void *iface, IInspectable *group, UINT32 level, IInspectable **value )
++{
++    if (!value) return E_POINTER;
++    *value = NULL;
++    return S_OK;
++}
++
++IInspectable *style_selector_select( IInspectable *selector, IInspectable *item, IInspectable *container )
++{
++    typedef HRESULT (WINAPI *select_fn)( void *, IInspectable *, IDependencyObject *, IInspectable ** );
++    IDependencyObject *object = NULL;
++    IInspectable *style = NULL;
++    void *iface;
++
++    if (!selector || FAILED(IInspectable_QueryInterface( selector, &IID_IStyleSelector_, &iface ))) return NULL;
++    if (container) IInspectable_QueryInterface( container, &IID_IDependencyObject, (void **)&object );
++    if (FAILED(((select_fn)(*(void ***)iface)[6])( iface, item, object, &style ))) style = NULL;
++    if (object) IDependencyObject_Release( object );
++    IUnknown_Release( (IUnknown *)iface );
++    return style;
++}
++
++IInspectable *group_style_selector_select( IInspectable *selector, IInspectable *group, UINT32 level )
++{
++    typedef HRESULT (WINAPI *select_fn)( void *, IInspectable *, UINT32, IInspectable ** );
++    IInspectable *style = NULL;
++    void *iface;
++
++    if (!selector || FAILED(IInspectable_QueryInterface( selector, &IID_IGroupStyleSelector_, &iface ))) return NULL;
++    if (FAILED(((select_fn)(*(void ***)iface)[6])( iface, group, level, &style ))) style = NULL;
++    IUnknown_Release( (IUnknown *)iface );
++    return style;
++}
++
+ static const void *const inner_vtbl[] =
+ {
+     inner_QueryInterface, inner_AddRef, inner_Release, object_GetIids, inner_GetRuntimeClassName, object_GetTrustLevel,
+@@ -247,6 +341,13 @@ static const void *const loader_overrides_vtbl[] =
+     loader_GetResource,
+ };
+ 
++#define DEFAULT_HEAD outer_QueryInterface, outer_AddRef, outer_Release, object_GetIids, default_GetRuntimeClassName, object_GetTrustLevel
++#define DEFAULT2_HEAD outer2_QueryInterface, outer2_AddRef, outer2_Release, object_GetIids, default2_GetRuntimeClassName, object_GetTrustLevel
++static const void *const style_selector_vtbl[] = { DEFAULT_HEAD, style_selector_SelectStyle };
++static const void *const style_selector_overrides_vtbl[] = { DEFAULT2_HEAD, style_selector_SelectStyleCore };
++static const void *const group_selector_vtbl[] = { DEFAULT_HEAD, group_selector_SelectGroupStyle };
++static const void *const group_selector_overrides_vtbl[] = { DEFAULT2_HEAD, group_selector_SelectGroupStyleCore };
++
+ static HRESULT composable_create( enum composable_kind kind, IInspectable *outer, IInspectable **inner, void **value )
+ {
+     struct composable *impl;
+@@ -256,6 +357,16 @@ static HRESULT composable_create( enum composable_kind kind, IInspectable *outer
+     impl->inner_vtbl = inner_vtbl;
+     impl->default_vtbl = kind == COMPOSABLE_MARKUP_EXTENSION ? markup_vtbl : selector_vtbl;
+     impl->default2_vtbl = kind == COMPOSABLE_RESOURCE_LOADER ? loader_overrides_vtbl : selector2_vtbl;
++    if (kind == COMPOSABLE_STYLE_SELECTOR)
++    {
++        impl->default_vtbl = style_selector_vtbl;
++        impl->default2_vtbl = style_selector_overrides_vtbl;
++    }
++    else if (kind == COMPOSABLE_GROUP_STYLE_SELECTOR)
++    {
++        impl->default_vtbl = group_selector_vtbl;
++        impl->default2_vtbl = group_selector_overrides_vtbl;
++    }
+     impl->outer = outer;
+     impl->controlling = outer ? outer : (IInspectable *)&impl->inner_vtbl;
+     xaml_weak_source_init( &impl->weak, &impl->controlling );
+@@ -296,6 +407,8 @@ static HRESULT WINAPI statics_QueryInterface( void *iface, REFIID iid, void **ou
+         IsEqualGUID( iid, &IID_IAgileObject ) || IsEqualGUID( iid, &IID_IActivationFactory ))
+         *out = &impl->factory_vtbl;
+     else if (IsEqualGUID( iid, impl->kind == COMPOSABLE_MARKUP_EXTENSION ? &IID_IMarkupExtensionFactory :
++                               impl->kind == COMPOSABLE_STYLE_SELECTOR ? &IID_IStyleSelectorFactory_ :
++                               impl->kind == COMPOSABLE_GROUP_STYLE_SELECTOR ? &IID_IGroupStyleSelectorFactory_ :
+                                impl->kind == COMPOSABLE_RESOURCE_LOADER ? &IID_ICustomXamlResourceLoaderFactory_
+                                                                        : &IID_IDataTemplateSelectorFactory ))
+         *out = &impl->composable_vtbl;
+@@ -411,3 +524,8 @@ static struct composable_statics template_selector_statics = { statics_vtbl, com
+ 
+ IActivationFactory *markup_extension_factory = (IActivationFactory *)&markup_extension_statics.factory_vtbl;
+ IActivationFactory *data_template_selector_factory = (IActivationFactory *)&template_selector_statics.factory_vtbl;
++
++static struct composable_statics style_selector_statics = { statics_vtbl, composable_factory_vtbl, COMPOSABLE_STYLE_SELECTOR };
++static struct composable_statics group_selector_statics = { statics_vtbl, composable_factory_vtbl, COMPOSABLE_GROUP_STYLE_SELECTOR };
++IActivationFactory *style_selector_factory = (IActivationFactory *)&style_selector_statics.factory_vtbl;
++IActivationFactory *group_style_selector_factory = (IActivationFactory *)&group_selector_statics.factory_vtbl;
+diff --git a/dlls/windows.ui.xaml/dependency.c b/dlls/windows.ui.xaml/dependency.c
+index 4b2e9c9..9d8a4dd 100644
+--- a/dlls/windows.ui.xaml/dependency.c
++++ b/dlls/windows.ui.xaml/dependency.c
+@@ -1839,6 +1839,7 @@ struct dependency_object
+     const WCHAR *class_name;          /* a class made as a DependencyObject (generic.c), or NULL */
+     void *tearoffs;                   /* that class's own interfaces (statics_gen.c) */
+     void *command;                    /* a XamlUICommand's ICommand (uicommand.c) */
++    void *manager;                    /* a VisualStateManager's interfaces (vsm.c) */
+     WCHAR *app_class;                 /* the app's class composing it, made from markup (a behavior), or NULL */
+ };
+ 
+@@ -1861,6 +1862,8 @@ static HRESULT WINAPI do_inner_QueryInterface( IInspectable *iface, REFIID iid,
+         *out = &impl->weak.IWeakReferenceSource_iface;
+     else if (impl->class_name && uicommand_query( impl->class_name, impl->outer, &impl->command, iid, out ))
+         return S_OK;
++    else if (impl->class_name && vsm_query( impl->class_name, impl->outer, &impl->manager, iid, out ))
++        return S_OK;
+     else if (impl->class_name && xaml_generated_query( impl->class_name, impl->outer, &impl->tearoffs, iid, out ))
+         return S_OK;
+     else
+@@ -1888,6 +1891,7 @@ static ULONG WINAPI do_inner_Release( IInspectable *iface )
+         xaml_weak_source_free( &impl->weak );
+         xaml_generated_free_tearoffs( impl->tearoffs );
+         uicommand_free( impl->command );
++        free( impl->manager );
+         dp_store_free( &impl->IDependencyObject_iface );
+         free( impl->app_class );
+         free( impl );
+diff --git a/dlls/windows.ui.xaml/element.c b/dlls/windows.ui.xaml/element.c
+index 30d7edf..206f750 100644
+--- a/dlls/windows.ui.xaml/element.c
++++ b/dlls/windows.ui.xaml/element.c
+@@ -860,10 +860,9 @@ DP_SETTER( uielement_put_ManipulationMode, IUIElement, __x_ABI_CWindows_CUI_CXam
+ 
+ static HRESULT WINAPI uielement_get_PointerCaptures(IUIElement *iface, __FIVectorView_1_Windows__CUI__CXaml__CInput__CPointer **value)
+ {
+-    TRACE( "iface %p: default.\n", iface );
++    TRACE( "iface %p, value %p.\n", iface, value );
+     if (!value) return E_POINTER;
+-    memset( value, 0, sizeof(*value) );
+-    return S_OK;
++    return pointer_get_captures( impl_from_IUIElement( iface ), (IInspectable **)value );
+ }
+ 
+ static HRESULT WINAPI uielement_add_KeyUp(IUIElement *iface, __x_ABI_CWindows_CUI_CXaml_CInput_CIKeyEventHandler *handler, EventRegistrationToken *value)
+@@ -1186,15 +1185,18 @@ static HRESULT WINAPI uielement_CapturePointer(IUIElement *iface, __x_ABI_CWindo
+ 
+ static HRESULT WINAPI uielement_ReleasePointerCapture(IUIElement *iface, __x_ABI_CWindows_CUI_CXaml_CInput_CIPointer *value)
+ {
++    UINT32 id = 1;
++
+     TRACE( "iface %p, value %p.\n", iface, value );
+-    pointer_release_capture( impl_from_IUIElement( iface ) );
++    if (value) __x_ABI_CWindows_CUI_CXaml_CInput_CIPointer_get_PointerId( value, &id );
++    pointer_release_capture_id( impl_from_IUIElement( iface ), id );
+     return S_OK;
+ }
+ 
+ static HRESULT WINAPI uielement_ReleasePointerCaptures(IUIElement *iface)
+ {
+     TRACE( "iface %p.\n", iface );
+-    pointer_release_capture( impl_from_IUIElement( iface ) );
++    pointer_release_captures( impl_from_IUIElement( iface ) );
+     return S_OK;
+ }
+ 
+diff --git a/dlls/windows.ui.xaml/items.c b/dlls/windows.ui.xaml/items.c
+index 4f2d65f..d3ab3f2 100644
+--- a/dlls/windows.ui.xaml/items.c
++++ b/dlls/windows.ui.xaml/items.c
+@@ -555,6 +555,26 @@ static BOOL grow_data( struct items_control *impl )
+     return TRUE;
+ }
+ 
++/* a container's style: ItemContainerStyle or, without one, what the ItemContainerStyleSelector gives for the item */
++static void container_put_style( struct items_control *impl, IFrameworkElement *container, IInspectable *item )
++{
++    struct bag_entry *style = element_bag_find( &impl->element, 117 ), *selector = element_bag_find( &impl->element, 118 );
++    IInspectable *selected;
++    IStyle *istyle;
++
++    if (style && style->p) IFrameworkElement_put_Style( container, (IStyle *)style->p );
++    else if (selector && selector->p &&
++             (selected = style_selector_select( (IInspectable *)selector->p, item, (IInspectable *)container )))
++    {
++        if (SUCCEEDED(IInspectable_QueryInterface( selected, &IID_IStyle, (void **)&istyle )))
++        {
++            IFrameworkElement_put_Style( container, istyle );
++            IStyle_Release( istyle );
++        }
++        IInspectable_Release( selected );
++    }
++}
++
+ /* a plain ItemsControl of an app's class whose GetContainerForItemOverride makes a ContentControl (the toolkit's
+  * Carousel makes CarouselItems and casts the element its PrepareContainerForItemOverride gets to one): the item goes
+  * in that container, as on Windows. NULL when the item is its own container or the container is our default
+@@ -562,7 +582,6 @@ static BOOL grow_data( struct items_control *impl )
+ static IUIElement *app_item_container( struct items_control *impl, IInspectable *item )
+ {
+     typedef HRESULT (WINAPI *own_fn)( void *iface, IInspectable *item, boolean *value );
+-    struct bag_entry *style = element_bag_find( &impl->element, 117 );
+     IInspectable *object;
+     IContentControl *cc;
+     IFrameworkElement *fe;
+@@ -583,7 +602,7 @@ static IUIElement *app_item_container( struct items_control *impl, IInspectable
+     if (SUCCEEDED(IInspectable_QueryInterface( object, &IID_IFrameworkElement, (void **)&fe )))
+     {
+         if (!item_is_element( item )) IFrameworkElement_put_DataContext( fe, item );
+-        if (style && style->p) IFrameworkElement_put_Style( fe, (IStyle *)style->p );   /* ItemContainerStyle */
++        container_put_style( impl, fe, item );
+         IFrameworkElement_Release( fe );
+     }
+     if (item && !element_from_object( item ) && !(template = template_for( impl, item, object )))
+@@ -863,20 +882,19 @@ static IInspectable *group_grid(void)
+     return grid;
+ }
+ 
+-/* with a GroupStyle, each group, in the ItemsPanel, as its GroupItem would show it: its header (GroupStyle.
+- * HeaderTemplate with the group as DataContext) above its items in a GroupStyle.Panel (an ItemsWrapGrid, or a
+- * StackPanel for a ListView, by default) */
+-static void generate_groups( struct items_control *impl, IVector_UIElement *children )
++/* what a GroupStyle says of a group: its templates (referenced) and whether an empty group is left out */
++static void read_group_style( IInspectable *style, IInspectable **header_template, IInspectable **panel_template,
++                              boolean *hides_if_empty )
+ {
+-    IInspectable *style = vector_get( impl->group_styles, 0 ), *header_template, *panel_template;
+-    UINT32 g, count = collection_view_group_count( impl->items_source ), i;
+-    boolean hides_if_empty = FALSE;
++    *header_template = *panel_template = NULL;
++    *hides_if_empty = FALSE;
++    if (!style) return;
+ 
+     /* a GroupStyle from markup is a property bag */
+-    if ((header_template = bag_get_object( style, L"HeaderTemplate" ))) IInspectable_AddRef( header_template );
+-    else header_template = markup_get_value( style, L"HeaderTemplate" );
+-    if ((panel_template = bag_get_object( style, L"Panel" ))) IInspectable_AddRef( panel_template );
+-    else panel_template = markup_get_value( style, L"Panel" );
++    if ((*header_template = bag_get_object( style, L"HeaderTemplate" ))) IInspectable_AddRef( *header_template );
++    else *header_template = markup_get_value( style, L"HeaderTemplate" );
++    if ((*panel_template = bag_get_object( style, L"Panel" ))) IInspectable_AddRef( *panel_template );
++    else *panel_template = markup_get_value( style, L"Panel" );
+     /* GroupStyle.HidesIfEmpty: no header for a group with nothing in it (Media Player's A to Z song groups) */
+     {
+         IInspectable *boxed = bag_get_boxed( style, L"HidesIfEmpty" );
+@@ -885,13 +903,25 @@ static void generate_groups( struct items_control *impl, IVector_UIElement *chil
+         if (!boxed) boxed = markup_get_value( style, L"HidesIfEmpty" );
+         if (boxed && SUCCEEDED(IInspectable_QueryInterface( boxed, &IID_IPropertyValue, (void **)&pv )))
+         {
+-            IPropertyValue_GetBoolean( pv, &hides_if_empty );
++            IPropertyValue_GetBoolean( pv, hides_if_empty );
+             IPropertyValue_Release( pv );
+         }
+         if (boxed) IInspectable_Release( boxed );
+     }
+-    TRACE( "%p: %u groups, header template %p, panel %p, hides if empty %d.\n", impl, count, header_template,
+-           panel_template, hides_if_empty );
++}
++
++/* with a GroupStyle, each group, in the ItemsPanel, as its GroupItem would show it: its header (GroupStyle.
++ * HeaderTemplate with the group as DataContext) above its items in a GroupStyle.Panel (an ItemsWrapGrid, or a
++ * StackPanel for a ListView, by default) */
++static void generate_groups( struct items_control *impl, IVector_UIElement *children )
++{
++    IInspectable *style = impl->group_styles && vector_size( impl->group_styles ) ? vector_get( impl->group_styles, 0 ) : NULL;
++    struct bag_entry *selector = element_bag_find( &impl->element, 120 );
++    IInspectable *header_template, *panel_template, *selected;
++    UINT32 g, count = collection_view_group_count( impl->items_source ), i;
++    boolean hides_if_empty;
++
++    TRACE( "%p: %u groups.\n", impl, count );
+     for (g = 0; g < count; g++)
+     {
+         IInspectable *group, *items, *stack = NULL, *header = NULL, *panel = NULL;
+@@ -901,6 +931,10 @@ static void generate_groups( struct items_control *impl, IVector_UIElement *chil
+         IUIElement *ui;
+ 
+         if (!collection_view_group( impl->items_source, g, &group, &items )) continue;
++        /* the GroupStyleSelector's for this group, else the GroupStyle */
++        selected = selector && selector->p ? group_style_selector_select( (IInspectable *)selector->p, group, 0 ) : NULL;
++        read_group_style( selected ? selected : style, &header_template, &panel_template, &hides_if_empty );
++        if (selected) IInspectable_Release( selected );
+         if (hides_if_empty && !vector_size( items )) goto next;
+         if (!(stack = group_grid())) goto next;
+         IInspectable_QueryInterface( stack, &IID_IPanel, (void **)&ipanel );
+@@ -977,9 +1011,9 @@ static void generate_groups( struct items_control *impl, IVector_UIElement *chil
+         if (stack) IInspectable_Release( stack );
+         if (group) IInspectable_Release( group );
+         if (items) IInspectable_Release( items );
++        if (header_template) IInspectable_Release( header_template );
++        if (panel_template) IInspectable_Release( panel_template );
+     }
+-    if (header_template) IInspectable_Release( header_template );
+-    if (panel_template) IInspectable_Release( panel_template );
+ }
+ 
+ static void range_list_update( struct items_control *impl );
+@@ -1800,6 +1834,7 @@ static HRESULT WINAPI items_control_get_ItemContainerStyleSelector(IItemsControl
+ static HRESULT WINAPI items_control_put_ItemContainerStyleSelector(IItemsControl *iface, __x_ABI_CWindows_CUI_CXaml_CControls_CIStyleSelector *value)
+ {
+     element_bag_put_object( &impl_from_IItemsControl( iface )->element, 118, (IUnknown *)value );
++    items_changed( impl_from_IItemsControl( iface ) );
+     return S_OK;
+ }
+ DP_SETTER( items_control_put_ItemContainerStyleSelector, IItemsControl, __x_ABI_CWindows_CUI_CXaml_CControls_CIStyleSelector *, ItemContainerStyleSelector )
+@@ -2056,10 +2091,13 @@ IInspectable *items_control_group_styles( IInspectable *object )
+     return impl->group_styles;
+ }
+ 
+-/* ItemsSource is a grouped view (a CollectionViewSource's with IsSourceGrouped) and there is a GroupStyle */
++/* ItemsSource is a grouped view (a CollectionViewSource's with IsSourceGrouped) and there is a GroupStyle or a
++ * GroupStyleSelector */
+ static BOOL grouping( struct items_control *impl )
+ {
+-    return impl->group_styles && vector_size( impl->group_styles ) && impl->items_source &&
++    struct bag_entry *selector = element_bag_find( &impl->element, 120 );
++
++    return ((impl->group_styles && vector_size( impl->group_styles )) || (selector && selector->p)) && impl->items_source &&
+            collection_view_group_count( impl->items_source );
+ }
+ 
+@@ -2074,6 +2112,7 @@ static HRESULT WINAPI items_control_get_GroupStyleSelector(IItemsControl *iface,
+ static HRESULT WINAPI items_control_put_GroupStyleSelector(IItemsControl *iface, __x_ABI_CWindows_CUI_CXaml_CControls_CIGroupStyleSelector *value)
+ {
+     element_bag_put_object( &impl_from_IItemsControl( iface )->element, 120, (IUnknown *)value );
++    items_changed( impl_from_IItemsControl( iface ) );
+     return S_OK;
+ }
+ DP_SETTER( items_control_put_GroupStyleSelector, IItemsControl, __x_ABI_CWindows_CUI_CXaml_CControls_CIGroupStyleSelector *, GroupStyleSelector )
+@@ -2274,7 +2313,6 @@ static void list_add_item( struct items_control *impl, IVector_UIElement *childr
+     if (container) IInspectable_QueryInterface( item, &IID_IUIElement, (void **)&ui );
+     else
+     {
+-        struct bag_entry *style = element_bag_find( &impl->element, 117 );
+         IFrameworkElement *fe;
+ 
+         /* ChoosingItemContainer: a container of the app's (a recycled one), perhaps made ready by it */
+@@ -2287,7 +2325,7 @@ static void list_add_item( struct items_control *impl, IVector_UIElement *childr
+              * template ({Binding IconKey} on a GridViewItem); an element item keeps the one it inherits, as on
+              * Windows (Calculator's operator buttons bind their flyouts' commands to the page's view model) */
+             if (!item_is_element( item )) IFrameworkElement_put_DataContext( fe, item );
+-            if (style && style->p) IFrameworkElement_put_Style( fe, (IStyle *)style->p );   /* ItemContainerStyle */
++            container_put_style( impl, fe, item );
+             IFrameworkElement_Release( fe );
+         }
+         if (item && !element_from_object( item ) && !(template = template_for( impl, item, object )))
+diff --git a/dlls/windows.ui.xaml/main.c b/dlls/windows.ui.xaml/main.c
+index 6059d06..963d3d6 100644
+--- a/dlls/windows.ui.xaml/main.c
++++ b/dlls/windows.ui.xaml/main.c
+@@ -253,6 +253,10 @@ HRESULT WINAPI DllGetActivationFactory( HSTRING classid, IActivationFactory **fa
+         IActivationFactory_QueryInterface( markup_extension_factory, &IID_IActivationFactory, (void **)factory );
+     if (!wcscmp( buffer, RuntimeClass_Windows_UI_Xaml_Controls_DataTemplateSelector ))
+         IActivationFactory_QueryInterface( data_template_selector_factory, &IID_IActivationFactory, (void **)factory );
++    if (!wcscmp( buffer, L"Windows.UI.Xaml.Controls.StyleSelector" ))
++        IActivationFactory_QueryInterface( style_selector_factory, &IID_IActivationFactory, (void **)factory );
++    if (!wcscmp( buffer, L"Windows.UI.Xaml.Controls.GroupStyleSelector" ))
++        IActivationFactory_QueryInterface( group_style_selector_factory, &IID_IActivationFactory, (void **)factory );
+     if (!wcscmp( buffer, RuntimeClass_Windows_UI_Xaml_FrameworkElement ))
+         IActivationFactory_QueryInterface( framework_element_factory, &IID_IActivationFactory, (void **)factory );
+     if (!wcscmp( buffer, RuntimeClass_Windows_UI_Xaml_Controls_Primitives_FlyoutBase ))
+@@ -335,6 +339,9 @@ HRESULT WINAPI DllGetActivationFactory( HSTRING classid, IActivationFactory **fa
+     /* the element classes without a factory of their own: their nearest base, named after them (generic.c) */
+     if (!*factory) *factory = generic_get_factory( buffer );
+ 
++    /* the ones that are another kind of object here, or whose factory doesn't compose (appclass.c) */
++    *factory = class_factory_get( buffer, *factory );
++
+     /* the class's dependency property statics (statics_gen.c), around its factory if it has one */
+     *factory = xaml_generated_statics( buffer, *factory );
+ 
+diff --git a/dlls/windows.ui.xaml/pointer.c b/dlls/windows.ui.xaml/pointer.c
+index 570e43e..5a4088b 100644
+--- a/dlls/windows.ui.xaml/pointer.c
++++ b/dlls/windows.ui.xaml/pointer.c
+@@ -1005,6 +1005,7 @@ static struct contact
+     UINT32 id;
+     INT32 device;
+     struct xaml_element *over, *captured;   /* referenced */
++    float x, y;                             /* where it was last */
+     BOOL used;
+ } contacts[10];
+ 
+@@ -1047,6 +1048,8 @@ void pointer_contact( struct xaml_element *target, UINT msg, UINT32 id, INT32 de
+     state.kind = msg == WM_POINTERDOWN ? UPDATE_LEFT_DOWN : msg == WM_POINTERUP ? UPDATE_LEFT_UP : UPDATE_OTHER;
+     current_device = device;
+     c->device = device;
++    c->x = x;
++    c->y = y;
+     if (target != c->over && msg != WM_POINTERUP)
+     {
+         struct xaml_element *old = c->over;
+@@ -1084,6 +1087,21 @@ void pointer_contact( struct xaml_element *target, UINT msg, UINT32 id, INT32 de
+     }
+ }
+ 
++/* a finger is no longer captured by the element that has it: PointerCaptureLost there */
++static void contact_release_capture( struct contact *c )
++{
++    struct pointer_state state = { .x = c->x, .y = c->y, .timestamp = timestamp_now(), .id = c->id, .device = c->device,
++                                   .buttons = MK_LBUTTON, .kind = UPDATE_OTHER };
++    struct xaml_element *lost = c->captured;
++
++    if (!lost) return;
++    IUIElement_AddRef( &lost->IUIElement_iface );
++    set_ref( &c->captured, NULL );
++    state.frame = next_frame( state.timestamp );
++    raise_routed( lost, EV_CAPTURE_LOST, &state );
++    IUIElement_Release( &lost->IUIElement_iface );
++}
++
+ /* UIElement.CapturePointer for a pointer: a finger other than the primary one is captured on its own */
+ BOOL pointer_capture_id( struct xaml_element *element, UINT32 id )
+ {
+@@ -1091,10 +1109,70 @@ BOOL pointer_capture_id( struct xaml_element *element, UINT32 id )
+ 
+     if (!c) return pointer_capture( element );
+     if (c->captured == element) return TRUE;
++    contact_release_capture( c );
+     set_ref( &c->captured, element );
+     return TRUE;
+ }
+ 
++/* UIElement.ReleasePointerCapture for a pointer */
++void pointer_release_capture_id( struct xaml_element *element, UINT32 id )
++{
++    struct contact *c = contact_find( id, FALSE );
++
++    if (!c) pointer_release_capture( element );
++    else if (c->captured == element) contact_release_capture( c );
++}
++
++/* UIElement.ReleasePointerCaptures: every pointer the element has */
++void pointer_release_captures( struct xaml_element *element )
++{
++    UINT32 i;
++
++    pointer_release_capture( element );
++    for (i = 0; i < ARRAY_SIZE(contacts); i++)
++        if (contacts[i].used && contacts[i].captured == element) contact_release_capture( &contacts[i] );
++}
++
++/* UIElement.PointerCaptures: the pointers the element has captured, as they are now, or NULL without one */
++HRESULT pointer_get_captures( struct xaml_element *element, IInspectable **value )
++{
++    static const GUID no_iid;
++    static const struct vector_iids iids =
++    {
++        &no_iid,   /* only its view is given out */
++        &IID___FIVectorView_1_Windows__CUI__CXaml__CInput__CPointer,
++        &IID___FIIterable_1_Windows__CUI__CXaml__CInput__CPointer,
++        &IID___FIIterator_1_Windows__CUI__CXaml__CInput__CPointer,
++        &IID_IPointer_local,
++        L"Windows.UI.Xaml.Input.Pointer",
++    };
++    static const struct vector_callbacks no_callbacks;
++    IInspectable *vector, *pointer;
++    UINT32 i, count = 0;
++    HRESULT hr;
++
++    *value = NULL;
++    if (FAILED(hr = vector_create( &iids, &no_callbacks, NULL, &vector ))) return hr;
++    for (i = 0; i <= ARRAY_SIZE(contacts); i++)
++    {
++        struct pointer_state state = last_state;   /* the primary one */
++
++        if (!i ? captured != element : !contacts[i - 1].used || contacts[i - 1].captured != element) continue;
++        if (i)
++        {
++            state.id = contacts[i - 1].id;
++            state.device = contacts[i - 1].device;
++            state.buttons = MK_LBUTTON;
++        }
++        if (!(pointer = pointer_create( &state ))) continue;
++        if (SUCCEEDED(IVector_IInspectable_Append( (IVector_IInspectable *)vector, pointer ))) count++;
++        IInspectable_Release( pointer );
++    }
++    if (count) hr = IVector_IInspectable_GetView( (IVector_IInspectable *)vector, (IVectorView_IInspectable **)value );
++    IInspectable_Release( vector );
++    return hr;
++}
++
+ /* UIElement.CapturePointer: the element gets the pointer's events until the button goes up or it is released */
+ BOOL pointer_capture( struct xaml_element *element )
+ {
+diff --git a/dlls/windows.ui.xaml/presenter.c b/dlls/windows.ui.xaml/presenter.c
+index fd4643f..b02674d 100644
+--- a/dlls/windows.ui.xaml/presenter.c
++++ b/dlls/windows.ui.xaml/presenter.c
+@@ -621,6 +621,12 @@ static HRESULT presenter_create( IInspectable *outer, IInspectable **inner, void
+     return element_compose( &impl->element, outer, inner, &impl->IContentPresenter_iface, value );
+ }
+ 
++/* a class of the app's derived from ContentPresenter */
++HRESULT content_presenter_compose( IInspectable *outer, IInspectable **inner, void **value )
++{
++    return presenter_create( outer, inner, value );
++}
++
+ static HRESULT WINAPI factory_QueryInterface( IActivationFactory *iface, REFIID iid, void **out )
+ {
+     if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) ||
+diff --git a/dlls/windows.ui.xaml/private.h b/dlls/windows.ui.xaml/private.h
+index c301c5d..ec81c5f 100644
+--- a/dlls/windows.ui.xaml/private.h
++++ b/dlls/windows.ui.xaml/private.h
+@@ -132,6 +132,8 @@ extern void xaml_weak_source_init( struct xaml_weak_source *source, IInspectable
+ extern void xaml_weak_source_free( struct xaml_weak_source *source );
+ extern IActivationFactory *markup_extension_factory;
+ extern IActivationFactory *data_template_selector_factory;
++extern IActivationFactory *style_selector_factory;
++extern IActivationFactory *group_style_selector_factory;
+ extern IActivationFactory *content_control_factory;
+ extern IActivationFactory *button_base_factory;
+ extern IActivationFactory *symbol_icon_factory;
+@@ -348,6 +350,9 @@ void pointer_clear_source( void );
+ INT32 pointer_current_device( void );
+ void pointer_release_capture( struct xaml_element *element );
+ BOOL pointer_is_captured_by( struct xaml_element *element );
++void pointer_release_capture_id( struct xaml_element *element, UINT32 id );
++void pointer_release_captures( struct xaml_element *element );
++HRESULT pointer_get_captures( struct xaml_element *element, IInspectable **value );
+ void pointer_element_removed( struct xaml_element *element );
+ 
+ /* statics_gen.c */
+@@ -1369,6 +1374,17 @@ BOOL collection_view_group( IInspectable *view, UINT32 index, IInspectable **gro
+ HWND window_current_hwnd(void);   /* window.c */
+ HRESULT xaml_read_stream( __x_ABI_CWindows_CStorage_CStreams_CIRandomAccessStream *stream, BYTE **data, UINT32 *size );   /* image.c */
+ BOOL window_root_shown( struct xaml_element *root );
++/* appclass.c */
++IActivationFactory *class_factory_get( const WCHAR *name, IActivationFactory *base );
++IInspectable *markup_create_bag( const WCHAR *type );   /* xbf.c */
++HRESULT content_presenter_compose( IInspectable *outer, IInspectable **inner, void **value );   /* presenter.c */
++/* what an app's StyleSelector or GroupStyleSelector gives, referenced, or NULL (composable.c) */
++IInspectable *style_selector_select( IInspectable *selector, IInspectable *item, IInspectable *container );
++IInspectable *group_style_selector_select( IInspectable *selector, IInspectable *group, UINT32 level );
++BOOL vsm_query( const WCHAR *class_name, IInspectable *outer, void **slot, REFIID iid, void **out );   /* vsm.c */
++BOOL element_find_state( struct xaml_element *control, const WCHAR *name, struct xaml_element **root, IInspectable **group,
++                         IInspectable **state );   /* xbf.c: not referenced */
++
+ /* facade.c: the properties that say how an element is drawn, and XamlRoot */
+ enum facade_property
+ {
+diff --git a/dlls/windows.ui.xaml/vsm.c b/dlls/windows.ui.xaml/vsm.c
+index c6233a7..5de1531 100644
+--- a/dlls/windows.ui.xaml/vsm.c
++++ b/dlls/windows.ui.xaml/vsm.c
+@@ -82,6 +82,9 @@ static const GUID IID_IVisualStateGroup_ = {0xe4f9d9a4,0xe028,0x44de,{0x9b,0x15,
+ static const GUID IID_IVisualState_ = {0x6320affc,0xc31a,0x4450,{0xaf,0xde,0xf6,0xea,0x7b,0xd1,0xf5,0x86}};
+ static const GUID IID_IVisualState2_ = {0x0fa0f896,0x64c0,0x45fb,{0x8d,0x24,0xfb,0x83,0x29,0x8c,0x0d,0x93}};
+ static const GUID IID_IVisualStateChangedEventArgs_ = {0xfe216ab1,0xf31f,0x4791,{0x89,0x89,0xc7,0x0e,0x1d,0x9b,0x59,0xff}};
++static const GUID IID_IVisualStateManager_ = {0x6fda9f9a,0x6fab,0x4112,{0x92,0x58,0x10,0x06,0xa3,0xc3,0x47,0x6e}};
++static const GUID IID_IVisualStateManagerOverrides_ = {0x4a66910e,0x7979,0x43c8,{0x8f,0xf4,0xec,0x61,0x22,0x75,0x00,0x06}};
++static const GUID IID_IVisualStateManagerProtected_ = {0x4b3b8640,0xb0b7,0x404c,{0x9e,0xf4,0xd9,0x49,0x64,0x0e,0x24,0x5d}};
+ static const GUID IID_IVisualTransition_ = {0x55c5905e,0x2bc7,0x400d,{0xaa,0xa4,0x1a,0x29,0x81,0x49,0x1e,0xe0}};
+ 
+ /* IVector<VisualStateGroup>, IVector<VisualState>, IVector<VisualTransition> and their views, iterables, iterators */
+@@ -595,33 +598,188 @@ static HRESULT WINAPI statics_get_CustomVisualStateManagerProperty( IVisualState
+     return *value ? S_OK : E_OUTOFMEMORY;
+ }
+ 
++static IInspectable *custom_manager( IInspectable *object )
++{
++    IDependencyProperty *dp = dp_attached( L"VisualStateManager", L"CustomVisualStateManager", L"Windows.UI.Xaml.VisualStateManager" );
++    IInspectable *manager = NULL;
++    IDependencyObject *key;
++
++    if (!dp || FAILED(IInspectable_QueryInterface( object, &IID_IDependencyObject, (void **)&key ))) return NULL;
++    if (FAILED(dp_get_value( key, dp, &manager ))) manager = NULL;
++    IDependencyObject_Release( key );
++    return manager;
++}
++
+ static HRESULT WINAPI statics_GetCustomVisualStateManager( IVisualStateManagerStatics *iface, IFrameworkElement *obj,
+                                                            IVisualStateManager **value )
+ {
++    IInspectable *manager;
++
+     TRACE( "iface %p, obj %p, value %p.\n", iface, obj, value );
+-    *value = NULL;   /* none can be set */
++    if (!obj || !value) return E_POINTER;
++    *value = NULL;
++    if (!(manager = custom_manager( (IInspectable *)obj ))) return S_OK;
++    IInspectable_QueryInterface( manager, &IID_IVisualStateManager_, (void **)value );
++    IInspectable_Release( manager );
+     return S_OK;
+ }
+ 
+ static HRESULT WINAPI statics_SetCustomVisualStateManager( IVisualStateManagerStatics *iface, IFrameworkElement *obj,
+                                                            IVisualStateManager *value )
+ {
+-    FIXME( "iface %p, obj %p, value %p: custom visual state managers are not supported.\n", iface, obj, value );
+-    return value ? E_NOTIMPL : S_OK;
++    IDependencyProperty *dp = dp_attached( L"VisualStateManager", L"CustomVisualStateManager", L"Windows.UI.Xaml.VisualStateManager" );
++    IDependencyObject *key;
++    HRESULT hr;
++
++    TRACE( "iface %p, obj %p, value %p.\n", iface, obj, value );
++    if (!obj) return E_POINTER;
++    if (!dp) return E_OUTOFMEMORY;
++    if (FAILED(hr = IFrameworkElement_QueryInterface( obj, &IID_IDependencyObject, (void **)&key ))) return hr;
++    hr = dp_set_value( key, dp, (IInspectable *)value );
++    IDependencyObject_Release( key );
++    return hr;
+ }
+ 
++/* a control goes to a state: through the CustomVisualStateManager of the element its groups are on, if there is one */
+ static HRESULT WINAPI statics_GoToState( IVisualStateManagerStatics *iface, IControl *control, HSTRING name,
+                                          boolean transitions, boolean *value )
+ {
+-    struct xaml_element *element = element_from_object( (IInspectable *)control );
++    typedef HRESULT (WINAPI *core_fn)( void *, IControl *, IFrameworkElement *, HSTRING, IInspectable *, IInspectable *, boolean,
++                                       boolean * );
++    struct xaml_element *element = element_from_object( (IInspectable *)control ), *root;
++    IInspectable *manager, *group, *state;
++    IFrameworkElement *fe;
++    void *overrides;
++    HRESULT hr;
+ 
+     TRACE( "iface %p, control %p, name %s, transitions %d, value %p.\n", iface, control, debugstr_hstring(name), transitions, value );
+     if (!control || !value) return E_POINTER;
++    *value = FALSE;
++    if (!element || !element_find_state( element, WindowsGetStringRawBuffer( name, NULL ), &root, &group, &state ))
++    {
++        TRACE( "no state %s.\n", debugstr_hstring(name) );
++        return S_OK;
++    }
++    if (!(manager = custom_manager( root->outer )))
++    {
++        *value = element_go_to_state( element, WindowsGetStringRawBuffer( name, NULL ) );
++        return S_OK;
++    }
++    if (SUCCEEDED(hr = IInspectable_QueryInterface( manager, &IID_IVisualStateManagerOverrides_, &overrides )))
++    {
++        IInspectable_QueryInterface( root->outer, &IID_IFrameworkElement, (void **)&fe );
++        group = vs_object_for( group, TRUE );
++        state = vs_object_for( state, FALSE );
++        hr = ((core_fn)(*(void ***)overrides)[6])( overrides, control, fe, name, group, state, transitions, value );
++        if (group) IInspectable_Release( group );
++        if (state) IInspectable_Release( state );
++        IFrameworkElement_Release( fe );
++        IUnknown_Release( (IUnknown *)overrides );
++    }
++    IInspectable_Release( manager );
++    return hr;
++}
++
++/* ---- a VisualStateManager object, for an app's class that derives from it ---- */
++
++struct manager
++{
++    const void *const *vtbl;             /* IVisualStateManager */
++    const void *const *overrides_vtbl;
++    const void *const *protected_vtbl;
++    IInspectable *outer;                 /* not referenced: these are parts of it */
++};
++
++static struct manager *manager_from( void *iface );
++
++static HRESULT WINAPI manager_QueryInterface( void *iface, REFIID iid, void **out )
++{
++    return IInspectable_QueryInterface( manager_from( iface )->outer, iid, out );
++}
++static ULONG WINAPI manager_AddRef( void *iface ) { return IInspectable_AddRef( manager_from( iface )->outer ); }
++static ULONG WINAPI manager_Release( void *iface ) { return IInspectable_Release( manager_from( iface )->outer ); }
++static HRESULT WINAPI manager_GetIids( void *iface, ULONG *count, IID **iids )
++{
++    return IInspectable_GetIids( manager_from( iface )->outer, count, iids );
++}
++static HRESULT WINAPI manager_GetRuntimeClassName( void *iface, HSTRING *name )
++{
++    return IInspectable_GetRuntimeClassName( manager_from( iface )->outer, name );
++}
++
++/* what the app's GoToStateCore calls of its base class: go there */
++static HRESULT WINAPI manager_GoToStateCore( void *iface, IControl *control, IFrameworkElement *root, HSTRING name,
++                                             IInspectable *group, IInspectable *state, boolean transitions, boolean *value )
++{
++    struct xaml_element *element = element_from_object( (IInspectable *)control );
++
++    TRACE( "iface %p, control %p, name %s.\n", iface, control, debugstr_hstring(name) );
++    if (!value) return E_POINTER;
+     *value = element && element_go_to_state( element, WindowsGetStringRawBuffer( name, NULL ) );
+-    if (!*value) TRACE( "no state %s.\n", debugstr_hstring(name) );
+     return S_OK;
+ }
+ 
++static HRESULT manager_raise( IInspectable *group, IInspectable *old, IInspectable *new, IControl *control, BOOL changed )
++{
++    if (!group) return E_INVALIDARG;
++    vsm_group_state_changed( vs_from( group )->bag, old ? vs_from( old )->bag : NULL, new ? vs_from( new )->bag : NULL,
++                             (IInspectable *)control, changed );
++    return S_OK;
++}
++
++static HRESULT WINAPI manager_RaiseCurrentStateChanging( void *iface, IInspectable *group, IInspectable *old, IInspectable *new,
++                                                         IControl *control )
++{
++    return manager_raise( group, old, new, control, FALSE );
++}
++
++static HRESULT WINAPI manager_RaiseCurrentStateChanged( void *iface, IInspectable *group, IInspectable *old, IInspectable *new,
++                                                        IControl *control )
++{
++    return manager_raise( group, old, new, control, TRUE );
++}
++
++#define MANAGER_HEAD manager_QueryInterface, manager_AddRef, manager_Release, manager_GetIids, manager_GetRuntimeClassName, vs_GetTrustLevel
++static const void *const manager_vtbl[] = { MANAGER_HEAD };
++/* implements Windows.UI.Xaml.IVisualStateManagerOverrides */
++static const void *const manager_overrides_vtbl[] = { MANAGER_HEAD, manager_GoToStateCore };
++/* implements Windows.UI.Xaml.IVisualStateManagerProtected */
++static const void *const manager_protected_vtbl[] =
++{
++    MANAGER_HEAD, manager_RaiseCurrentStateChanging, manager_RaiseCurrentStateChanged,
++};
++
++static struct manager *manager_from( void *iface )
++{
++    if (*(void **)iface == (void *)manager_overrides_vtbl) return CONTAINING_RECORD( iface, struct manager, overrides_vtbl );
++    if (*(void **)iface == (void *)manager_protected_vtbl) return CONTAINING_RECORD( iface, struct manager, protected_vtbl );
++    return iface;
++}
++
++/* a VisualStateManager's own interfaces, kept in the object's slot */
++BOOL vsm_query( const WCHAR *class_name, IInspectable *outer, void **slot, REFIID iid, void **out )
++{
++    struct manager *impl = *slot;
++
++    if (wcscmp( class_name, L"Windows.UI.Xaml.VisualStateManager" )) return FALSE;
++    if (!IsEqualGUID( iid, &IID_IVisualStateManager_ ) && !IsEqualGUID( iid, &IID_IVisualStateManagerOverrides_ ) &&
++        !IsEqualGUID( iid, &IID_IVisualStateManagerProtected_ )) return FALSE;
++    if (!impl)
++    {
++        if (!(impl = calloc( 1, sizeof(*impl) ))) return FALSE;
++        impl->vtbl = manager_vtbl;
++        impl->overrides_vtbl = manager_overrides_vtbl;
++        impl->protected_vtbl = manager_protected_vtbl;
++        impl->outer = outer;
++        *slot = impl;
++    }
++    if (IsEqualGUID( iid, &IID_IVisualStateManager_ )) *out = &impl->vtbl;
++    else if (IsEqualGUID( iid, &IID_IVisualStateManagerOverrides_ )) *out = &impl->overrides_vtbl;
++    else *out = &impl->protected_vtbl;
++    IInspectable_AddRef( outer );
++    return TRUE;
++}
++
+ static const struct IVisualStateManagerStaticsVtbl statics_vtbl =
+ {
+     statics_QueryInterface,
+diff --git a/dlls/windows.ui.xaml/xbf.c b/dlls/windows.ui.xaml/xbf.c
+index 96a248f..1dfb477 100644
+--- a/dlls/windows.ui.xaml/xbf.c
++++ b/dlls/windows.ui.xaml/xbf.c
+@@ -2173,6 +2173,7 @@ static const WCHAR *bag_namespace( const WCHAR *type )
+ 
+     for (i = 0; i < ARRAY_SIZE(xaml); i++) if (!wcscmp( type, xaml[i] )) return L"Windows.UI.Xaml";
+     if (!wcscmp( type, L"Binding" ) || !wcscmp( type, L"RelativeSource" )) return L"Windows.UI.Xaml.Data";
++    if (!wcscmp( type, L"GroupStyle" )) return L"Windows.UI.Xaml.Controls";
+     if (!wcscmp( type, L"Collection" ) || !wcscmp( type, L"Value" )) return L"Windows.UI.Xaml";
+     return L"Windows.UI.Xaml.Media.Animation";   /* storyboards, animations, key frames, key splines, easing */
+ }
+@@ -2207,6 +2208,11 @@ static IInspectable *bag_create( const WCHAR *type )
+     return &impl->IInspectable_iface;
+ }
+ 
++IInspectable *markup_create_bag( const WCHAR *type )
++{
++    return bag_create( type );
++}
++
+ static struct xvalue *bag_get( struct bag *bag, const WCHAR *name )
+ {
+     UINT32 i;
+@@ -5649,6 +5655,23 @@ static HRESULT do_set_property( struct writer *w, IInspectable *target, const st
+         return S_OK;
+     }
+ 
++    /* UIElement's Translation, Scale, ... (facade.c), also set by a style (the ad control in Minesweeper) */
++    if (!prop->owner_ns[0] && element_from_object( target ))
++    {
++        WCHAR number[40];
++        const WCHAR *str = value->kind == XV_STRING ? value->s : NULL;
++        double d;
++
++        if ((value->kind == XV_FLOAT || value->kind == XV_SIGNED) && to_double( value, &d ))
++        {
++            swprintf( number, ARRAY_SIZE(number), L"%.9g", d );
++            str = number;
++        }
++        if ((str || value->kind == XV_OBJECT || value->kind == XV_NULL) &&
++            element_facade_set_markup( target, prop->name, str, value->kind == XV_OBJECT ? value->object : NULL ))
++            return S_OK;
++    }
++
+     /* a property of a class whose interfaces are generated (MenuFlyoutItem.Text, NavigationView.IsSettingsVisible);
+      * a binding's, without an owner, is the target's class's or one of its bases' (a GridView's IsEnabled) */
+     if (!prop->owner_ns[0] && (prop->owner[0] || generated_owner( target, gen_owner, ARRAY_SIZE(gen_owner) )))
+@@ -5721,23 +5744,6 @@ static HRESULT do_set_property( struct writer *w, IInspectable *target, const st
+         if (set) return S_OK;
+     }
+ 
+-    /* UIElement's Translation, Scale, ... (facade.c), also set by a style (the ad control in Minesweeper) */
+-    if (!prop->owner_ns[0] && element_from_object( target ))
+-    {
+-        WCHAR number[40];
+-        const WCHAR *str = value->kind == XV_STRING ? value->s : NULL;
+-        double d;
+-
+-        if ((value->kind == XV_FLOAT || value->kind == XV_SIGNED) && to_double( value, &d ))
+-        {
+-            swprintf( number, ARRAY_SIZE(number), L"%.9g", d );
+-            str = number;
+-        }
+-        if ((str || value->kind == XV_OBJECT || value->kind == XV_NULL) &&
+-            element_facade_set_markup( target, prop->name, str, value->kind == XV_OBJECT ? value->object : NULL ))
+-            return S_OK;
+-    }
+-
+     /* FlyoutBase.AttachedFlyout: where FlyoutBase.GetAttachedFlyout and ShowAttachedFlyout read it (Calculator's
+      * memory button, Jigsaw's) */
+     if (!prop->owner_ns[0] && !wcscmp( prop->owner, L"FlyoutBase" ) && !wcscmp( prop->name, L"AttachedFlyout" ) &&
+@@ -5758,7 +5764,9 @@ static HRESULT do_set_property( struct writer *w, IInspectable *target, const st
+     /* attached properties of the classes that only have attached ones (ToolTipService.ToolTip, Typography.*,
+      * AutomationProperties.*): kept where their statics read them */
+     if (!prop->owner_ns[0] && (!wcscmp( prop->owner, L"ToolTipService" ) || !wcscmp( prop->owner, L"Typography" ) ||
+-                               !wcscmp( prop->owner, L"AutomationProperties" )) && value->kind != XV_NONE)
++                               !wcscmp( prop->owner, L"AutomationProperties" ) ||
++                               (!wcscmp( prop->owner, L"VisualStateManager" ) && prop_is( prop, L"CustomVisualStateManager" ))) &&
++        value->kind != XV_NONE)
+     {
+         IDependencyObject *key;
+         IDependencyProperty *dp;
+@@ -8275,8 +8283,11 @@ static BOOL is_collection_property( IInspectable *target, const WCHAR *name )
+         L"KeyFrames", L"Setters", L"Items", L"GradientStops", L"PrimaryCommands", L"SecondaryCommands", L"StateTriggers",
+         L"KeyboardAccelerators",
+     };
++    struct bag *bag = bag_from_object( target );
+     UINT32 i;
+ 
++    if (!wcscmp( name, L"Actions" ) && bag && !wcscmp( bag->type, L"EventTrigger" )) return TRUE;
++    if (!wcscmp( name, L"Triggers" ) && element_from_object( target )) return TRUE;
+     for (i = 0; i < ARRAY_SIZE(names); i++) if (!wcscmp( name, names[i] )) return TRUE;
+     return FALSE;
+ }
+@@ -8424,6 +8435,8 @@ static BOOL content_property( IInspectable *object, const WCHAR *type, struct xp
+         else if (!wcscmp( bag->type, L"VisualState" )) name = L"Storyboard";
+         else if (!wcscmp( bag->type, L"Storyboard" )) name = L"Children";
+         else if (wcsstr( bag->type, L"UsingKeyFrames" )) name = L"KeyFrames";
++        else if (!wcscmp( bag->type, L"EventTrigger" )) name = L"Actions";
++        else if (!wcscmp( bag->type, L"BeginStoryboard" )) name = L"Storyboard";
+         else if (!wcscmp( bag->type, L"Collection" )) name = L"Items";
+     }
+     else if (media_collection( object, L"GradientStops" ))
+@@ -10653,15 +10666,15 @@ static struct xaml_element *states_root( struct xaml_element *element, UINT32 de
+     return NULL;
+ }
+ 
+-/* VisualStateManager.GoToState: the states of the control's template or, for a UserControl, of its content root */
+-BOOL element_go_to_state( struct xaml_element *control, const WCHAR *state )
++/* what a control's visual states are applied through: its template or, for a UserControl, its content's root */
++static struct template_instance *state_instance( struct xaml_element *control )
+ {
+     struct template_instance *instance = control->template_instance;
+     struct xaml_element *root;
+ 
+     if (!instance)
+     {
+-        if (!(root = states_root( control, 0 ))) return FALSE;
++        if (!(root = states_root( control, 0 ))) return NULL;
+         if (control->state_instance && template_root( control->state_instance ) != root)
+         {
+             template_free( control->state_instance );
+@@ -10669,7 +10682,7 @@ BOOL element_go_to_state( struct xaml_element *control, const WCHAR *state )
+         }
+         if (!control->state_instance)
+         {
+-            if (!(control->state_instance = calloc( 1, sizeof(*control->state_instance) ))) return FALSE;
++            if (!(control->state_instance = calloc( 1, sizeof(*control->state_instance) ))) return NULL;
+             control->state_instance->root = root->outer;
+             if (root == control) control->state_instance->root_is_owner = TRUE;
+             else IInspectable_AddRef( root->outer );
+@@ -10677,7 +10690,35 @@ BOOL element_go_to_state( struct xaml_element *control, const WCHAR *state )
+         }
+         instance = control->state_instance;
+     }
+-    if (!has_state( instance, state )) return FALSE;
++    return instance;
++}
++
++/* the state a control goes to by a name, its group and the element the groups are on */
++BOOL element_find_state( struct xaml_element *control, const WCHAR *name, struct xaml_element **root, IInspectable **group,
++                         IInspectable **state )
++{
++    struct template_instance *instance = state_instance( control );
++    struct bag *groups, *found;
++    UINT32 i;
++
++    if (!instance || !(*root = template_root( instance )) || !(groups = bag_from_object( (*root)->visual_state_groups )))
++        return FALSE;
++    for (i = 0; i < groups->item_count; i++)
++        if (bag_from_object( groups->items[i] ) && (found = group_state( bag_from_object( groups->items[i] ), name )))
++        {
++            *group = groups->items[i];
++            *state = &found->IInspectable_iface;
++            return TRUE;
++        }
++    return FALSE;
++}
++
++/* the control goes to a state */
++BOOL element_go_to_state( struct xaml_element *control, const WCHAR *state )
++{
++    struct template_instance *instance = state_instance( control );
++
++    if (!instance || !has_state( instance, state )) return FALSE;
+     template_go_to_states( instance, &state, 1 );
+     return TRUE;
+ }
+diff --git a/include/windows.ui.xaml.idl b/include/windows.ui.xaml.idl
+index 9019b66..ead1e55 100644
+--- a/include/windows.ui.xaml.idl
++++ b/include/windows.ui.xaml.idl
+@@ -4736,6 +4736,7 @@ namespace Windows.UI.Xaml {
+     }
+ 
+     [
++        activatable(Windows.Foundation.UniversalApiContract, 1.0),
+         contract(Windows.Foundation.UniversalApiContract, 7.0)
+     ]
+     runtimeclass ScalarTransition
+@@ -4793,6 +4794,7 @@ namespace Windows.UI.Xaml {
+     }
+ 
+     [
++        activatable(Windows.Foundation.UniversalApiContract, 1.0),
+         contract(Windows.Foundation.UniversalApiContract, 7.0)
+     ]
+     runtimeclass Vector3Transition
+@@ -4896,6 +4898,7 @@ namespace Windows.UI.Xaml.Data {
+     }
+ 
+     [
++        activatable(Windows.Foundation.UniversalApiContract, 1.0),
+         contract(Windows.Foundation.UniversalApiContract, 1.0)
+     ]
+     runtimeclass BindingBase
+@@ -5113,6 +5116,7 @@ namespace Windows.UI.Xaml.Input {
+     }
+ 
+     [
++        activatable(Windows.Foundation.UniversalApiContract, 1.0),
+         contract(Windows.Foundation.UniversalApiContract, 1.0)
+     ]
+     runtimeclass ManipulationStartedRoutedEventArgs
+@@ -6667,6 +6671,7 @@ namespace Windows.UI.Xaml.Controls.Primitives {
+ 
+ namespace Windows.UI.Xaml {
+     [
++        activatable(Windows.Foundation.UniversalApiContract, 1.0),
+         contract(Windows.Foundation.UniversalApiContract, 7.0)
+     ]
+     runtimeclass BrushTransition
+@@ -9330,6 +9335,7 @@ namespace Windows.UI.Xaml.Media.Animation {
+ 
+ namespace Windows.UI.Xaml.Controls {
+     [
++        activatable(Windows.Foundation.UniversalApiContract, 1.0),
+         contract(Windows.Foundation.UniversalApiContract, 1.0)
+     ]
+     runtimeclass GroupStyle
+@@ -9338,6 +9344,7 @@ namespace Windows.UI.Xaml.Controls {
+     }
+ 
+     [
++        activatable(Windows.Foundation.UniversalApiContract, 1.0),
+         contract(Windows.Foundation.UniversalApiContract, 1.0)
+     ]
+     runtimeclass GroupStyleSelector
+@@ -9362,6 +9369,7 @@ namespace Windows.UI.Xaml.Controls {
+     }
+ 
+     [
++        activatable(Windows.Foundation.UniversalApiContract, 1.0),
+         contract(Windows.Foundation.UniversalApiContract, 1.0)
+     ]
+     runtimeclass StyleSelector

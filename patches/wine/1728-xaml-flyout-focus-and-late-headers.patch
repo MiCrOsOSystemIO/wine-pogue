@@ -1,0 +1,862 @@
+Subject: windows.ui.xaml: Pickers and Hub that change while they are shown.
+
+A picker's flyout gives the focus back to what had it, and shows with
+the keyboard which column the keys move. Accepting it without a choice
+keeps the value with its time of day. A Header set or taken away later is
+shown or hidden, and a value an app corrects in its own callback stays.
+
+A Hub section whose header changes stays where it is, with the focus in
+it, and SectionHeaders has an entry for each section.
+
+FocusManager's Next and Previous stay in an open flyout, as Tab does; a
+plain Popup doesn't keep it. The key that chooses a day in a
+CalendarDatePicker doesn't open it again as it comes up.
+
+PointerEntered and PointerExited handlers can remove any of the elements
+the pointer comes into or leaves. Cancelling ShowAtAsync ends the flyout
+before the Completed handler is called. SVG pictures with many
+translucent shapes are drawn whole.
+diff --git a/dlls/windows.ui.xaml/calendar.c b/dlls/windows.ui.xaml/calendar.c
+index 90cbc1f..8e3222c 100644
+--- a/dlls/windows.ui.xaml/calendar.c
++++ b/dlls/windows.ui.xaml/calendar.c
+@@ -1821,7 +1821,7 @@ struct date_picker
+     struct calendar_view *view;            /* in the flyout, which keeps it */
+     struct closed_handler *closed;
+     EventRegistrationToken closed_token;
+-    BOOL open, setting, pressed;
++    BOOL open, setting, pressed, key_down;
+     INT64 display;                         /* SetDisplayDate's day, or -1 */
+     INT32 columns, rows;                   /* SetYearDecadeDisplayDimensions, or 0 */
+ };
+@@ -2105,7 +2105,9 @@ static BOOL picker_key( struct xaml_element *element, BOOL down, WPARAM vk )
+     struct date_picker *picker = picker_from_element( element );
+ 
+     if (vk != VK_RETURN && vk != VK_SPACE) return picker->base->key ? picker->base->key( element, down, vk ) : FALSE;
+-    if (!down) picker_open( picker );
++    /* the key that chose a day comes up here, where the focus is again: it was pressed elsewhere */
++    if (!down && picker->key_down) picker_open( picker );
++    picker->key_down = down;
+     return TRUE;
+ }
+ 
+diff --git a/dlls/windows.ui.xaml/flyout.c b/dlls/windows.ui.xaml/flyout.c
+index 9548d89..6d88daf 100644
+--- a/dlls/windows.ui.xaml/flyout.c
++++ b/dlls/windows.ui.xaml/flyout.c
+@@ -64,6 +64,7 @@ struct flyout
+     struct flyout_layer *layer;      /* while open (referenced through layer_object) */
+     IInspectable *layer_object;
+     IInspectable *target;            /* the placement target while open, referenced */
++    struct xaml_element *focus_before;   /* what had the focus when it opened; referenced */
+     BOOL held;                       /* the open flyout holds a reference to itself */
+     BOOL base_only;                  /* a FlyoutBase an app class derives from: its CreatePresenter gives the content */
+     const WCHAR *class_name;         /* a class made as a FlyoutBase (MenuFlyout, DatePickerFlyout...), or NULL */
+@@ -518,11 +519,15 @@ static HRESULT flyout_show( struct flyout *impl, IInspectable *target )
+         flyout_hide( impl );
+         return E_FAIL;
+     }
+-    if ((impl->menu || impl->picker) && content) focus_set( content, FocusState_Programmatic );   /* the keys and the gamepad move in it */
+     IInspectable_AddRef( impl->outer );   /* an open flyout stays alive until it closes */
+     impl->held = TRUE;
++    IInspectable_AddRef( impl->outer );   /* which a handler of these may do */
++    if (impl->focus_before) IUIElement_Release( &impl->focus_before->IUIElement_iface );
++    if ((impl->focus_before = focus_get())) IUIElement_AddRef( &impl->focus_before->IUIElement_iface );
++    if ((impl->menu || impl->picker) && content) focus_set( content, FocusState_Programmatic );   /* the keys and the gamepad move in it */
+     window_invalidate();
+-    raise_flyout_event( impl, &impl->opened, "Opened" );
++    if (impl->layer) raise_flyout_event( impl, &impl->opened, "Opened" );
++    IInspectable_Release( impl->outer );
+     return S_OK;
+ }
+ 
+@@ -570,6 +575,13 @@ static void flyout_hide( struct flyout *impl )
+     /* a menu took the focus when it opened: it goes back to the control that opened it, as on Windows */
+     if (impl->menu && impl->target && (target = element_from_object( impl->target )))
+         focus_set( target, FocusState_Programmatic );
++    /* so it does from anything else in a flyout that had it, to what had it before */
++    if ((target = impl->focus_before))
++    {
++        impl->focus_before = NULL;
++        if (!focus_get()) focus_set( target, FocusState_Programmatic );
++        IUIElement_Release( &target->IUIElement_iface );
++    }
+     if (impl->target) IInspectable_Release( impl->target );
+     impl->target = NULL;
+     impl->at_point = FALSE;
+@@ -637,6 +649,7 @@ static ULONG WINAPI inner_Release( IInspectable *iface )
+         dp_store_free( &impl->IDependencyObject_iface );
+         xaml_generated_free_tearoffs( impl->tearoffs );
+         if (impl->content) IUIElement_Release( impl->content );
++        if (impl->focus_before) IUIElement_Release( &impl->focus_before->IUIElement_iface );
+         if (impl->presenter_style) IStyle_Release( impl->presenter_style );
+         event_list_clear( &impl->opening );
+         event_list_clear( &impl->opened );
+diff --git a/dlls/windows.ui.xaml/focus.c b/dlls/windows.ui.xaml/focus.c
+index 92674f3..7d7fe97 100644
+--- a/dlls/windows.ui.xaml/focus.c
++++ b/dlls/windows.ui.xaml/focus.c
+@@ -606,10 +606,16 @@ BOOL focus_move_xy( INT32 direction, FocusState state )
+     return ret;
+ }
+ 
++/* what Tab goes round in: the flyout the focus is in, or the page */
++static struct xaml_element *tab_root(void)
++{
++    struct xaml_element *flyout = window_flyout_of( focused );
++    return flyout ? flyout : window_input_root();
++}
++
+ BOOL focus_move( BOOL backwards, FocusState state )
+ {
+-    struct xaml_element *popup = window_popup_of( focused );   /* Tab stays in a flyout, round and round */
+-    struct xaml_element *target = find_tab_target( popup ? popup : window_input_root(), backwards );
++    struct xaml_element *target = find_tab_target( tab_root(), backwards );
+     FocusNavigationDirection direction = backwards ? FocusNavigationDirection_Previous : FocusNavigationDirection_Next;
+     BOOL ret;
+ 
+@@ -1311,7 +1317,7 @@ static struct xaml_element *find_direction( FocusNavigationDirection direction )
+ {
+     if (direction == FocusNavigationDirection_None) return NULL;
+     if (direction == FocusNavigationDirection_Next || direction == FocusNavigationDirection_Previous)
+-        return find_tab_target( window_input_root(), direction == FocusNavigationDirection_Previous );
++        return find_tab_target( tab_root(), direction == FocusNavigationDirection_Previous );
+     return find_xy_target( direction );
+ }
+ 
+diff --git a/dlls/windows.ui.xaml/generic.xaml b/dlls/windows.ui.xaml/generic.xaml
+index 0109229..ec3a944 100644
+--- a/dlls/windows.ui.xaml/generic.xaml
++++ b/dlls/windows.ui.xaml/generic.xaml
+@@ -4065,7 +4065,7 @@
+     <Style x:Key="CalendarViewDayItemRevealStyle" TargetType="CalendarViewDayItem"/>
+     <Style x:Key="EllipsisButtonRevealStyle" TargetType="Button"/>
+ 
+-    <!-- calendar.c writes the date in DateText and shows the calendar -->
++    <!-- pickers.c writes the parts in the TextBlocks and opens the flyout -->
+     <Style TargetType="DatePicker">
+         <Setter Property="FontFamily" Value="{ThemeResource ContentControlThemeFontFamily}"/>
+         <Setter Property="FontSize" Value="{ThemeResource ControlContentThemeFontSize}"/>
+@@ -4340,6 +4340,7 @@
+             </Setter.Value>
+         </Setter>
+     </Style>
++    <!-- calendar.c writes the date in DateText and shows the calendar -->
+     <Style TargetType="CalendarDatePicker">
+         <Setter Property="FontFamily" Value="{ThemeResource ContentControlThemeFontFamily}"/>
+         <Setter Property="FontSize" Value="14"/>
+diff --git a/dlls/windows.ui.xaml/hub.c b/dlls/windows.ui.xaml/hub.c
+index ff6eba5..4365df3 100644
+--- a/dlls/windows.ui.xaml/hub.c
++++ b/dlls/windows.ui.xaml/hub.c
+@@ -17,7 +17,6 @@
+  * Geoff Woollams, https://github.com/geoffwoollams/wine-pogue"
+  */
+ 
+-/* A CalendarView draws itself in the theme's CalendarView brushes, without a template: the month (or year, or decade)
+ /* A Hub's template has a ScrollViewer with a Panel, where its Sections go one after the other; a HubSection's has the
+  * HeaderButton and a ContentPresenter with its ContentTemplate. SectionsInView follows what the ScrollViewer shows, and
+  * a header that is interactive raises the Hub's SectionHeaderClick. */
+@@ -53,6 +52,7 @@ struct hub
+     struct xaml_element *element;
+     IInspectable *sections, *in_view, *headers;   /* the collections; referenced */
+     BOOL dirty;                            /* the panel's children aren't the sections */
++    BOOL headers_dirty;                    /* SectionHeaders aren't theirs */
+     BOOL placed;                           /* DefaultSectionIndex has been seen to */
+ };
+ 
+@@ -162,11 +162,12 @@ static void section_measure( struct xaml_element *element, struct layout_context
+     IInspectable *part;
+ 
+     section->base->measure( element, ctx, avail_width, avail_height, width, height );
+-    if (section->instance == element->template_instance) return;
++    part = element->template_instance ? template_find_name( element->template_instance, L"HeaderButton" ) : NULL;
++    if (section->instance == element->template_instance && same_element( part, (IInspectable *)section->button )) return;
+     section->instance = element->template_instance;
+     section_let_go( section );
+     if (!section->instance) return;
+-    if ((part = template_find_name( section->instance, L"HeaderButton" )) &&
++    if (part &&
+         SUCCEEDED(IInspectable_QueryInterface( part, &IID_IButtonBase, (void **)&section->button )) &&
+         FAILED(IButtonBase_add_Click( section->button, &section->click->IRoutedEventHandler_iface, &section->token )))
+     {
+@@ -186,7 +187,7 @@ static void section_property_changed( struct xaml_element *element, const WCHAR
+     if (wcscmp( name, L"Header" ) && wcscmp( name, L"IsHeaderInteractive" )) return;
+     section_update_header( section );
+     for (hub = element->parent; hub && hub->ops->measure != hub_measure; hub = hub->parent) ;
+-    if (hub) hub_from_element( hub )->dirty = TRUE;   /* SectionHeaders */
++    if (hub) hub_from_element( hub )->headers_dirty = TRUE;
+     window_invalidate();
+ }
+ 
+@@ -232,7 +233,7 @@ static IVector_IInspectable *vector_of( IInspectable *object ) { return (IVector
+ 
+ static void hub_sections_changed( void *owner, IInspectable *args )
+ {
+-    ((struct hub *)owner)->dirty = TRUE;
++    ((struct hub *)owner)->dirty = ((struct hub *)owner)->headers_dirty = TRUE;
+     window_invalidate();
+ }
+ 
+@@ -246,26 +247,45 @@ static struct xaml_element *hub_part( struct hub *hub, const WCHAR *name )
+     return element_from_object( part );
+ }
+ 
+-/* Panel's children are the sections, in their order, and SectionHeaders their headers */
++static BOOL vector_has( IInspectable *vector, IInspectable *object )
++{
++    UINT32 i;
++    for (i = 0; i < vector_size( vector ); i++) if (element_from_object( vector_get( vector, i ) ) == element_from_object( object )) return TRUE;
++    return FALSE;
++}
++
++/* SectionHeaders are the sections' headers, an empty string for none */
++static void hub_fill_headers( struct hub *hub )
++{
++    IPropertyValueStatics *statics = property_value_statics();
++    UINT32 i, count = vector_size( hub->sections );
++
++    hub->headers_dirty = FALSE;
++    IVector_IInspectable_Clear( vector_of( hub->headers ) );
++    for (i = 0; i < count; i++)
++    {
++        IInspectable *header = markup_get_generated( vector_get( hub->sections, i ), L"HubSection", L"Header" );
++        if (!header && statics) IPropertyValueStatics_CreateString( statics, NULL, &header );
++        IVector_IInspectable_Append( vector_of( hub->headers ), header );
++        if (header) IInspectable_Release( header );
++    }
++    if (statics) IPropertyValueStatics_Release( statics );
++}
++
++/* Panel's children are the sections, in their order */
+ static void hub_fill_panel( struct hub *hub )
+ {
+     BOOL vertical = !number_of( hub->element, L"Hub", L"Orientation", 1 );
+     struct xaml_element *panel = hub_part( hub, L"Panel" ), *viewer = hub_part( hub, L"ScrollViewer" );
+-    UINT32 i, count = vector_size( hub->sections );
++    UINT32 i, k, count = vector_size( hub->sections );
+     IVector_UIElement *children = NULL;
+     IScrollViewer *scroll;
+     IStackPanel *stack;
+     IPanel *base;
+ 
++    if (hub->headers_dirty) hub_fill_headers( hub );
+     if (!panel || !hub->dirty) return;
+     hub->dirty = FALSE;
+-    IVector_IInspectable_Clear( vector_of( hub->headers ) );
+-    for (i = 0; i < count; i++)
+-    {
+-        IInspectable *header = markup_get_generated( vector_get( hub->sections, i ), L"HubSection", L"Header" );
+-        IVector_IInspectable_Append( vector_of( hub->headers ), header );
+-        if (header) IInspectable_Release( header );
+-    }
+     if (SUCCEEDED(IInspectable_QueryInterface( panel->outer, &IID_IStackPanel, (void **)&stack )))
+     {
+         IStackPanel_put_Orientation( stack, vertical ? Orientation_Vertical : Orientation_Horizontal );
+@@ -283,14 +303,33 @@ static void hub_fill_panel( struct hub *hub )
+     IPanel_get_Children( base, &children );
+     IPanel_Release( base );
+     if (!children) return;
+-    IVector_UIElement_Clear( children );
+-    for (i = 0; i < count; i++)
++    /* the ones that stay aren't touched: they keep the focus */
++    for (i = k = 0; i < count; i++)
+     {
+-        IUIElement *child;
++        IUIElement *child, *present = NULL;
++        UINT32 at, size = 0;
++        boolean found = FALSE;
++
+         if (FAILED(IInspectable_QueryInterface( vector_get( hub->sections, i ), &IID_IUIElement, (void **)&child ))) continue;
+-        IVector_UIElement_Append( children, child );
++        IVector_UIElement_get_Size( children, &size );
++        while (k < size && SUCCEEDED(IVector_UIElement_GetAt( children, k, &present )) && present != child &&
++               !vector_has( hub->sections, (IInspectable *)present ))
++        {
++            IUIElement_Release( present );
++            present = NULL;
++            IVector_UIElement_RemoveAt( children, k );
++            size--;
++        }
++        if (present != child)
++        {
++            if (SUCCEEDED(IVector_UIElement_IndexOf( children, child, &at, &found )) && found) IVector_UIElement_RemoveAt( children, at );
++            IVector_UIElement_InsertAt( children, k, child );
++        }
++        if (present) IUIElement_Release( present );
+         IUIElement_Release( child );
++        k++;
+     }
++    for (i = 0; SUCCEEDED(IVector_UIElement_get_Size( children, &i )) && i > k; ) IVector_UIElement_RemoveAtEnd( children );
+     IVector_UIElement_Release( children );
+ }
+ 
+@@ -330,13 +369,6 @@ static BOOL section_visible( IInspectable *object, const struct layout_rect *vie
+            b->y < view->y + view->height - 0.5f && b->y + b->height > view->y + 0.5f;
+ }
+ 
+-static BOOL vector_has( IInspectable *vector, IInspectable *object )
+-{
+-    UINT32 i;
+-    for (i = 0; i < vector_size( vector ); i++) if (element_from_object( vector_get( vector, i ) ) == element_from_object( object )) return TRUE;
+-    return FALSE;
+-}
+-
+ static BOOL hub_view_changed( struct hub *hub )
+ {
+     UINT32 i, count = vector_size( hub->sections ), seen = 0;
+@@ -488,7 +520,7 @@ void hub_attach( struct xaml_element *element )
+         return;
+     }
+     hub->element = element;
+-    hub->dirty = TRUE;
++    hub->dirty = hub->headers_dirty = TRUE;
+     hub->base = element->ops;
+     hub->ops = *element->ops;
+     hub->ops.measure = hub_measure;
+diff --git a/dlls/windows.ui.xaml/members.c b/dlls/windows.ui.xaml/members.c
+index 05c38ff..222f10e 100644
+--- a/dlls/windows.ui.xaml/members.c
++++ b/dlls/windows.ui.xaml/members.c
+@@ -418,8 +418,11 @@ static HRESULT WINAPI done_info_Cancel( IAsyncInfo *iface )
+ 
+     if (impl->status != Started) return S_OK;
+     done_AddRef( &impl->vtbl );
+-    operation_finish( impl, Canceled );
++    /* what it waits for ends first: the handler may let that go */
++    impl->status = Canceled;
++    impl->cancel = NULL;
+     if (cancel) cancel( arg );
++    operation_finish( impl, Canceled );
+     done_Release( &impl->vtbl );
+     return S_OK;
+ }
+diff --git a/dlls/windows.ui.xaml/pickers.c b/dlls/windows.ui.xaml/pickers.c
+index 55f2c9c..1e17784 100644
+--- a/dlls/windows.ui.xaml/pickers.c
++++ b/dlls/windows.ui.xaml/pickers.c
+@@ -17,7 +17,6 @@
+  * Geoff Woollams, https://github.com/geoffwoollams/wine-pogue"
+  */
+ 
+-/* A CalendarView draws itself in the theme's CalendarView brushes, without a template: the month (or year, or decade)
+ /* A DatePicker and a TimePicker have a template with a FlyoutButton and a TextBlock for each part of the date or time.
+  * The button opens a flyout with a wheels control: a column for each part, its chosen value in the highlighted row in
+  * the middle, and a button to accept and one to dismiss. It draws itself, without a template. The two flyout classes
+@@ -65,8 +64,8 @@ struct wheels
+     BOOL time;
+     struct layout_of_parts layout;
+     HSTRING formats[3];                    /* by enum part: of the day, month and year */
+-    INT64 day;
+-    INT32 minutes;
++    INT64 day, start_day, start;           /* what was chosen; what it showed at first, and the value that was of */
++    INT32 minutes, start_minutes;
+     UINT32 column;                         /* the one the keys move */
+     int hover, hover_column, pressed, wheel;
+     BOOL dragged;
+@@ -96,7 +95,8 @@ struct picker
+     IButtonBase *button;                   /* the template's, while it is listened to */
+     struct template_instance *instance;    /* the one it is of */
+     INT64 value;                           /* as last told of; NOTHING for none */
+-    BOOL setting;
++    BOOL setting, corrected;               /* its value is being stored; and a handler of that stored another */
++    INT64 correction;
+ };
+ 
+ #define NOTHING _I64_MIN
+@@ -413,11 +413,14 @@ static int wheels_hit( struct wheels *wheels, float x, float y, UINT32 *column,
+ 
+ static void wheels_accept( struct wheels *wheels )
+ {
+-    INT64 ticks = wheels->time ? wheels->minutes * TICKS_PER_MINUTE : calendar_ticks( wheels->day ), old;
++    INT64 old, ticks = wheels->time ? wheels->minutes * TICKS_PER_MINUTE : calendar_ticks( wheels->day );
+     const WCHAR *owner = wheels->time ? L"TimePickerFlyout" : L"DatePickerFlyout";
+     IInspectable *flyout, *args, *value;
+     IFlyoutBase *base;
+ 
++    /* nothing was chosen: the value is what it was, with its time of day or seconds */
++    if (wheels->start != NOTHING && (wheels->time ? wheels->minutes == wheels->start_minutes : wheels->day == wheels->start_day))
++        ticks = wheels->start;
+     if (wheels->picker)
+     {
+         picker_picked( wheels->picker, ticks );
+@@ -672,8 +675,14 @@ static BOOL wheels_key( struct xaml_element *element, BOOL down, WPARAM vk )
+     case VK_PRIOR: case VK_NEXT: if (down) wheels_move( wheels, wheels->column, vk == VK_PRIOR ? -ROWS / 2 : ROWS / 2, TRUE ); break;
+     case VK_HOME: if (down) wheels_move( wheels, wheels->column, -index, TRUE ); break;
+     case VK_END: if (down) wheels_move( wheels, wheels->column, count - 1 - index, TRUE ); break;
+-    case VK_LEFT: if (down && wheels->column) wheels->column--; break;
+-    case VK_RIGHT: if (down && wheels->column + 1 < wheels->layout.count) wheels->column++; break;
++    case VK_LEFT:
++        if (down && wheels->column) wheels->column--;
++        if (down) focus_set( element, FocusState_Keyboard );   /* which shows the column */
++        break;
++    case VK_RIGHT:
++        if (down && wheels->column + 1 < wheels->layout.count) wheels->column++;
++        if (down) focus_set( element, FocusState_Keyboard );
++        break;
+     case VK_RETURN: case VK_SPACE:
+         if (!down) break;
+         object = element->outer;
+@@ -696,6 +705,7 @@ BOOL picker_tab( struct xaml_element *element )
+     wheels = wheels_from_element( element );
+     if (wheels->layout.count < 2) return FALSE;
+     wheels->column = (wheels->column + (GetKeyState( VK_SHIFT ) < 0 ? wheels->layout.count - 1 : 1)) % wheels->layout.count;
++    focus_set( element, FocusState_Keyboard );
+     window_invalidate_render();
+     return TRUE;
+ }
+@@ -742,6 +752,12 @@ static struct wheels *wheels_create( IInspectable *object, const WCHAR *owner, B
+         wheels->minutes -= wheels->minutes % 60 % wheels->layout.increment;
+     }
+     else wheels->day = day_in_range( &wheels->layout, ticks == NOTHING ? calendar_today() : calendar_day( ticks ) );
++    wheels->start_day = wheels->day;
++    wheels->start_minutes = wheels->minutes;
++    /* one the wheels can't show, of a year or a minute they don't have, is another once accepted */
++    if (ticks == NOTHING || (time ? ticks < 0 || ticks / TICKS_PER_MINUTE != wheels->minutes : calendar_day( ticks ) != wheels->day))
++        wheels->start = NOTHING;
++    else wheels->start = ticks;
+     wheels->base = element->ops;
+     wheels->ops = *element->ops;
+     wheels->ops.measure = wheels_measure;
+@@ -765,7 +781,8 @@ static struct wheels *wheels_create( IInspectable *object, const WCHAR *owner, B
+ 
+ /* ---- DatePickerFlyout and TimePickerFlyout ---- */
+ 
+-static IInspectable *showing_operation;    /* ShowAtAsync's, for the wheels its flyout makes */
++/* ShowAtAsync's operation, for the wheels its flyout makes. A handler of Opening may show another flyout meanwhile. */
++static struct { IInspectable *flyout, *operation; } showing;
+ 
+ void picker_flyout_defaults( IInspectable *flyout, BOOL time )
+ {
+@@ -778,6 +795,23 @@ void picker_flyout_defaults( IInspectable *flyout, BOOL time )
+     else store_ticks( flyout, owner, L"Date", FALSE, calendar_ticks( calendar_today() ) );
+ }
+ 
++static BOOL same_flyout( IInspectable *a, IInspectable *b )
++{
++    IUnknown *x, *y;
++    BOOL ret;
++
++    if (FAILED(IInspectable_QueryInterface( a, &IID_IUnknown, (void **)&x ))) return FALSE;
++    if (FAILED(IInspectable_QueryInterface( b, &IID_IUnknown, (void **)&y )))
++    {
++        IUnknown_Release( x );
++        return FALSE;
++    }
++    ret = x == y;
++    IUnknown_Release( x );
++    IUnknown_Release( y );
++    return ret;
++}
++
+ /* flyout.c: what such a flyout shows, made each time it opens */
+ IUIElement *picker_flyout_content( IInspectable *flyout, BOOL time )
+ {
+@@ -790,8 +824,11 @@ IUIElement *picker_flyout_content( IInspectable *flyout, BOOL time )
+     if (!get_ticks( flyout, owner, time ? L"Time" : L"Date", &ticks )) ticks = NOTHING;
+     if (!(wheels = wheels_create( flyout, owner, time, ticks, &object ))) return NULL;
+     wheels->flyout = flyout;
+-    wheels->operation = showing_operation;
+-    showing_operation = NULL;
++    if (showing.operation && same_flyout( showing.flyout, flyout ))
++    {
++        wheels->operation = showing.operation;
++        showing.operation = NULL;
++    }
+     IInspectable_QueryInterface( object, &IID_IUIElement, (void **)&content );
+     IInspectable_Release( object );
+     return content;
+@@ -836,14 +873,19 @@ HRESULT picker_flyout_show( IInspectable *flyout, IInspectable *target, const GU
+     }
+     if (SUCCEEDED(hr = async_operation_create( iid, hide_flyout, flyout, result )))
+     {
+-        IInspectable_AddRef( (showing_operation = *result) );
++        IInspectable *outer_flyout = showing.flyout, *outer_operation = showing.operation, *left;
++
++        IInspectable_AddRef( (showing.operation = *result) );
++        showing.flyout = flyout;
+         hr = IFlyoutBase_ShowAt( base, fe );
+-        if (showing_operation)
++        left = showing.operation;
++        showing.flyout = outer_flyout;
++        showing.operation = outer_operation;
++        if (left)
+         {
+             /* it was open already, or can't be shown */
+-            async_operation_complete( showing_operation, NULL );
+-            IInspectable_Release( showing_operation );
+-            showing_operation = NULL;
++            async_operation_complete( left, NULL );
++            IInspectable_Release( left );
+         }
+         if (FAILED(hr))
+         {
+@@ -939,7 +981,10 @@ static void picker_open( struct picker *picker )
+             IFrameworkElement_Release( fe );
+         }
+         if (FAILED(hr)) picker_let_go_flyout( picker );
+-        else if (picker->wheels) focus_set( picker->wheels->element, FocusState_Programmatic );
++        /* the wheels show which column the keys move when it was a key that opened them */
++        else if (picker->wheels)
++            focus_set( picker->wheels->element, picker->button && element_from_object( (IInspectable *)picker->button ) == focus_get() &&
++                       element_focus_state( focus_get() ) == FocusState_Keyboard ? FocusState_Keyboard : FocusState_Programmatic );
+         IInspectable_Release( content );
+     }
+     IInspectable_Release( object );
+@@ -1078,14 +1123,33 @@ static void picker_update_text( struct picker *picker )
+     }
+ }
+ 
++/* the same element, whatever the interfaces (or both NULL) */
++BOOL same_element( IInspectable *a, IInspectable *b )
++{
++    struct xaml_element *element = a ? element_from_object( a ) : NULL;
++    return a == b || (element && b && element == element_from_object( b ));
++}
++
++static void picker_update_header( struct picker *picker )
++{
++    IInspectable *part, *header;
++
++    if (!picker->element->template_instance) return;
++    header = markup_get_generated( picker->element->outer, picker->owner, L"Header" );
++    if ((part = template_find_name( picker->element->template_instance, L"HeaderContentPresenter" )) && element_from_object( part ))
++        IUIElement_put_Visibility( &element_from_object( part )->IUIElement_iface, header ? Visibility_Visible : Visibility_Collapsed );
++    if (header) IInspectable_Release( header );
++}
++
+ static void picker_measure( struct xaml_element *element, struct layout_context *ctx, float avail_width, float avail_height,
+                             float *width, float *height )
+ {
+     struct picker *picker = picker_from_element( element );
+-    IInspectable *part, *header;
++    IInspectable *part;
+ 
+     picker->base->measure( element, ctx, avail_width, avail_height, width, height );
+-    if (picker->instance == element->template_instance) return;
++    part = element->template_instance ? template_find_name( element->template_instance, L"FlyoutButton" ) : NULL;
++    if (picker->instance == element->template_instance && same_element( part, (IInspectable *)picker->button )) return;
+     /* its template was made just now */
+     picker->instance = element->template_instance;
+     if (picker->button)
+@@ -1095,13 +1159,9 @@ static void picker_measure( struct xaml_element *element, struct layout_context
+         picker->button = NULL;
+     }
+     if (!picker->instance) return;
+-    if ((part = template_find_name( picker->instance, L"FlyoutButton" )) &&
+-        SUCCEEDED(IInspectable_QueryInterface( part, &IID_IButtonBase, (void **)&picker->button )))
++    if (part && SUCCEEDED(IInspectable_QueryInterface( part, &IID_IButtonBase, (void **)&picker->button )))
+         IButtonBase_add_Click( picker->button, (IRoutedEventHandler *)picker->click, &picker->click_token );
+-    header = markup_get_generated( element->outer, picker->owner, L"Header" );
+-    if ((part = template_find_name( picker->instance, L"HeaderContentPresenter" )) && element_from_object( part ))
+-        IUIElement_put_Visibility( &element_from_object( part )->IUIElement_iface, header ? Visibility_Visible : Visibility_Collapsed );
+-    if (header) IInspectable_Release( header );
++    picker_update_header( picker );
+     picker_update_text( picker );
+     picker->base->measure( element, ctx, avail_width, avail_height, width, height );
+ }
+@@ -1118,16 +1178,24 @@ static void picker_set_value( struct picker *picker, INT64 ticks )
+ 
+     picker->value = ticks;
+     picker->setting = TRUE;
+-    for (i = 0; i < 2; i++)
++    picker->corrected = FALSE;
++    for (i = 0; i < 2 && !picker->corrected; i++)
+     {
+         const WCHAR *name = i ? selected : plain;
+ 
+         value = box_value( picker->time, i ? ticks : after );
+         if ((dp = dp_builtin( picker->owner, name ))) dp_set_value( &element->IDependencyObject_iface, dp, value );
+-        markup_set_generated( element->outer, picker->owner, name, value );
++        if (!picker->corrected) markup_set_generated( element->outer, picker->owner, name, value );
+         if (value) IInspectable_Release( value );
+     }
+     picker->setting = FALSE;
++    if (picker->corrected)
++    {
++        /* the app's callback has set it to something else: that is the value, and the one change to tell of */
++        picker->value = old;
++        picker_set_value( picker, picker->correction );
++        return;
++    }
+     picker_update_text( picker );
+     window_invalidate();
+     if (old == ticks) return;
+@@ -1173,13 +1241,14 @@ static void picker_property_changed( struct xaml_element *element, const WCHAR *
+     INT64 ticks, day;
+ 
+     if (picker->base->property_changed) picker->base->property_changed( element, name, old_value, value );
+-    if (picker->setting) return;
+     plain = !wcscmp( name, picker->time ? L"Time" : L"Date" );
+     selected = !wcscmp( name, picker->time ? L"SelectedTime" : L"SelectedDate" );
+     if (!plain && !selected)
+     {
++        if (picker->setting) return;
+         /* the look of the parts, and the header */
+-        picker_update_text( picker );
++        if (!wcscmp( name, L"Header" )) picker_update_header( picker );
++        else picker_update_text( picker );
+         window_invalidate();
+         return;
+     }
+@@ -1195,7 +1264,12 @@ static void picker_property_changed( struct xaml_element *element, const WCHAR *
+             if (day_in_range( &layout, day ) != day) ticks = calendar_ticks( day_in_range( &layout, day ) );
+         }
+     }
+-    picker_set_value( picker, ticks );
++    if (!picker->setting) picker_set_value( picker, ticks );
++    else if (picker->owner && ticks != picker->value)
++    {
++        picker->corrected = TRUE;
++        picker->correction = ticks;
++    }
+ }
+ 
+ static void picker_destroy( struct xaml_element *element )
+diff --git a/dlls/windows.ui.xaml/pointer.c b/dlls/windows.ui.xaml/pointer.c
+index 80ceb4a..82ecc1f 100644
+--- a/dlls/windows.ui.xaml/pointer.c
++++ b/dlls/windows.ui.xaml/pointer.c
+@@ -830,20 +830,54 @@ static BOOL is_ancestor_or_self( struct xaml_element *ancestor, struct xaml_elem
+     return FALSE;
+ }
+ 
+-/* PointerExited for the elements left (inside out), PointerEntered for the ones come into (outside in) */
+-static void update_hover( struct xaml_element *target, const struct pointer_state *state )
++/* PointerExited for an element and those around it, inside out, but not for the ones stay is in. A handler may take any of
++ * them away. */
++static void raise_left( struct xaml_element *element, struct xaml_element *stay, const struct pointer_state *state )
++{
++    struct xaml_element *parent;
++
++    if (element) IUIElement_AddRef( &element->IUIElement_iface );
++    if (stay) IUIElement_AddRef( &stay->IUIElement_iface );
++    for (; element; element = parent)
++    {
++        if ((parent = element->parent)) IUIElement_AddRef( &parent->IUIElement_iface );
++        if (!is_ancestor_or_self( element, stay )) raise_one( element, EV_EXITED, state );
++        IUIElement_Release( &element->IUIElement_iface );
++    }
++    if (stay) IUIElement_Release( &stay->IUIElement_iface );
++}
++
++/* PointerEntered for those around an element and itself, outside in, but not for the ones old is in */
++static void raise_come( struct xaml_element *element, struct xaml_element *old, const struct pointer_state *state )
+ {
+-    struct xaml_element *element, *old = hover, *path[64];
++    struct xaml_element *path[64];
+     UINT32 count = 0;
+ 
++    for (; element && count < ARRAY_SIZE(path); element = element->parent)
++    {
++        if (is_ancestor_or_self( element, old )) continue;
++        IUIElement_AddRef( &element->IUIElement_iface );
++        path[count++] = element;
++    }
++    while (count)
++    {
++        raise_one( path[--count], EV_ENTERED, state );
++        IUIElement_Release( &path[count]->IUIElement_iface );
++    }
++}
++
++/* PointerExited for the elements left, PointerEntered for the ones come into */
++static void update_hover( struct xaml_element *target, const struct pointer_state *state )
++{
++    struct xaml_element *old = hover;
++
+     if (target == old) return;
+     if (old) IUIElement_AddRef( &old->IUIElement_iface );
++    if (target) IUIElement_AddRef( &target->IUIElement_iface );
+     set_ref( &hover, target );
+-    for (element = old; element; element = element->parent)
+-        if (!is_ancestor_or_self( element, target )) raise_one( element, EV_EXITED, state );
+-    for (element = target; element && count < ARRAY_SIZE(path); element = element->parent)
+-        if (!is_ancestor_or_self( element, old )) path[count++] = element;
+-    while (count) raise_one( path[--count], EV_ENTERED, state );
++    raise_left( old, target, state );
++    raise_come( target, old, state );
++    if (target) IUIElement_Release( &target->IUIElement_iface );
+     if (old) IUIElement_Release( &old->IUIElement_iface );
+ }
+ 
+@@ -1033,20 +1067,6 @@ static void contact_free( struct contact *c )
+     c->used = FALSE;
+ }
+ 
+-/* PointerExited for all a finger is over; a handler may remove any of them */
+-static void contact_left( struct contact *c, struct pointer_state *state )
+-{
+-    struct xaml_element *element = c->over, *parent;
+-
+-    if (element) IUIElement_AddRef( &element->IUIElement_iface );
+-    for (; element; element = parent)
+-    {
+-        if ((parent = element->parent)) IUIElement_AddRef( &parent->IUIElement_iface );
+-        raise_one( element, EV_EXITED, state );
+-        IUIElement_Release( &element->IUIElement_iface );
+-    }
+-}
+-
+ /* a WM_POINTERDOWN, WM_POINTERUPDATE or WM_POINTERUP of a touch contact that isn't the primary one, with the deepest
+  * element at its position: PointerEntered and PointerPressed as it touches, PointerMoved, and PointerReleased then
+  * PointerExited as it lifts, as Windows raises them for each finger */
+@@ -1054,7 +1074,7 @@ void pointer_contact( struct xaml_element *target, UINT msg, UINT32 id, INT32 de
+ {
+     struct pointer_state state = { .x = x, .y = y, .timestamp = timestamp_now(), .id = id, .device = device };
+     struct contact *c = contact_find( id, msg == WM_POINTERDOWN );
+-    struct xaml_element *route, *element;
++    struct xaml_element *route;
+ 
+     if (!c) return;
+     state.frame = next_frame( state.timestamp );
+@@ -1069,15 +1089,10 @@ void pointer_contact( struct xaml_element *target, UINT msg, UINT32 id, INT32 de
+         struct xaml_element *old = c->over;
+         if (old) IUIElement_AddRef( &old->IUIElement_iface );
+         set_ref( &c->over, target );
+-        for (element = old; element; element = element->parent)
+-            if (!is_ancestor_or_self( element, target )) raise_one( element, EV_EXITED, &state );
+-        {
+-            struct xaml_element *path[64];
+-            UINT32 count = 0;
+-            for (element = target; element && count < ARRAY_SIZE(path); element = element->parent)
+-                if (!is_ancestor_or_self( element, old )) path[count++] = element;
+-            while (count) raise_one( path[--count], EV_ENTERED, &state );
+-        }
++        if (target) IUIElement_AddRef( &target->IUIElement_iface );
++        raise_left( old, target, &state );
++        raise_come( target, old, &state );
++        if (target) IUIElement_Release( &target->IUIElement_iface );
+         if (old) IUIElement_Release( &old->IUIElement_iface );
+     }
+     route = c->captured ? c->captured : target;
+@@ -1095,7 +1110,7 @@ void pointer_contact( struct xaml_element *target, UINT msg, UINT32 id, INT32 de
+             raise_routed( lost, EV_CAPTURE_LOST, &state );
+             IUIElement_Release( &lost->IUIElement_iface );
+         }
+-        contact_left( c, &state );
++        raise_left( c->over, NULL, &state );
+         contact_free( c );
+         break;
+     }
+@@ -1136,7 +1151,7 @@ void pointer_cancel_all( void )
+         state.primary = FALSE;
+         if (c->captured || c->over) raise_routed( c->captured ? c->captured : c->over, EV_CANCELED, &state );
+         contact_release_capture( c );
+-        contact_left( c, &state );
++        raise_left( c->over, NULL, &state );
+         contact_free( c );
+     }
+ }
+diff --git a/dlls/windows.ui.xaml/private.h b/dlls/windows.ui.xaml/private.h
+index ebacf49..b3be1e9 100644
+--- a/dlls/windows.ui.xaml/private.h
++++ b/dlls/windows.ui.xaml/private.h
+@@ -785,7 +785,7 @@ void composition_frame(void);
+ BOOL composition_wants_frames(void);
+ void window_frame_timer( BOOL on );
+ /* drawn over the content until hidden; a modal popup gets all the input, others what they cover */
+-struct xaml_element *window_popup_of( struct xaml_element *element );
++struct xaml_element *window_flyout_of( struct xaml_element *element );
+ BOOL window_popup_show( struct xaml_element *popup, BOOL modal );
+ void window_popup_hide( struct xaml_element *popup );
+ 
+@@ -1261,6 +1261,7 @@ IInspectable *control_theme_resource( struct xaml_element *element, const WCHAR
+ void control_draw_text( struct layout_context *ctx, const WCHAR *str, double size, UINT16 weight, const struct layout_rect *rect,
+                         BOOL left, Color color );
+ void picker_attach( struct xaml_element *element, BOOL time );   /* pickers.c: a DatePicker, a TimePicker */
++BOOL same_element( IInspectable *a, IInspectable *b );
+ BOOL picker_tab( struct xaml_element *element );
+ void picker_flyout_defaults( IInspectable *flyout, BOOL time );
+ IUIElement *picker_flyout_content( IInspectable *flyout, BOOL time );
+diff --git a/dlls/windows.ui.xaml/svg.c b/dlls/windows.ui.xaml/svg.c
+index 725ca24..0d2498c 100644
+--- a/dlls/windows.ui.xaml/svg.c
++++ b/dlls/windows.ui.xaml/svg.c
+@@ -39,6 +39,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(xaml);
+ #define MAX_DEPTH 64          /* of elements in elements, and of use, masks and gradients naming each other */
+ #define MAX_POINTS 2000000    /* of one shape */
+ #define MAX_DASHES 100000     /* in one line */
++#define MAX_LAYERED 0x100000000 /* pixels of layers in one picture, some seconds of work */
+ #define MAX_DRAWN 200000      /* elements drawn, as uses of uses multiply */
+ 
+ struct attribute { char *name, *value; };
+@@ -57,6 +58,7 @@ struct svg
+     double x, y, width, height;           /* the viewBox */
+     double natural_width, natural_height;
+     UINT32 *drawn;                        /* while it is drawn: how many elements were */
++    UINT64 *layered;                      /* and how many pixels their layers have had */
+ };
+ 
+ /* ---- the text ---- */
+@@ -1534,6 +1536,12 @@ static void draw_content( const struct svg *svg, const struct node *node, struct
+         WARN( "%s isn't drawn.\n", debugstr_a(name) );
+ }
+ 
++static BOOL is_none( const char *paint )
++{
++    while (paint && is_space( *paint )) paint++;
++    return paint && !strncmp( paint, "none", 4 );
++}
++
+ static void draw_node( const struct svg *svg, const struct node *node, struct layer *layer, const struct state *outer, UINT32 depth )
+ {
+     const char *display = attr( node, "display" ), *text;
+@@ -1549,8 +1557,14 @@ static void draw_node( const struct svg *svg, const struct node *node, struct la
+     opacity = min( max( length_attr( node, "opacity", 1, 1 ), 0.0 ), 1.0 );
+     if ((mask = find_url( svg, attr( node, "mask" ), NULL )) && strcmp( mask->name, "mask" )) mask = NULL;
+     if ((clip = find_url( svg, attr( node, "clip-path" ), NULL )) && strcmp( clip->name, "clipPath" )) clip = NULL;
+-    /* a layer is as much work as its size */
+-    if (opacity != 1 || mask || clip) *svg->drawn += layer->width * layer->height / 4096;
++    /* a shape with a fill or a stroke alone, the most common, needs no layer for its opacity */
++    if (!node->child && !mask && !clip && strcmp( node->name, "use" ) && (is_none( state.fill ) || !state.stroke || is_none( state.stroke )))
++    {
++        state.fill_opacity *= opacity;
++        state.stroke_opacity *= opacity;
++        opacity = 1;
++    }
++    if ((opacity != 1 || mask || clip) && (*svg->layered += (UINT64)layer->width * layer->height) > MAX_LAYERED) return;
+     if ((opacity == 1 && !mask && !clip) || !layer_create( &own, layer->width, layer->height ))
+     {
+         draw_content( svg, node, layer, &state, depth );
+@@ -1633,6 +1647,7 @@ void svg_size( const struct svg *svg, double *width, double *height )
+ BYTE *svg_draw( struct svg *svg, UINT32 width, UINT32 height )
+ {
+     UINT32 drawn = 0;
++    UINT64 layered = 0;
+     double box[4] = { svg->x, svg->y, svg->width, svg->height };
+     struct state state;
+     struct layer layer;
+@@ -1651,7 +1666,9 @@ BYTE *svg_draw( struct svg *svg, UINT32 width, UINT32 height )
+     state.pen.miter = 4;
+     read_state( svg, svg->root, &state );
+     svg->drawn = &drawn;
++    svg->layered = &layered;
+     draw_children( svg, svg->root, &layer, &state, 0 );
+     svg->drawn = NULL;
++    svg->layered = NULL;
+     return layer.bits;
+ }
+diff --git a/dlls/windows.ui.xaml/window.c b/dlls/windows.ui.xaml/window.c
+index fc4c2c3..6b45408 100644
+--- a/dlls/windows.ui.xaml/window.c
++++ b/dlls/windows.ui.xaml/window.c
+@@ -173,15 +173,15 @@ struct xaml_element *window_input_root(void)
+     return window_content_element();
+ }
+ 
+-/* the open popup an element is in, or NULL */
+-struct xaml_element *window_popup_of( struct xaml_element *element )
++/* the open flyout or menu an element is in, or NULL */
++struct xaml_element *window_flyout_of( struct xaml_element *element )
+ {
+     UINT32 i;
+ 
+     if (!current_window || !element) return NULL;
+     while (element->parent) element = element->parent;
+     for (i = 0; i < current_window->popup_count; i++)
+-        if (current_window->popups[i] == element) return element;
++        if (current_window->popups[i] == element && !wcscmp( element->class_name, L"Windows.UI.Xaml.Controls.FlyoutPresenter" )) return element;
+     return NULL;
+ }
+ 

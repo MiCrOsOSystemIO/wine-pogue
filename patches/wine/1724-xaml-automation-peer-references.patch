@@ -1,0 +1,26 @@
+Subject: windows.ui.xaml: automation peers count their interfaces on the app's object.
+
+An interface asked of the peer inside an app's own peer class was counted on the peer and released from the app's
+object, so each one took a reference too many away and the object was freed while it was in use.
+
+diff --git a/dlls/windows.ui.xaml/peer.c b/dlls/windows.ui.xaml/peer.c
+index 8110e23..73e6a11 100644
+--- a/dlls/windows.ui.xaml/peer.c
++++ b/dlls/windows.ui.xaml/peer.c
+@@ -68,14 +68,14 @@ static HRESULT peer_query( struct peer *impl, REFIID iid, void **out )
+     if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) || IsEqualGUID( iid, &IID_IAgileObject ))
+     {
+         *out = &impl->ifaces[PEER];
+-        InterlockedIncrement( &impl->ref );
++        IInspectable_AddRef( (IInspectable *)*out );
+         return S_OK;
+     }
+     for (i = 0; i < PEER_COUNT; i++)
+     {
+         if (!IsEqualGUID( iid, peer_iids[i] )) continue;
+         *out = &impl->ifaces[i];
+-        InterlockedIncrement( &impl->ref );
++        IInspectable_AddRef( (IInspectable *)*out );   /* the app's object's, when the peer is part of one */
+         return S_OK;
+     }
+     if (impl->dobj) return IInspectable_QueryInterface( impl->dobj, iid, out );   /* IDependencyObject, ... */
