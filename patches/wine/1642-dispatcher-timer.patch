@@ -1,0 +1,71 @@
+Subject: coremessaging, dcomp: A timer's handlers may stop and release it.
+
+A repeating timer had no reference of its own while its handlers ran. A window's background colour is looked up in the
+registry once a second, not for each frame.
+
+diff --git a/dlls/coremessaging/queue.c b/dlls/coremessaging/queue.c
+--- a/dlls/coremessaging/queue.c
++++ b/dlls/coremessaging/queue.c
+@@ -83,13 +83,14 @@
+     struct queue_handler *ticks;
+     UINT32 count, i;
+ 
+-    if (!timer->repeating)
++    /* a handler may add or remove handlers, stop or start the timer, or release it: call a copy, with a reference */
++    if (timer->repeating) IDispatcherQueueTimer_AddRef( &timer->IDispatcherQueueTimer_iface );
++    else
+     {
++        /* it stops here: the reference Start took is this call's now */
+         KillTimer( timer->queue->hwnd, (UINT_PTR)timer );
+         timer->running = FALSE;
+     }
+-    /* a handler may add or remove handlers, or release the timer: call a copy */
+-    IDispatcherQueueTimer_AddRef( &timer->IDispatcherQueueTimer_iface );
+     count = timer->tick_count;
+     if (count && (ticks = malloc( count * sizeof(*ticks) )))
+     {
+diff --git a/dlls/dcomp/render.c b/dlls/dcomp/render.c
+--- a/dlls/dcomp/render.c
++++ b/dlls/dcomp/render.c
+@@ -67,6 +67,9 @@
+     ID3D11BlendState *blend;
+     ID3D11RasterizerState *rasterizer;
+     BOOL warned_content;
++    int content_site;                   /* the window is one by its class: 0 not looked yet, 1 yes, -1 no */
++    DWORD light;                        /* the apps' theme, as last read */
++    ULONGLONG light_time;               /* when, 0: not yet */
+ };
+ 
+ struct draw_constants
+@@ -647,14 +650,26 @@
+ static void compositor_backdrop( struct compositor *compositor, float color[4] )
+ {
+     DWORD light = 1, size = sizeof(light);
++    ULONGLONG now;
+     WCHAR name[64];
+ 
+-    if (!GetClassNameW( compositor->hwnd, name, ARRAY_SIZE(name) )) return;
+-    if (wcscmp( name, L"Microsoft.UI.Content.DesktopChildSiteBridge" ) &&
++    if (!compositor->content_site)
++    {
++        if (!GetClassNameW( compositor->hwnd, name, ARRAY_SIZE(name) )) return;
++        compositor->content_site = wcscmp( name, L"Microsoft.UI.Content.DesktopChildSiteBridge" ) ? -1 : 1;
++    }
++    if (compositor->content_site < 0 &&
+         !FindWindowExW( compositor->hwnd, NULL, L"Microsoft.UI.Content.DesktopChildSiteBridge", NULL )) return;
+-    RegGetValueW( HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+-                  L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &light, &size );
+-    color[0] = color[1] = color[2] = light ? 0xf3 / 255.0f : 0x20 / 255.0f;
++    /* the registry is read once a second, not for each frame */
++    now = GetTickCount64();
++    if (!compositor->light_time || now - compositor->light_time >= 1000)
++    {
++        RegGetValueW( HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
++                      L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &light, &size );
++        compositor->light = light;
++        compositor->light_time = now;
++    }
++    color[0] = color[1] = color[2] = compositor->light ? 0xf3 / 255.0f : 0x20 / 255.0f;
+     color[3] = 1.0f;
+ }
+ 
