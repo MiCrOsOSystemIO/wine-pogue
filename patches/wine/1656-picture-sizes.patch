@@ -1,0 +1,92 @@
+Subject: twinapi.appcore, xgameruntime, windows.media.mediacontrol: Large pictures, saves and handlers.
+
+A picture whose size doesn't fit in 32 bits is refused. A save is on the disk before it takes the place of the old one.
+Handlers of the media controls are added and removed under the lock they are called from. In the web engine, a sandboxed
+frame is nobody's, whatever its address, when it asks for one of the app's objects.
+
+diff --git a/dlls/twinapi.appcore/imaging.c b/dlls/twinapi.appcore/imaging.c
+--- a/dlls/twinapi.appcore/imaging.c
++++ b/dlls/twinapi.appcore/imaging.c
+@@ -997,6 +997,8 @@
+     }
+     if (!width || !height || width > 0x10000 || height > 0x10000) return E_INVALIDARG;
+     if (alpha < ALPHA_PREMULTIPLIED || alpha > ALPHA_IGNORE) return E_INVALIDARG;
++    /* the sizes of its planes, and of the same picture with 4 bytes a pixel, are 32-bit numbers */
++    if ((UINT64)(width + 1) * (height + 1) * max( format_bpp( format ) * 2, 4 ) > 0xffffffff) return E_OUTOFMEMORY;
+     if (!(impl = calloc( 1, sizeof(*impl) ))) return E_OUTOFMEMORY;
+     impl->ISoftwareBitmap_iface.lpVtbl = &software_bitmap_vtbl;
+     impl->IClosable_iface.lpVtbl = &software_bitmap_closable_vtbl;
+@@ -2764,6 +2766,7 @@
+         }
+     }
+     if (SUCCEEDED(hr)) hr = IWICBitmapSource_GetSize( source, width, height );
++    if (SUCCEEDED(hr) && (UINT64)*width * *height * 4 > 0xffffffff) hr = E_OUTOFMEMORY;
+     if (SUCCEEDED(hr) && !(*pixels = malloc( (SIZE_T)*width * *height * 4 ))) hr = E_OUTOFMEMORY;
+     if (SUCCEEDED(hr)) hr = IWICBitmapSource_CopyPixels( source, NULL, *width * 4, *width * *height * 4, *pixels );
+     IWICBitmapSource_Release( source );
+diff --git a/dlls/twinapi.appcore/bitmap_encoder.c b/dlls/twinapi.appcore/bitmap_encoder.c
+--- a/dlls/twinapi.appcore/bitmap_encoder.c
++++ b/dlls/twinapi.appcore/bitmap_encoder.c
+@@ -665,7 +665,7 @@
+                                                                WICBitmapDitherTypeNone, NULL, 0.0,
+                                                                WICBitmapPaletteTypeCustom )) &&
+                 SUCCEEDED(hr = IWICFormatConverter_GetSize( converter, &width, &height )) &&
+-                !(impl->pixels = malloc( (SIZE_T)width * height * 4 )))
++                ((UINT64)width * height * 4 > 0xffffffff || !(impl->pixels = malloc( (SIZE_T)width * height * 4 ))))
+                 hr = E_OUTOFMEMORY;
+             if (SUCCEEDED(hr) && SUCCEEDED(hr = IWICFormatConverter_CopyPixels( converter, NULL, width * 4,
+                                                                                 width * height * 4, impl->pixels )))
+diff --git a/dlls/xgameruntime/package.c b/dlls/xgameruntime/package.c
+--- a/dlls/xgameruntime/package.c
++++ b/dlls/xgameruntime/package.c
+@@ -518,6 +518,7 @@
+     if (handle == INVALID_HANDLE_VALUE) return HRESULT_FROM_WIN32( GetLastError() );
+     if (!WriteFile( handle, data, size, &written, NULL )) error = GetLastError();
+     else if (written != size) error = ERROR_WRITE_FAULT;
++    else if (!FlushFileBuffers( handle )) error = GetLastError();
+     CloseHandle( handle );
+     if (!error && !MoveFileExW( temp, path, MOVEFILE_REPLACE_EXISTING )) error = GetLastError();
+     if (error) DeleteFileW( temp );
+diff --git a/dlls/windows.media.mediacontrol/main.c b/dlls/windows.media.mediacontrol/main.c
+--- a/dlls/windows.media.mediacontrol/main.c
++++ b/dlls/windows.media.mediacontrol/main.c
+@@ -32,19 +32,24 @@
+     IUnknown *handler[16];
+ };
+ 
++static CRITICAL_SECTION gsmtc_cs;
++
+ static HRESULT event_handlers_add( struct event_handlers *list, void *handler, EventRegistrationToken *token )
+ {
+     UINT i;
+ 
+     if (!handler) return E_INVALIDARG;
++    EnterCriticalSection( &gsmtc_cs );
+     for (i = 0; i < ARRAY_SIZE(list->handler); i++)
+     {
+         if (list->handler[i]) continue;
+         list->handler[i] = handler;
+         IUnknown_AddRef( list->handler[i] );
+         token->value = i + 1;
++        LeaveCriticalSection( &gsmtc_cs );
+         return S_OK;
+     }
++    LeaveCriticalSection( &gsmtc_cs );
+     FIXME( "too many handlers\n" );
+     token->value = 0;
+     return S_OK;
+@@ -55,9 +60,12 @@
+     UINT64 i = token.value - 1;
+     IUnknown *handler;
+ 
+-    if (i >= ARRAY_SIZE(list->handler) || !(handler = list->handler[i])) return S_OK;
++    if (i >= ARRAY_SIZE(list->handler)) return S_OK;
++    EnterCriticalSection( &gsmtc_cs );
++    handler = list->handler[i];
+     list->handler[i] = NULL;
+-    IUnknown_Release( handler );
++    LeaveCriticalSection( &gsmtc_cs );
++    if (handler) IUnknown_Release( handler );
+     return S_OK;
+ }
+ 

@@ -87,9 +87,11 @@ const origin = url => { try { return new URL(url).origin; } catch (e) { return u
 /* whether a frame's document may use an object given to some origins ("*" and "https://*.example.com" too); one of the
  * page's own may without being named */
 function allowed(from, frame) {
-  const own = origin(frame.url);
-  let top = '';
-  try { top = origin(frame.top.url); } catch (e) {}
+  let own = origin(frame.url), top = '';
+  try {
+    top = origin(frame.top.url);
+    if (frame.origin === 'null' && frame.top.origin !== 'null') own = 'null';      // a sandboxed one is nobody's, whatever its address
+  } catch (e) {}
   return own === top || from.some(o => o === '*' || wildcard(o.replace(/\/$/, '')).test(own));
 }
 
