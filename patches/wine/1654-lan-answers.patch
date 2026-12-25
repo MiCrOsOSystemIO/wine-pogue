@@ -1,0 +1,135 @@
+Subject: steamclient, windows.networking: Answers in time, and an accepting thread that ends at once.
+
+A search for lobbies takes 800 ms, so "who is there" is answered up to four times a second. The lobby's members and data
+are read under the lock. A closed listener's accept() ends with WSA_OPERATION_ABORTED, which ends its thread.
+
+diff --git a/dlls/steamclient/lan.c b/dlls/steamclient/lan.c
+--- a/dlls/steamclient/lan.c
++++ b/dlls/steamclient/lan.c
+@@ -436,7 +436,7 @@
+     {
+         if ((p = lan_find_peer(id))) peer_online(p, FALSE);
+     }
+-    else if (kind == BEACON_WHO) answer_due = TRUE;   /* by the thread, at most once a second */
++    else if (kind == BEACON_WHO) answer_due = TRUE;   /* by the thread, at most four times a second */
+     else if (kind == BEACON_SERVER) server_beacon(from->sin_addr.s_addr, &r);
+     else if ((kind == BEACON_HELLO || kind == BEACON_LOBBY) && (lan_find_peer(id) || list_count(&peers) < MAX_PEERS))
+     {
+@@ -550,7 +550,7 @@
+         }
+ 
+         now = lan_now();
+-        if (answer_due && now - last_answer >= 1000)
++        if (answer_due && now - last_answer >= 250)
+         {
+             answer_due = FALSE;
+             last_answer = now;
+diff --git a/dlls/steamclient/lobby.c b/dlls/steamclient/lobby.c
+--- a/dlls/steamclient/lobby.c
++++ b/dlls/steamclient/lobby.c
+@@ -604,21 +604,33 @@
+ 
+ static int WINAPI mm_GetNumLobbyMembers(void *self, UINT64 id)
+ {
+-    struct lobby *l = find_lobby(id);
+-    return l ? (l->joined ? l->nmembers : l->announced_members) : 0;
++    struct lobby *l;
++    int n;
++    EnterCriticalSection(&steam_cs);
++    l = find_lobby(id);
++    n = l ? (l->joined ? l->nmembers : l->announced_members) : 0;
++    LeaveCriticalSection(&steam_cs);
++    return n;
+ }
+ 
+ static UINT64 *WINAPI mm_GetLobbyMemberByIndex(void *self, UINT64 *ret, UINT64 id, int i)
+ {
+-    struct lobby *l = find_lobby(id);
++    struct lobby *l;
++    EnterCriticalSection(&steam_cs);
++    l = find_lobby(id);
+     *ret = l && l->joined && i >= 0 && i < l->nmembers ? l->members[i].id : 0;
++    LeaveCriticalSection(&steam_cs);
+     return ret;
+ }
+ 
+ static const char *WINAPI mm_GetLobbyData(void *self, UINT64 id, const char *key)
+ {
+-    struct lobby *l = find_lobby(id);
+-    const char *v = l ? kv_get(&l->data, key) : NULL;
++    struct lobby *l;
++    const char *v;
++    EnterCriticalSection(&steam_cs);
++    l = find_lobby(id);
++    v = l ? kv_get(&l->data, key) : NULL;
++    LeaveCriticalSection(&steam_cs);
+     return v ? v : "";
+ }
+ 
+@@ -645,17 +657,28 @@
+ 
+ static int WINAPI mm_GetLobbyDataCount(void *self, UINT64 id)
+ {
+-    struct lobby *l = find_lobby(id);
+-    return l ? l->data.n : 0;
++    struct lobby *l;
++    int n;
++    EnterCriticalSection(&steam_cs);
++    l = find_lobby(id);
++    n = l ? l->data.n : 0;
++    LeaveCriticalSection(&steam_cs);
++    return n;
+ }
+ 
+ static BOOL WINAPI mm_GetLobbyDataByIndex(void *self, UINT64 id, int i, char *k, int ksize, char *v, int vsize)
+ {
+-    struct lobby *l = find_lobby(id);
+-    if (!l || i < 0 || i >= l->data.n) return FALSE;
+-    lstrcpynA(k, l->data.k[i], ksize);
+-    lstrcpynA(v, l->data.v[i], vsize);
+-    return TRUE;
++    struct lobby *l;
++    BOOL ok;
++    EnterCriticalSection(&steam_cs);
++    l = find_lobby(id);
++    if ((ok = l && i >= 0 && i < l->data.n))
++    {
++        lstrcpynA(k, l->data.k[i], ksize);
++        lstrcpynA(v, l->data.v[i], vsize);
++    }
++    LeaveCriticalSection(&steam_cs);
++    return ok;
+ }
+ 
+ static BOOL WINAPI mm_DeleteLobbyData(void *self, UINT64 id, const char *key)
+@@ -679,9 +702,14 @@
+ 
+ static const char *WINAPI mm_GetLobbyMemberData(void *self, UINT64 id, UINT64 user, const char *key)
+ {
+-    struct lobby *l = find_lobby(id);
+-    struct member *m = l ? find_member(l, user) : NULL;
+-    const char *v = m ? kv_get(&m->data, key) : NULL;
++    struct lobby *l;
++    struct member *m;
++    const char *v;
++    EnterCriticalSection(&steam_cs);
++    l = find_lobby(id);
++    m = l ? find_member(l, user) : NULL;
++    v = m ? kv_get(&m->data, key) : NULL;
++    LeaveCriticalSection(&steam_cs);
+     return v ? v : "";
+ }
+ 
+diff --git a/dlls/windows.networking/streamsocketlistener.c b/dlls/windows.networking/streamsocketlistener.c
+--- a/dlls/windows.networking/streamsocketlistener.c
++++ b/dlls/windows.networking/streamsocketlistener.c
+@@ -180,7 +180,8 @@
+ 
+         if (c == INVALID_SOCKET)
+         {
+-            if (WSAGetLastError() == WSAENOTSOCK || WSAGetLastError() == WSAEINTR || WSAGetLastError() == WSAEINVAL) break;
++            DWORD error = WSAGetLastError();
++            if (error == WSAENOTSOCK || error == WSAEINTR || error == WSAEINVAL || error == WSA_OPERATION_ABORTED) break;
+             Sleep( 50 );
+             continue;
+         }
