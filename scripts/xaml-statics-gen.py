@@ -880,6 +880,27 @@ static IPropertyValueStatics *gen_property_values(void)
     return statics;
 }
 
+/* a number or boolean that markup kept as text ("0", "True") */
+static BOOL gen_text_number( IPropertyValue *property, double *value )
+{
+    PropertyType type;
+    HSTRING text;
+    WCHAR *end;
+    const WCHAR *str;
+
+    if (FAILED(IPropertyValue_get_Type( property, &type )) || type != PropertyType_String) return FALSE;
+    if (FAILED(IPropertyValue_GetString( property, &text ))) return FALSE;
+    str = WindowsGetStringRawBuffer( text, NULL );
+    if (!wcsicmp( str, L"True" ) || !wcsicmp( str, L"False" )) *value = !wcsicmp( str, L"True" );
+    else
+    {
+        *value = wcstod( str, &end );
+        if (end == str || *end) str = NULL;
+    }
+    WindowsDeleteString( text );
+    return str != NULL;
+}
+
 #define GEN_BOX( kind, type ) \
     static inline HRESULT gen_box_##kind( type value, IInspectable **out ) \
     { \
@@ -891,8 +912,14 @@ static IPropertyValueStatics *gen_property_values(void)
     { \
         IPropertyValue *property; \
         HRESULT hr; \
+        double number; \
         if (FAILED(IInspectable_QueryInterface( object, &IID_IPropertyValue, (void **)&property ))) return S_OK; \
-        if (FAILED(hr = IPropertyValue_Get##kind( property, value ))) WARN( "not a " #kind ": %#lx\n", hr ); \
+        if (FAILED(hr = IPropertyValue_Get##kind( property, value )) && PropertyType_##kind != PropertyType_String && gen_text_number( property, &number )) \
+        { \
+            *value = __builtin_choose_expr( PropertyType_##kind == PropertyType_String, NULL, number ); \
+            hr = S_OK; \
+        } \
+        if (FAILED(hr)) WARN( "not a " #kind ": %#lx\n", hr ); \
         IPropertyValue_Release( property ); \
         return S_OK; \
     }
@@ -1265,14 +1292,15 @@ static HRESULT gen_set_boxed( IInspectable *target, const WCHAR *owner, const WC
     return hr;
 }
 
-/* the accessors: of an attached property on a target (GEN_A_*), or of the tear-off's object (GEN_M_*) */
+/* the accessors: of an attached property on a target (GEN_A_*), or of the tear-off's object (GEN_M_*). The names are
+ * made strings before they are passed on: some are macros of the XAML header (BackgroundSizing) */
 #define GEN_GET_BODY( target, owner, name, kind ) \
     { \
         IInspectable *value; \
         HRESULT hr; \
         if (!result) return E_POINTER; \
         memset( result, 0, sizeof(*result) ); \
-        if (FAILED(hr = gen_get( target, L ## #owner, L ## #name, &value )) || !value) return hr; \
+        if (FAILED(hr = gen_get( target, owner, name, &value )) || !value) return hr; \
         hr = kind; \
         IInspectable_Release( value ); \
         return hr; \
@@ -1283,10 +1311,10 @@ static HRESULT gen_set_boxed( IInspectable *target, const WCHAR *owner, const WC
     { return gen_get_object( target, L ## #owner, L ## #name, iid, result ); }
 #define GEN_A_GET( fn, owner, name, type, kind ) \
     static HRESULT WINAPI fn( void *iface, IInspectable *target, type *result ) \
-    GEN_GET_BODY( target, owner, name, gen_unbox_##kind( value, result ) )
+    GEN_GET_BODY( target, L ## #owner, L ## #name, gen_unbox_##kind( value, result ) )
 #define GEN_A_GET_STRUCT( fn, owner, name, type, iid ) \
     static HRESULT WINAPI fn( void *iface, IInspectable *target, type *result ) \
-    GEN_GET_BODY( target, owner, name, gen_unbox_struct( value, &iid, result, sizeof(*result) ) )
+    GEN_GET_BODY( target, L ## #owner, L ## #name, gen_unbox_struct( value, &iid, result, sizeof(*result) ) )
 #define GEN_A_PUT_OBJ( fn, owner, name ) \
     static HRESULT WINAPI fn( void *iface, IInspectable *target, IInspectable *value ) \
     { return gen_set( target, L ## #owner, L ## #name, value ); }
@@ -1381,7 +1409,7 @@ static HRESULT gen_get_vector( IInspectable *target, const WCHAR *owner, const W
     { return gen_get_vector( GEN_TARGET, L ## #owner, L ## #name, &iids, result ); }
 #define GEN_M_GET( fn, owner, name, type, kind ) \
     static HRESULT WINAPI fn( void *iface, type *result ) \
-    GEN_GET_BODY( GEN_TARGET, owner, name, gen_unbox_##kind( value, result ) )
+    GEN_GET_BODY( GEN_TARGET, L ## #owner, L ## #name, gen_unbox_##kind( value, result ) )
 #define GEN_M_GET_DEFAULT( fn, owner, name, type, kind, def ) \
     static HRESULT WINAPI fn( void *iface, type *result ) \
     { \
@@ -1396,7 +1424,7 @@ static HRESULT gen_get_vector( IInspectable *target, const WCHAR *owner, const W
     }
 #define GEN_M_GET_STRUCT( fn, owner, name, type, iid ) \
     static HRESULT WINAPI fn( void *iface, type *result ) \
-    GEN_GET_BODY( GEN_TARGET, owner, name, gen_unbox_struct( value, &iid, result, sizeof(*result) ) )
+    GEN_GET_BODY( GEN_TARGET, L ## #owner, L ## #name, gen_unbox_struct( value, &iid, result, sizeof(*result) ) )
 #define GEN_M_GET_STRUCT_DEFAULT( fn, owner, name, type, iid, ... ) \
     static HRESULT WINAPI fn( void *iface, type *result ) \
     { \

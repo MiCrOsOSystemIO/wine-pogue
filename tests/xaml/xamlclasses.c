@@ -58,6 +58,7 @@ static const GUID IID_IManipulationStartedRoutedEventArgsFactory_ = {0x84c1daa7,
 
 static const GUID IID_ICollectionViewSource_ = {0xa66a1146,0xd2fb,0x4ead,{0xbe,0x9f,0x35,0x78,0xa4,0x66,0xdc,0xfe}};
 
+static const GUID IID_IAdaptiveTrigger_ = {0xa5f04119,0x0cd9,0x49f1,{0xa2,0x3f,0x44,0xe5,0x47,0xab,0x9f,0x1a}};
 static int failures, checks;
 
 #define check(cond, ...) do { checks++; if (!(cond)) { failures++; printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } \
@@ -585,6 +586,278 @@ static void check_presenter(void)
     IContentPresenter_Release(iface);
 }
 
+/* the methods of ContentControl, ItemsControl and ToggleSwitch that an app's class overrides */
+static WCHAR called[256];
+static IInspectable *last_old, *last_new;
+
+static HRESULT note(const WCHAR *name, void *old_value, void *new_value)
+{
+    if (wcslen(called) + wcslen(name) + 2 < ARRAYSIZE(called)) { wcscat(called, name); wcscat(called, L" "); }
+    last_old = old_value;
+    last_new = new_value;
+    return S_OK;
+}
+
+static HRESULT WINAPI OnContentChanged(void *iface, void *old_value, void *new_value) { return note(L"content", old_value, new_value); }
+static HRESULT WINAPI OnContentTemplateChanged(void *iface, void *old_value, void *new_value) { return note(L"template", old_value, new_value); }
+static HRESULT WINAPI OnContentTemplateSelectorChanged(void *iface, void *old_value, void *new_value) { return note(L"selector", old_value, new_value); }
+static const void *const content_overrides_vtbl[] = { OVERRIDES_HEAD, OnContentChanged, OnContentTemplateChanged, OnContentTemplateSelectorChanged };
+
+static HRESULT WINAPI items_IsItemItsOwnContainer(void *iface, IInspectable *item, boolean *value) { *value = FALSE; return S_OK; }
+static HRESULT WINAPI items_GetContainerForItem(void *iface, IInspectable **value) { *value = NULL; return E_NOTIMPL; }
+static HRESULT WINAPI items_ContainerForItem(void *iface, IInspectable *element, IInspectable *item) { return S_OK; }
+static HRESULT WINAPI OnItemsChanged(void *iface, IInspectable *args)
+{
+    IVectorChangedEventArgs *changed;
+    CollectionChange change = -1;
+    UINT32 index = ~0u;
+    WCHAR text[32] = L"items(?)";
+
+    if (args && SUCCEEDED(IInspectable_QueryInterface(args, &IID_IVectorChangedEventArgs, (void **)&changed)))
+    {
+        IVectorChangedEventArgs_get_CollectionChange(changed, &change);
+        IVectorChangedEventArgs_get_Index(changed, &index);
+        IVectorChangedEventArgs_Release(changed);
+        swprintf(text, ARRAYSIZE(text), L"items(%d,%u)", change, index);
+    }
+    return note(text, args, NULL);
+}
+static HRESULT WINAPI OnItemContainerStyleChanged(void *iface, void *old_value, void *new_value) { return note(L"style", old_value, new_value); }
+static HRESULT WINAPI OnItemContainerStyleSelectorChanged(void *iface, void *old_value, void *new_value) { return note(L"styleselector", old_value, new_value); }
+static HRESULT WINAPI OnItemTemplateChanged(void *iface, void *old_value, void *new_value) { return note(L"template", old_value, new_value); }
+static HRESULT WINAPI OnItemTemplateSelectorChanged(void *iface, void *old_value, void *new_value) { return note(L"selector", old_value, new_value); }
+static HRESULT WINAPI OnGroupStyleSelectorChanged(void *iface, void *old_value, void *new_value) { return note(L"groupselector", old_value, new_value); }
+static const void *const items_overrides_vtbl[] =
+{
+    OVERRIDES_HEAD, items_IsItemItsOwnContainer, items_GetContainerForItem, items_ContainerForItem, items_ContainerForItem,
+    OnItemsChanged, OnItemContainerStyleChanged, OnItemContainerStyleSelectorChanged, OnItemTemplateChanged,
+    OnItemTemplateSelectorChanged, OnGroupStyleSelectorChanged,
+};
+
+static HRESULT WINAPI content_callback_QueryInterface(IDependencyPropertyChangedCallback *iface, REFIID iid, void **out)
+{
+    *out = NULL;
+    if (!IsEqualGUID(iid, &IID_IUnknown) && !IsEqualGUID(iid, &IID_IAgileObject) &&
+        !IsEqualGUID(iid, &IID_IDependencyPropertyChangedCallback)) return E_NOINTERFACE;
+    *out = iface;
+    return S_OK;
+}
+static ULONG WINAPI content_callback_AddRef(IDependencyPropertyChangedCallback *iface) { return 2; }
+static ULONG WINAPI content_callback_Release(IDependencyPropertyChangedCallback *iface) { return 1; }
+static HRESULT WINAPI content_callback_Invoke(IDependencyPropertyChangedCallback *iface, IDependencyObject *sender, IDependencyProperty *dp)
+{
+    if (wcslen(called) < 200) wcscat(called, L"callback ");
+    return S_OK;
+}
+static const IDependencyPropertyChangedCallbackVtbl content_callback_vtbl =
+    { content_callback_QueryInterface, content_callback_AddRef, content_callback_Release, content_callback_Invoke };
+static IDependencyPropertyChangedCallback content_callback = { (IDependencyPropertyChangedCallbackVtbl *)&content_callback_vtbl };
+
+#define expect_calls(expected, what) do { check(!wcscmp(called, expected), "%s: %ls", what, called); called[0] = 0; } while (0)
+
+static void check_content_methods(void)
+{
+    static struct derived control;
+    IInspectable *object, *one, *two, *template;
+    IContentControlStatics *statics;
+    IDependencyProperty *dp;
+    IDependencyObject2 *object2;
+    IContentControl *iface;
+    IDataTemplate *data;
+    INT64 token;
+    HRESULT hr;
+    void *base;
+
+    object = derive(&control, L"Windows.UI.Xaml.Controls.ContentControl", &IID_IContentControlFactory, &IID_IContentControlOverrides, content_overrides_vtbl);
+    if (!object) return;
+    check(!called[0], "making it calls none, %ls", called);
+    hr = IInspectable_QueryInterface(control.inner, &IID_IContentControlOverrides, &base);
+    check(hr == S_OK, "the base has the methods, hr %#lx", hr);
+    if (hr == S_OK)
+    {
+        hr = ((HRESULT (WINAPI *)(void *, void *, void *))(*(void ***)base)[6])(base, NULL, NULL);
+        check(hr == S_OK, "the base's OnContentChanged can be called, hr %#lx", hr);
+        IUnknown_Release((IUnknown *)base);
+    }
+    IInspectable_QueryInterface(object, &IID_IContentControl, (void **)&iface);
+    statics = get_factory(L"Windows.UI.Xaml.Controls.ContentControl", &IID_IContentControlStatics);
+    IContentControlStatics_get_ContentProperty(statics, &dp);
+    IContentControlStatics_Release(statics);
+    IInspectable_QueryInterface(object, &IID_IDependencyObject2, (void **)&object2);
+    IDependencyObject2_RegisterPropertyChangedCallback(object2, dp, &content_callback, &token);
+    one = box_string(L"one");
+    two = box_string(L"two");
+    called[0] = 0;
+    IContentControl_put_Content(iface, one);
+    check(!last_old && last_new == one, "OnContentChanged has the new content");
+    expect_calls(L"content callback ", "Content set");
+    IContentControl_put_Content(iface, two);
+    check(last_old == one && last_new == two, "OnContentChanged has the old and the new content");
+    expect_calls(L"content callback ", "Content changed");
+    IContentControl_put_Content(iface, two);
+    check(!wcsstr(called, L"content"), "the same Content again calls no method: %ls", called);
+    called[0] = 0;
+    template = xaml_load(L"<DataTemplate" NS L"><TextBlock/></DataTemplate>", &hr);
+    IInspectable_QueryInterface(template, &IID_IDataTemplate, (void **)&data);
+    IContentControl_put_ContentTemplate(iface, data);
+    check(!last_old && last_new == (IInspectable *)data, "OnContentTemplateChanged has the template");
+    expect_calls(L"template ", "ContentTemplate set");
+    IContentControl_put_ContentTemplate(iface, NULL);
+    check(last_old == (IInspectable *)data && !last_new, "OnContentTemplateChanged has the old template");
+    expect_calls(L"template ", "ContentTemplate cleared");
+    IDependencyObject2_UnregisterPropertyChangedCallback(object2, dp, token);
+    IDependencyObject2_Release(object2);
+    IDependencyProperty_Release(dp);
+    IDataTemplate_Release(data);
+    IInspectable_Release(template);
+    IContentControl_Release(iface);
+    IInspectable_Release(one);
+    IInspectable_Release(two);
+}
+
+static void check_items_methods(void)
+{
+    static struct derived control;
+    IVector_IInspectable *vector;
+    IInspectable *object, *items, *template;
+    IItemsControl *iface;
+    IDataTemplate *data;
+    HRESULT hr;
+
+    object = derive(&control, L"Windows.UI.Xaml.Controls.ItemsControl", &IID_IItemsControlFactory, &IID_IItemsControlOverrides, items_overrides_vtbl);
+    if (!object) return;
+    IInspectable_QueryInterface(object, &IID_IItemsControl, (void **)&iface);
+    called[0] = 0;
+    append_string(iface, L"one");
+    expect_calls(L"items(1,0) ", "an item added");
+    append_string(iface, L"two");
+    expect_calls(L"items(1,1) ", "another");
+    IItemsControl_get_Items(iface, (void *)&items);
+    IInspectable_QueryInterface(items, &IID_IVector_IInspectable, (void **)&vector);
+    IVector_IInspectable_RemoveAt(vector, 0);
+    expect_calls(L"items(2,0) ", "an item removed");
+    IVector_IInspectable_Clear(vector);
+    expect_calls(L"items(0,0) ", "all removed");
+    IVector_IInspectable_Release(vector);
+    IInspectable_Release(items);
+    template = xaml_load(L"<DataTemplate" NS L"><TextBlock/></DataTemplate>", &hr);
+    IInspectable_QueryInterface(template, &IID_IDataTemplate, (void **)&data);
+    IItemsControl_put_ItemTemplate(iface, data);
+    check(!last_old && last_new == (IInspectable *)data, "OnItemTemplateChanged has the template");
+    expect_calls(L"template ", "ItemTemplate set");
+    IItemsControl_put_ItemTemplate(iface, NULL);
+    expect_calls(L"template ", "ItemTemplate cleared");
+    IDataTemplate_Release(data);
+    IInspectable_Release(template);
+    IItemsControl_Release(iface);
+}
+
+/* DisplayMemberPath: a property of each item is its text */
+static void check_display_member(void)
+{
+    IInspectable *list, *brush, *items = NULL;
+    IVector_IInspectable *vector;
+    IItemsControl *control;
+    HSTRING path, got = NULL;
+    HRESULT hr;
+
+    list = xaml_load(L"<ListView" NS L"/>", &hr);
+    IInspectable_QueryInterface(list, &IID_IItemsControl, (void **)&control);
+    path = hs(L"Opacity");
+    hr = IItemsControl_put_DisplayMemberPath(control, path);
+    WindowsDeleteString(path);
+    IItemsControl_get_DisplayMemberPath(control, &got);
+    check(hr == S_OK && !wcscmp(WindowsGetStringRawBuffer(got, NULL), L"Opacity"), "DisplayMemberPath is kept, hr %#lx, %ls", hr, WindowsGetStringRawBuffer(got, NULL));
+    WindowsDeleteString(got);
+    IItemsControl_get_Items(control, (void *)&items);
+    IInspectable_QueryInterface(items, &IID_IVector_IInspectable, (void **)&vector);
+    brush = xaml_load(L"<SolidColorBrush" NS L" Color=\"Red\" Opacity=\"0.5\"/>", &hr);
+    IVector_IInspectable_Append(vector, brush);
+    IInspectable_Release(brush);
+    brush = xaml_load(L"<SolidColorBrush" NS L" Color=\"Red\" Opacity=\"0.25\"/>", &hr);
+    IVector_IInspectable_Append(vector, brush);
+    IInspectable_Release(brush);
+    show(list);
+    check(count_text(list, L"0.5") == 1 && count_text(list, L"0.25") == 1, "each item shows its Opacity, %d and %d",
+          count_text(list, L"0.5"), count_text(list, L"0.25"));
+    IVector_UIElement_Clear(children);
+    IVector_IInspectable_Release(vector);
+    IInspectable_Release(items);
+    IItemsControl_Release(control);
+    IInspectable_Release(list);
+}
+
+/* FontWeight and CharacterSpacing set on a control reach the text in it */
+static void check_fonts(void)
+{
+    static const WCHAR plain[] = L"<StackPanel" NS L" HorizontalAlignment=\"Left\"><Button x:Name=\"a\"><TextBlock Text=\"wwwwwwwwww\"/></Button></StackPanel>";
+    static const WCHAR spaced[] = L"<StackPanel" NS L" HorizontalAlignment=\"Left\"><Button x:Name=\"a\" CharacterSpacing=\"500\"><TextBlock Text=\"wwwwwwwwww\"/></Button></StackPanel>";
+    double width[2] = { 0, 0 };
+    IInspectable *object;
+    IFrameworkElement *fe;
+    HRESULT hr;
+    int i;
+
+    for (i = 0; i < 2; i++)
+    {
+        object = xaml_load(i ? spaced : plain, &hr);
+        if (!object) { check(0, "loads, hr %#lx", hr); return; }
+        show(object);
+        IInspectable_QueryInterface(object, &IID_IFrameworkElement, (void **)&fe);
+        IFrameworkElement_get_ActualWidth(fe, &width[i]);
+        IFrameworkElement_Release(fe);
+        IVector_UIElement_Clear(children);
+        IInspectable_Release(object);
+    }
+    /* half the default font size of 14 after each of ten characters */
+    check(width[1] - width[0] >= 66 && width[1] - width[0] <= 72, "a Button's CharacterSpacing widens its text by 70, %.1f to %.1f", width[0], width[1]);
+}
+
+/* values set in code on objects that markup also makes */
+static void check_markup_objects(void)
+{
+    IInspectable *object;
+    IGroupStyle *style;
+    boolean hides = TRUE;
+    IUnknown *trigger;
+    IDependencyObject *dobject;
+    DOUBLE width = -2;
+    HRESULT hr;
+
+    object = xaml_load(L"<GroupStyle" NS L" HidesIfEmpty=\"True\"/>", &hr);
+    hr = object ? IInspectable_QueryInterface(object, &IID_IGroupStyle, (void **)&style) : hr;
+    check(hr == S_OK, "a GroupStyle is an IGroupStyle, hr %#lx", hr);
+    if (hr == S_OK)
+    {
+        hides = FALSE;
+        IGroupStyle_get_HidesIfEmpty(style, &hides);
+        check(hides, "it hides empty groups as its markup says");
+        IGroupStyle_put_HidesIfEmpty(style, FALSE);
+        IGroupStyle_get_HidesIfEmpty(style, &hides);
+        check(!hides, "and no more when code says so");
+        IGroupStyle_Release(style);
+    }
+    if (object) IInspectable_Release(object);
+
+    object = xaml_load(L"<AdaptiveTrigger" NS L" MinWindowWidth=\"640\"/>", &hr);
+    hr = object ? IInspectable_QueryInterface(object, &IID_IAdaptiveTrigger_, (void **)&trigger) : hr;
+    check(hr == S_OK, "an AdaptiveTrigger is an IAdaptiveTrigger, hr %#lx", hr);
+    if (hr == S_OK)
+    {
+        ((HRESULT (WINAPI *)(void *, DOUBLE *))(*(void ***)trigger)[6])(trigger, &width);
+        check(width == 640, "MinWindowWidth from markup, %f", width);
+        ((HRESULT (WINAPI *)(void *, DOUBLE))(*(void ***)trigger)[7])(trigger, 0);
+        width = -2;
+        ((HRESULT (WINAPI *)(void *, DOUBLE *))(*(void ***)trigger)[6])(trigger, &width);
+        check(width == 0, "MinWindowWidth set to 0, %f", width);
+        hr = IUnknown_QueryInterface(trigger, &IID_IDependencyObject, (void **)&dobject);
+        check(hr == S_OK, "it is a DependencyObject, hr %#lx", hr);
+        if (hr == S_OK) IDependencyObject_Release(dobject);
+        IUnknown_Release(trigger);
+    }
+    if (object) IInspectable_Release(object);
+}
+
 static void CALLBACK verify(HWND window, UINT msg, UINT_PTR id, DWORD time)
 {
     IApplicationStatics *statics;
@@ -592,6 +865,11 @@ static void CALLBACK verify(HWND window, UINT msg, UINT_PTR id, DWORD time)
 
     KillTimer(NULL, id);
     check_classes();
+    check_content_methods();
+    check_items_methods();
+    check_markup_objects();
+    check_fonts();
+    check_display_member();
     check_style_selector();
     check_group_style_selector();
     check_state_manager();
