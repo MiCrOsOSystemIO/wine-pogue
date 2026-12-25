@@ -1,0 +1,108 @@
+Subject: win32u: The DWM frame is asked for only where a window has one.
+
+Every window asked the server for the property that holds its extended frame, in programs that never set one. The process
+that owns the window is told when one is set, also by another process, and asks only from then on.
+
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -1844,6 +1844,8 @@
+  */
+ BOOL WINAPI NtUserSetProp( HWND hwnd, const WCHAR *str, HANDLE handle )
+ {
++    static const WCHAR dwm_colorW[] = {'_','_','w','i','n','e','_','d','w','m','_','f','r','a','m','e','_',
++                                       'c','o','l','o','r',0};
+     BOOL ret;
+ 
+     SERVER_START_REQ( set_window_property )
+@@ -1855,6 +1857,13 @@
+         ret = !wine_server_call_err( req );
+     }
+     SERVER_END_REQ;
++
++    /* dwmapi's extended frame: the process that draws the window has to look for it from now on */
++    if (ret && !IS_INTRESOURCE(str) && !wcscmp( str, dwm_colorW ))
++    {
++        if (is_current_process_window( hwnd )) dwm_frame_used = TRUE;
++        else send_notify_message( hwnd, WM_WINE_DWM_FRAME, 0, 0, FALSE );
++    }
+     return ret;
+ }
+ 
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -2281,6 +2281,9 @@
+     case WM_WINE_SETPIXELFORMAT:
+         set_window_pixel_format( hwnd, wparam, lparam );
+         return 0;
++    case WM_WINE_DWM_FRAME:
++        dwm_frame_used = TRUE;
++        return 0;
+     case WM_WINE_TRACKMOUSEEVENT:
+     {
+         TRACKMOUSEEVENT info;
+diff --git a/dlls/win32u/dce.c b/dlls/win32u/dce.c
+--- a/dlls/win32u/dce.c
++++ b/dlls/win32u/dce.c
+@@ -631,6 +631,8 @@
+  * (DwmExtendFrameIntoClientArea) is painted black, as such windows do. We have no backdrop to show:
+  * dwmapi keeps its plain colour and the margins (two 16-bit values per property, 0xffff for the
+  * whole client area), and the black pixels there take that colour. */
++BOOL dwm_frame_used;  /* a window of this process was given an extended frame (NtUserSetProp) */
++
+ static void apply_dwm_frame( struct window_surface *surface, const RECT *dirty, const BITMAPINFO *info, void *bits )
+ {
+     static const WCHAR colorW[] = {'_','_','w','i','n','e','_','d','w','m','_','f','r','a','m','e','_','c','o','l','o','r',0};
+@@ -643,7 +645,8 @@
+     int i;
+ 
+     if (surface == &dummy_surface || info->bmiHeader.biBitCount != 32 || info->bmiHeader.biCompression != BI_RGB) return;
+-    if (!surface->hwnd || !(prop = (ULONG_PTR)NtUserGetProp( surface->hwnd, colorW ))) return;
++    /* the property is a call to the server, too much for every flush of programs that never set it */
++    if (!dwm_frame_used || !surface->hwnd || !(prop = (ULONG_PTR)NtUserGetProp( surface->hwnd, colorW ))) return;
+     if (!get_window_rects( surface->hwnd, COORDS_PARENT, &rects, 0 )) return;
+     lr = (ULONG_PTR)NtUserGetProp( surface->hwnd, lrW );
+     tb = (ULONG_PTR)NtUserGetProp( surface->hwnd, tbW );
+diff --git a/dlls/win32u/spy.c b/dlls/win32u/spy.c
+--- a/dlls/win32u/spy.c
++++ b/dlls/win32u/spy.c
+@@ -1127,7 +1127,7 @@
+     "CCM_SETNOTIFYWINDOW"
+ };
+ 
+-#define SPY_MAX_WINEMSGNUM   (WM_WINE_SETPIXELFORMAT - WM_WINE_DESTROYWINDOW)
++#define SPY_MAX_WINEMSGNUM   (WM_WINE_DWM_FRAME - WM_WINE_DESTROYWINDOW)
+ static const char * const WINEMessageTypeNames[SPY_MAX_WINEMSGNUM + 1] =
+ {
+     "WM_WINE_DESTROYWINDOW",
+@@ -1148,6 +1148,7 @@
+     "WM_WINE_SWAPCHAIN_DESTROY",
+     "WM_WINE_SWAPCHAIN_INVALIDATE",
+     "WM_WINE_SETPIXELFORMAT",
++    "WM_WINE_DWM_FRAME",
+ };
+ 
+ #define SPY_MAX_WINE_DRIVER_MSGNUM (WM_WINE_SETCURSOR - WM_WINE_CLIPCURSOR)
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -333,6 +333,7 @@
+ extern HWND get_window_relative( HWND hwnd, UINT rel );
+ extern DWORD get_window_thread( HWND hwnd, DWORD *process );
+ extern HWND is_current_process_window( HWND hwnd );
++extern BOOL dwm_frame_used;
+ extern HWND is_current_thread_window( HWND hwnd );
+ extern BOOL is_desktop_window( HWND hwnd );
+ extern BOOL is_iconic( HWND hwnd );
+diff --git a/include/ntuser.h b/include/ntuser.h
+--- a/include/ntuser.h
++++ b/include/ntuser.h
+@@ -644,6 +644,7 @@
+     WM_WINE_SWAPCHAIN_DESTROY,
+     WM_WINE_SWAPCHAIN_INVALIDATE,
+     WM_WINE_SETPIXELFORMAT,
++    WM_WINE_DWM_FRAME,
+     WM_WINE_FIRST_DRIVER_MSG = 0x80001000,  /* range of messages reserved for the USER driver */
+     WM_WINE_CLIPCURSOR = 0x80001ff0, /* internal driver notification messages */
+     WM_WINE_SETCURSOR,
