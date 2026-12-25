@@ -1,0 +1,191 @@
+Subject: uwpweb, pogueweb, embeddedbrowserwebview: Links, the sandbox and closing views.
+
+The engine is tried without the GPU before it is tried without Chromium's sandbox. A page's link is opened only when it
+is a web or mail address or of a protocol a program registered, never a path to a file.
+
+Deleting a profile closes all of its views, also when closing one takes another with it. Shared buffers of several
+environments no longer have the same number, and a large stream is read without a new copy for each 64 KB.
+
+diff --git a/dlls/uwpweb/engine.c b/dlls/uwpweb/engine.c
+--- a/dlls/uwpweb/engine.c
++++ b/dlls/uwpweb/engine.c
+@@ -279,8 +279,31 @@
+     web->callback( web->context, event, args );
+ }
+ 
++/* whether a page's address is a link: a web or mail address, or of a protocol that a program registered for itself.
++ * ShellExecute would run a path ("c:/...", "file:") as readily. */
++static BOOL is_link( const WCHAR *url )
++{
++    static const WCHAR *web[] = { L"http", L"https", L"mailto", L"ftp" };
++    WCHAR scheme[128];
++    UINT i, len;
++
++    for (len = 0; (url[len] >= 'a' && url[len] <= 'z') || (url[len] >= 'A' && url[len] <= 'Z') ||
++         (len && ((url[len] >= '0' && url[len] <= '9') || url[len] == '+' || url[len] == '.' || url[len] == '-')); len++) ;
++    if (url[len] != ':' || len < 2 || len >= ARRAY_SIZE(scheme)) return FALSE;   /* one letter is a drive's */
++    memcpy( scheme, url, len * sizeof(WCHAR) );
++    scheme[len] = 0;
++    if (!wcsicmp( scheme, L"file" ) || !wcsicmp( scheme, L"shell" )) return FALSE;
++    for (i = 0; i < ARRAY_SIZE(web); i++) if (!wcsicmp( scheme, web[i] )) return TRUE;
++    return !RegGetValueW( HKEY_CLASSES_ROOT, scheme, L"URL Protocol", RRF_RT_ANY, NULL, NULL, NULL );
++}
++
+ static void open_externally( const WCHAR *url )
+ {
++    if (!is_link( url ))
++    {
++        WARN( "not opening %s: no program's protocol.\n", debugstr_w(url) );
++        return;
++    }
+     TRACE( "opening %s outside the app.\n", debugstr_w(url) );
+     ShellExecuteW( NULL, L"open", url, NULL, NULL, SW_SHOWNORMAL );
+ }
+diff --git a/dlls/pogueweb/unixlib.c b/dlls/pogueweb/unixlib.c
+--- a/dlls/pogueweb/unixlib.c
++++ b/dlls/pogueweb/unixlib.c
+@@ -454,7 +454,8 @@
+     env = make_environment( extra, extra_count );
+     if (!(angle = getenv( "WINE_UWP_WEBENGINE_ANGLE" ))) angle = "vulkan";
+ 
+-    for (attempt = 0; env && attempt < 3; attempt++)
++    /* with Chromium's sandbox first, without the GPU too; only then without it */
++    for (attempt = getenv( "WINE_UWP_WEBENGINE_NO_SANDBOX" ) ? 2 : 0; env && attempt < 4; attempt++)
+     {
+         int fds[] = { -1, 3, -1, 1, -1, 2, -1, 4, -1, 5, -1 }, n = 0;
+         char angle_arg[64];
+@@ -469,14 +470,14 @@
+         argv[i++] = "--no-first-run";
+         argv[i++] = "--enable-unsafe-swiftshader";
+         argv[i++] = "--force-device-scale-factor=1";
+-        if (attempt < 2 && strcmp( angle, "none" ))
++        if (!(attempt & 1) && strcmp( angle, "none" ))
+         {
+             snprintf( angle_arg, sizeof(angle_arg), "--use-angle=%s", angle );
+             argv[i++] = angle_arg;
+         }
+         else argv[i++] = "--disable-gpu";
+         /* Chromium's sandbox needs user namespaces, which some systems keep from programs (Ubuntu 23.10 and newer) */
+-        if (attempt || getenv( "WINE_UWP_WEBENGINE_NO_SANDBOX" )) argv[i++] = "--no-sandbox";
++        if (attempt >= 2) argv[i++] = "--no-sandbox";
+         argv[i] = NULL;
+ 
+         if (socketpair( AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair )) { params->result = errno; break; }
+@@ -509,7 +510,9 @@
+ #endif
+         if (wait_ready( pair[0], pid ))
+         {
+-            if (attempt) MESSAGE( "wine: the web engine runs without Chromium's sandbox: this system doesn't let it start.\n" );
++            if (attempt >= 2)
++                MESSAGE( "wine: the web engine runs without Chromium's sandbox: %s.\n", getenv( "WINE_UWP_WEBENGINE_NO_SANDBOX" )
++                         ? "WINE_UWP_WEBENGINE_NO_SANDBOX is set" : "this system doesn't let it start" );
+             engine_pid = pid;
+             engine_fd = pair[0];
+             break;
+@@ -517,7 +520,6 @@
+         params->result = EIO;
+         close( pair[0] );
+         end_helper( pid );
+-        if (attempt == 0 && getenv( "WINE_UWP_WEBENGINE_NO_SANDBOX" )) attempt++;
+     }
+     free( env );
+     if (null_fd != -1) close( null_fd );
+diff --git a/dlls/embeddedbrowserwebview/environment.c b/dlls/embeddedbrowserwebview/environment.c
+--- a/dlls/embeddedbrowserwebview/environment.c
++++ b/dlls/embeddedbrowserwebview/environment.c
+@@ -158,6 +158,7 @@
+  * write to comes back when it releases it. */
+ 
+ static struct list buffers = LIST_INIT( buffers );
++static LONG last_buffer;
+ 
+ GET( shared_buffer, ICoreWebView2SharedBuffer, Size, UINT64, size )
+ GET( shared_buffer, ICoreWebView2SharedBuffer, FileMappingHandle, HANDLE, mapping )
+@@ -601,7 +602,6 @@
+ 
+ static HRESULT WINAPI environment_CreateSharedBuffer( ICoreWebView2Environment13 *iface, UINT64 size, ICoreWebView2SharedBuffer **value )
+ {
+-    struct environment *env = (struct environment *)iface;
+     struct shared_buffer *buffer;
+ 
+     if (!value) return E_POINTER;
+@@ -609,7 +609,7 @@
+     if (!size || size > 0x7ffff000) return E_INVALIDARG;
+     if (!(buffer = object_create( sizeof(*buffer), &shared_buffer_class, &shared_buffer_vtbl ))) return E_OUTOFMEMORY;
+     buffer->size = size;
+-    buffer->id = ++env->next_buffer;
++    buffer->id = InterlockedIncrement( &last_buffer );   /* one list of them for all environments */
+     buffer->mapping = CreateFileMappingW( INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, size >> 32, size, NULL );
+     if (!buffer->mapping || !(buffer->data = MapViewOfFile( buffer->mapping, FILE_MAP_ALL_ACCESS, 0, 0, 0 )))
+     {
+diff --git a/dlls/embeddedbrowserwebview/object.c b/dlls/embeddedbrowserwebview/object.c
+--- a/dlls/embeddedbrowserwebview/object.c
++++ b/dlls/embeddedbrowserwebview/object.c
+@@ -323,17 +323,22 @@
+ {
+     LARGE_INTEGER zero = { { 0 } };
+     BYTE *data = NULL, *p;
+-    ULONG total = 0, read;
++    ULONG total = 0, capacity = 0, read;
+ 
+     if (stream)
+     {
+         IStream_Seek( stream, zero, STREAM_SEEK_SET, NULL );
+         for (;;)
+         {
+-            if (!(p = realloc( data, total + 65536 ))) break;
+-            data = p;
++            if (capacity - total < 65536)
++            {
++                ULONG size = capacity ? capacity * 2 : 65536;
++                if (size <= capacity || !(p = realloc( data, size ))) break;
++                data = p;
++                capacity = size;
++            }
+             read = 0;
+-            if (FAILED(IStream_Read( stream, data + total, 65536, &read )) || !read) break;
++            if (FAILED(IStream_Read( stream, data + total, capacity - total, &read )) || !read) break;
+             total += read;
+         }
+     }
+diff --git a/dlls/embeddedbrowserwebview/private.h b/dlls/embeddedbrowserwebview/private.h
+--- a/dlls/embeddedbrowserwebview/private.h
++++ b/dlls/embeddedbrowserwebview/private.h
+@@ -200,7 +200,7 @@
+     BOOL single_sign_on, exclusive, crash_reporting, tracking_prevention, extensions;
+     struct event new_version, exited, processes;
+     struct list views;
+-    UINT32 next_buffer, browser_pid;
++    UINT32 browser_pid;
+ };
+ const WCHAR *browser_version(void);
+ 
+diff --git a/dlls/embeddedbrowserwebview/profile.c b/dlls/embeddedbrowserwebview/profile.c
+--- a/dlls/embeddedbrowserwebview/profile.c
++++ b/dlls/embeddedbrowserwebview/profile.c
+@@ -582,13 +582,22 @@
+ {
+     struct profile *profile = context;
+     struct environment *env = profile->view ? addref( profile->view->env ) : NULL;
+-    struct view *view, *next;
++    struct view *view;
+     WCHAR *path = wcsdup( profile->path );
+ 
+     event_fire( &profile->deleted, profile, NULL );
+     /* every web view of the profile closes with it */
+-    if (env) LIST_FOR_EACH_ENTRY_SAFE( view, next, &env->views, struct view, env_entry )
+-        if (view->controller && !wcsicmp( view->profile->path, path )) controller_close( view->controller );
++    /* closing one can take others with it (its downloads window): look again from the start after each */
++    if (env)
++    {
++    again:
++        LIST_FOR_EACH_ENTRY( view, &env->views, struct view, env_entry )
++        {
++            if (!view->controller || !view->web || wcsicmp( view->profile->path, path )) continue;
++            controller_close( view->controller );
++            goto again;
++        }
++    }
+     free( path );
+     release( env );
+     release( profile );
