@@ -89,7 +89,7 @@ CODE = {
         ('IGeometryStatics', 'get_StandardFlatteningTolerance'): '*{result} = 0.25;\n    return S_OK;',
         ('ITextPointer', 'GetCharacterRect'): 'memset( {result}, 0, sizeof(*{result}) );\n    return S_OK;',
         ('ITextPointer', 'GetPositionAtOffset'): 'IInspectable_AddRef( (*{result} = GEN_TARGET) );\n    return S_OK;',
-        ('ISvgImageSource', 'SetSourceAsync'): 'return async_done_int_create( &{result_iid}, 0, {result} );',
+        ('ISvgImageSource', 'SetSourceAsync'): 'return async_done_int_create( &{result_iid}, svg_source_set_stream( iface, p_streamSource ), {result} );',
         ('IMapControl2', 'StartContinuousRotate'): _OK,
         ('IMapControl2', 'StartContinuousTilt'): _OK,
         ('IMapControl2', 'StartContinuousZoom'): _OK,
@@ -170,9 +170,11 @@ CODE = {
         ('IRenderTargetBitmap', 'GetPixelsAsync'): 'INT32 width = 0, height = 0;\n    gen_IRenderTargetBitmap_get_PixelWidth( iface, &width );\n    gen_IRenderTargetBitmap_get_PixelHeight( iface, &height );\n    return render_target_get_pixels( width, height, &{result_iid}, {result} );',
         ('IUIElement3', 'StartDragAsync'): 'return async_done_int_create( &{result_iid}, 0, {result} );',
        ('IAutoSuggestBoxTextChangedEventArgs', 'CheckCurrent'): '*{result} = TRUE;\n    return S_OK;',
-        ('ICalendarView', 'SetDisplayDate'): _OK, ('ICalendarView', 'SetYearDecadeDisplayDimensions'): _OK,
-        ('ICalendarDatePicker', 'SetDisplayDate'): _OK, ('ICalendarDatePicker', 'SetYearDecadeDisplayDimensions'): _OK,
-        ('ICalendarViewDayItem', 'SetDensityColors'): _OK, ('IControl4', 'RemoveFocusEngagement'): _OK,
+        ('ICalendarView', 'SetDisplayDate'): 'return calendar_set_display_date( GEN_TARGET, {0}.UniversalTime );',
+        ('ICalendarView', 'SetYearDecadeDisplayDimensions'): 'return calendar_set_dimensions( GEN_TARGET, {0}, {1} );',
+        ('ICalendarDatePicker', 'SetDisplayDate'): 'return calendar_set_display_date( GEN_TARGET, {0}.UniversalTime );',
+        ('ICalendarDatePicker', 'SetYearDecadeDisplayDimensions'): 'return calendar_set_dimensions( GEN_TARGET, {0}, {1} );',
+        ('ICalendarViewDayItem', 'SetDensityColors'): 'return calendar_item_set_density( GEN_TARGET, {0} );', ('IControl4', 'RemoveFocusEngagement'): _OK,
         ('IListViewBase2', 'SetDesiredContainerUpdateDuration'): _OK,
         ('IListViewBase5', 'IsDragSource'): '*{result} = FALSE;\n    return S_OK;',
         ('IMediaTransportControls3', 'Show'): _OK, ('IMediaTransportControls3', 'Hide'): _OK,
@@ -1826,13 +1828,17 @@ def main():
                '    const WCHAR *parent;\n    UINT count;\n    const struct gen_type_iface *ifaces;\n};\n')
     for full, parent, entries in types:
         if not entries: continue
+        picture = full == 'Windows.UI.Xaml.Media.Imaging.SvgImageSource'   # its base is no class of ours
+        if picture: out.append('/* IImageSource has no members */\nstatic void *gen_IImageSource_vtbl[] = { GEN_TEAROFF };')
         out.append('static const struct gen_type_iface gen_%s_ifaces[] =\n{' % full.replace('.', '_'))
         for s, cname, fns in entries:
             out.append('    { &IID_%s, gen_%s_vtbl },' % (cname, cname))
+        if picture: out.append('    { &gen_IID_Windows_UI_Xaml_Media_IImageSource, gen_IImageSource_vtbl },')
         out.append('};')
     out.append('\nstatic const struct gen_type gen_types[] =\n{')
     for full, parent, entries in sorted(types, key=lambda c: [ord(ch) for ch in c[0]]):
-        out.append('    { L"%s", %s, %d, %s },' % (full, 'L"%s"' % parent if parent else 'NULL', len(entries),
+        out.append('    { L"%s", %s, %d, %s },' % (full, 'L"%s"' % parent if parent else 'NULL',
+                                                  len(entries) + (full == 'Windows.UI.Xaml.Media.Imaging.SvgImageSource'),
                                                   'gen_%s_ifaces' % full.replace('.', '_') if entries else 'NULL'))
     out.append('};')
     out.append(g.markup_table())

@@ -223,6 +223,9 @@ class Gen:
                         if k == 'string': body += '    return args_put_string( iface, %d, %s );\n' % (i, a)
                         elif k == 'object': body += '    return args_put_object( iface, %d, %s );\n' % (i, a)
                         else: body += '    return args_put_value( iface, %d, &%s, sizeof(%s) );\n' % (i, a, a)
+                    elif name.startswith('RegisterUpdateCallback') and n.endswith('.CalendarViewDayItemChangingEventArgs'):
+                        body += '    return calendar_register_callback( callback, %s );\n' % (
+                            'callbackPhase' if len(m['args']) == 2 else '0')
                     elif name in HAND:
                         body += '    return %s( %s );\n' % (HAND[name], ', '.join(p.split()[-1].lstrip('*') for p in params))
                     elif void:

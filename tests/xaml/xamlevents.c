@@ -230,6 +230,27 @@ static const struct slot ITextControlCopyingToClipboardEventArgs_put_Handled = {
 static const struct slot IDragItemsCompletedEventArgs_get_DropResult = {{0xaf05f22f,0x9e78,0x4b21,{0x9a,0x8e,0x41,0xc2,0xd1,0x36,0x7a,0x2a}}, 7};
 static const struct slot IItemsChangedEventArgs_get_Action = {{0xe8b45568,0x7d10,0x421e,{0xbe,0x29,0x81,0x83,0x9a,0x91,0xde,0x20}}, 6};
 static const struct slot IItemsChangedEventArgs_get_ItemCount = {{0xe8b45568,0x7d10,0x421e,{0xbe,0x29,0x81,0x83,0x9a,0x91,0xde,0x20}}, 9};
+static const struct slot ISvgImageSource_add_Opened = {{0x03e1cec3,0x0ca8,0x4a4e,{0x8d,0x7c,0xc8,0x08,0xa0,0x83,0x85,0x86}}, 12};
+static const struct slot ISvgImageSource_add_OpenFailed = {{0x03e1cec3,0x0ca8,0x4a4e,{0x8d,0x7c,0xc8,0x08,0xa0,0x83,0x85,0x86}}, 14};
+static const struct slot ISvgImageSourceFailedEventArgs_get_Status = {{0x68bb3170,0x3ccc,0x4035,{0xac,0x01,0x98,0x34,0x54,0x3d,0x74,0x4e}}, 6};
+static const struct slot ICalendarView_SetDisplayDate = {{0xcd639203,0xdfb5,0x4312,{0xac,0x07,0xc0,0x39,0x18,0x24,0x60,0x7b}}, 110};
+static const struct slot ICalendarView_get_SelectedDates = {{0xcd639203,0xdfb5,0x4312,{0xac,0x07,0xc0,0x39,0x18,0x24,0x60,0x7b}}, 26};
+static const struct slot ICalendarView_get_DisplayMode = {{0xcd639203,0xdfb5,0x4312,{0xac,0x07,0xc0,0x39,0x18,0x24,0x60,0x7b}}, 12};
+static const struct slot ICalendarView_add_SelectedDatesChanged = {{0xcd639203,0xdfb5,0x4312,{0xac,0x07,0xc0,0x39,0x18,0x24,0x60,0x7b}}, 108};
+static const struct slot ICalendarView_add_CalendarViewDayItemChanging = {{0xcd639203,0xdfb5,0x4312,{0xac,0x07,0xc0,0x39,0x18,0x24,0x60,0x7b}}, 106};
+static const struct slot ICalendarViewDayItemChangingEventArgs_get_Item = {{0x73146666,0x1fb1,0x44f9,{0xb7,0xad,0x4d,0xe8,0x59,0xec,0xc5,0x65}}, 7};
+static const struct slot ICalendarViewDayItemChangingEventArgs_get_Phase = {{0x73146666,0x1fb1,0x44f9,{0xb7,0xad,0x4d,0xe8,0x59,0xec,0xc5,0x65}}, 8};
+static const struct slot ICalendarViewDayItemChangingEventArgs_RegisterUpdateCallback = {{0x73146666,0x1fb1,0x44f9,{0xb7,0xad,0x4d,0xe8,0x59,0xec,0xc5,0x65}}, 9};
+static const struct slot ICalendarViewDayItem_get_Date = {{0x0fdb2dc5,0x32c1,0x4b8f,{0xbe,0xfc,0x01,0x7b,0x55,0x5b,0x32,0xd2}}, 8};
+static const struct slot ICalendarViewDayItem_put_IsBlackout = {{0x0fdb2dc5,0x32c1,0x4b8f,{0xbe,0xfc,0x01,0x7b,0x55,0x5b,0x32,0xd2}}, 7};
+static const struct slot ICalendarDatePicker_get_Date = {{0x63c9c16f,0x668c,0x4491,{0x94,0x44,0xd4,0x5d,0x8b,0xf4,0xfa,0x29}}, 6};
+static const struct slot ICalendarDatePicker_put_IsCalendarOpen = {{0x63c9c16f,0x668c,0x4491,{0x94,0x44,0xd4,0x5d,0x8b,0xf4,0xfa,0x29}}, 9};
+static const struct slot ICalendarDatePicker_get_IsCalendarOpen = {{0x63c9c16f,0x668c,0x4491,{0x94,0x44,0xd4,0x5d,0x8b,0xf4,0xfa,0x29}}, 8};
+static const struct slot ICalendarDatePicker_add_DateChanged = {{0x63c9c16f,0x668c,0x4491,{0x94,0x44,0xd4,0x5d,0x8b,0xf4,0xfa,0x29}}, 40};
+static const struct slot ICalendarDatePicker_add_Opened = {{0x63c9c16f,0x668c,0x4491,{0x94,0x44,0xd4,0x5d,0x8b,0xf4,0xfa,0x29}}, 42};
+static const struct slot ICalendarDatePicker_add_Closed = {{0x63c9c16f,0x668c,0x4491,{0x94,0x44,0xd4,0x5d,0x8b,0xf4,0xfa,0x29}}, 44};
+static const struct slot ICalendarDatePickerDateChangedEventArgs_get_NewDate = {{0x60d90db2,0x5010,0x46ba,{0x84,0x2d,0xa4,0x15,0x2c,0x65,0x04,0xe7}}, 6};
+static const struct slot ICalendarViewSelectedDatesChangedEventArgs_get_AddedDates = {{0xee6069f6,0x13ef,0x4896,{0x8f,0xfc,0x53,0x02,0xb1,0xb1,0x75,0x39}}, 6};
 
 /* ---- handlers: each adds its event's name to the log, and may answer through the arguments ---- */
 
@@ -265,10 +286,40 @@ static HRESULT call(void *object, const struct slot *slot, void *arg)
     return hr;
 }
 
+#define TICKS_PER_DAY ((INT64)864000000000)
+#define TICKS_2024_06_12 ((INT64)133626240000000000)   /* its midnight, UTC */
+static UINT32 day_items;                /* CalendarViewDayItemChanging in phase 0 */
+static UINT32 day_updates;              /* and by the callback one of them registered */
+
+/* the day of a DateTime at noon in the test's time zone */
+static INT64 days_after(INT64 ticks) { return (ticks - TICKS_2024_06_12 + 100 * TICKS_PER_DAY) / TICKS_PER_DAY - 100; }
+
+static HRESULT day_item_changing(IUnknown *handler, IInspectable *args)
+{
+    IInspectable *item = NULL;
+    UINT32 phase = 99;
+    INT64 date = 0;
+
+    call(args, &ICalendarViewDayItemChangingEventArgs_get_Item, &item);
+    call(args, &ICalendarViewDayItemChangingEventArgs_get_Phase, &phase);
+    if (!item) return S_OK;
+    call(item, &ICalendarViewDayItem_get_Date, &date);
+    if (phase == 1) day_updates++;
+    else day_items++;
+    if (!phase && days_after(date) == 1)
+    {
+        call(item, &ICalendarViewDayItem_put_IsBlackout, (void *)TRUE);
+        call(args, &ICalendarViewDayItemChangingEventArgs_RegisterUpdateCallback, handler);
+    }
+    IInspectable_Release(item);
+    return S_OK;
+}
+
 static HRESULT WINAPI handler_Invoke(IUnknown *iface, IInspectable *sender, IInspectable *args)
 {
     struct handler *handler = (struct handler *)iface;
 
+    if (!strcmp(handler->name, "DayItem")) return day_item_changing(iface, args);
     if (events[0]) strcat(events, " ");
     if (strlen(events) + strlen(handler->name) < sizeof(events) - 2) strcat(events, handler->name);
     if (!sender) strcat(events, "(no sender)");
@@ -279,6 +330,7 @@ static HRESULT WINAPI handler_Invoke(IUnknown *iface, IInspectable *sender, IIns
         if (call(args, &IItemsChangedEventArgs_get_Action, &told[0]) == S_OK)
             call(args, &IItemsChangedEventArgs_get_ItemCount, &told[1]);
         call(args, &IDragItemsCompletedEventArgs_get_DropResult, &told[0]);
+        call(args, &ISvgImageSourceFailedEventArgs_get_Status, &told[0]);
     }
     if (answer_to && !strcmp(answer_to, handler->name)) call(args, &answer_with, (void *)TRUE);
     return S_OK;
@@ -714,6 +766,88 @@ static void check_trimming(void)
     unload(object);
 }
 
+static void write_file(const WCHAR *name, const char *text)
+{
+    WCHAR path[MAX_PATH];
+    HANDLE file;
+    DWORD written;
+
+    GetModuleFileNameW(NULL, path, MAX_PATH);
+    wcscpy(wcsrchr(path, '\\') + 1, name);
+    file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    WriteFile(file, text, strlen(text), &written, NULL);
+    CloseHandle(file);
+}
+
+#define near_to(color, r, g, b) (abs((int)((color) >> 16) - (r)) < 12 && abs((int)((color) >> 8 & 0xff) - (g)) < 12 && \
+                                 abs((int)((color) & 0xff) - (b)) < 12)
+
+static void check_svg(void)
+{
+    IInspectable *object, *source;
+    IFrameworkElement *fe;
+    double width, height;
+    HRESULT hr;
+
+    /* ten squares of 20: a path, a circle, an arc, a stroke, a gradient, a group's opacity, a use, a mask, a clip, dashes */
+    write_file(L"shapes.svg", "<?xml version='1.0'?><!-- shapes --><svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' viewBox='0 0 100 40'>"
+        "<defs><linearGradient id='g'><stop offset='0' stop-color='#f00'/><stop offset='1' stop-color='blue'/></linearGradient>"
+        "<rect id='r' width='20' height='20' style='fill:rgb(0,128,0)'/>"
+        "<mask id='m' maskUnits='userSpaceOnUse'><rect x='40' y='20' width='10' height='20' fill='white'/></mask>"
+        "<clipPath id='c'><path d='M60 20h10v20h-10z'/></clipPath></defs>"
+        "<path fill='red' d='M0,0 l20 0 0 20-20 0zM5 5v10h10V5z'/>"
+        "<circle cx='30' cy='10' r='10' fill='lime'/>"
+        "<path d='M40 10a10 10 0 0120 0z' fill='#00f'/>"
+        "<line x1='60' y1='10' x2='80' y2='10' stroke='#ff00ff' stroke-width='10'/>"
+        "<rect x='80' width='20' height='20' fill='url(#g)'/>"
+        "<g opacity='.5'><rect y='20' width='20' height='20'/><rect y='20' width='20' height='20'/></g>"
+        "<use xlink:href='#r' transform='translate(20 20)'/>"
+        "<rect x='40' y='20' width='20' height='20' fill='red' mask='url(#m)'/>"
+        "<rect x='60' y='20' width='20' height='20' fill='red' clip-path='url(#c)'/>"
+        "<path d='M80 30H100' stroke='red' stroke-width='20' stroke-dasharray='5'/></svg>");
+    write_file(L"broken.svg", "<html>no picture</html>");
+    object = xaml_load(L"<StackPanel" NS L" Background='White' HorizontalAlignment='Left' VerticalAlignment='Top' Width='500' Height='500'>"
+                       L"<Image x:Name='one' HorizontalAlignment='Left' Width='400'><Image.Source><SvgImageSource x:Name='source' UriSource='ms-appx:///shapes.svg'/></Image.Source></Image>"
+                       L"<Image x:Name='natural' HorizontalAlignment='Left' Stretch='None'><Image.Source><SvgImageSource UriSource='ms-appx:///shapes.svg'/></Image.Source></Image>"
+                       L"</StackPanel>", &hr);
+    if (!object) { check(0, "loads, hr %#lx", hr); return; }
+    source = find(object, L"source", &IID_IInspectable);
+    clear();
+    if (source) { hear(source, "Opened", &ISvgImageSource_add_Opened); hear(source, "Failed", &ISvgImageSource_add_OpenFailed); }
+    show(object);
+    pump(300);
+    raised("Opened", "an SVG picture");
+    if (source) IInspectable_Release(source);
+    fe = (void *)find(object, L"natural", &IID_IFrameworkElement);
+    IFrameworkElement_get_ActualWidth(fe, &width);
+    IFrameworkElement_get_ActualHeight(fe, &height);
+    IFrameworkElement_Release(fe);
+    check(width == 100 && height == 40, "its size is the viewBox's, %.1f x %.1f", width, height);
+    snapshot();
+    check(near_to(pixel(10, 10), 255, 0, 0) && near_to(pixel(40, 40), 255, 255, 255), "a path with a hole, %06lx, %06lx", pixel(10, 10), pixel(40, 40));
+    check(near_to(pixel(120, 40), 0, 255, 0) && near_to(pixel(83, 3), 255, 255, 255), "a circle, %06lx, %06lx", pixel(120, 40), pixel(83, 3));
+    check(near_to(pixel(200, 20), 0, 0, 255) && near_to(pixel(200, 60), 255, 255, 255), "an arc, %06lx, %06lx", pixel(200, 20), pixel(200, 60));
+    check(near_to(pixel(280, 40), 255, 0, 255) && near_to(pixel(280, 10), 255, 255, 255), "a stroke, %06lx, %06lx", pixel(280, 40), pixel(280, 10));
+    check(near_to(pixel(360, 40), 127, 0, 128) && near_to(pixel(322, 40), 249, 0, 6), "a gradient, %06lx, %06lx", pixel(360, 40), pixel(322, 40));
+    check(near_to(pixel(40, 120), 127, 127, 127), "the opacity of a group, %06lx", pixel(40, 120));
+    check(near_to(pixel(120, 120), 0, 128, 0), "a use, %06lx", pixel(120, 120));
+    check(near_to(pixel(180, 120), 255, 0, 0) && near_to(pixel(220, 120), 255, 255, 255), "a mask, %06lx, %06lx", pixel(180, 120), pixel(220, 120));
+    check(near_to(pixel(260, 120), 255, 0, 0) && near_to(pixel(300, 120), 255, 255, 255), "a clip, %06lx, %06lx", pixel(260, 120), pixel(300, 120));
+    check(near_to(pixel(330, 120), 255, 0, 0) && near_to(pixel(350, 120), 255, 255, 255), "dashes, %06lx, %06lx", pixel(330, 120), pixel(350, 120));
+    unload(object);
+
+    object = xaml_load(L"<Image" NS L"><Image.Source><SvgImageSource x:Name='broken' UriSource='ms-appx:///broken.svg'/></Image.Source></Image>", &hr);
+    source = object ? find(object, L"broken", &IID_IInspectable) : NULL;
+    clear();
+    if (source) hear(source, "Failed", &ISvgImageSource_add_OpenFailed);
+    if (object) show(object);
+    pump(200);
+    raised("Failed", "one that isn't");
+    check(told[0] == 2, "its format is wrong, %ld", told[0]);
+    if (source) IInspectable_Release(source);
+    if (object) unload(object);
+}
+
 static void check_drawing(void)
 {
     IInspectable *object;
@@ -777,6 +911,136 @@ static void drag_mouse(int x0, int y0, int x1, int y1)
     for (i = 1; i <= 8; i++) mouse_input(x0 + (x1 - x0) * i / 8, y0 + (y1 - y0) * i / 8, 0);
     mouse_input(x1, y1, MOUSEEVENTF_LEFTUP);
     pump(200);
+}
+
+static void press_key(WORD vk)
+{
+    INPUT input[2] = {{ .type = INPUT_KEYBOARD, .ki.wVk = vk }, { .type = INPUT_KEYBOARD, .ki.wVk = vk, .ki.dwFlags = KEYEVENTF_KEYUP }};
+    SendInput(2, input, sizeof(*input));
+    pump(100);
+}
+
+static void click(int x, int y)
+{
+    mouse_input(x, y, 0);
+    mouse_input(x, y, MOUSEEVENTF_LEFTDOWN);
+    mouse_input(x, y, MOUSEEVENTF_LEFTUP);
+    pump(100);
+}
+
+static UINT32 selected_dates(IInspectable *view, INT64 *first)
+{
+    typedef HRESULT (WINAPI *get_at_fn)(void *iface, UINT32 index, INT64 *value);
+    typedef HRESULT (WINAPI *get_size_fn)(void *iface, UINT32 *value);
+    IUnknown *dates = NULL;
+    UINT32 count = ~0u;
+
+    call(view, &ICalendarView_get_SelectedDates, &dates);
+    if (!dates) return count;
+    ((get_size_fn)(*(void ***)dates)[7])(dates, &count);
+    if (count) ((get_at_fn)(*(void ***)dates)[6])(dates, 0, first);
+    IUnknown_Release(dates);
+    return count;
+}
+
+static void set_display_date(IInspectable *view, INT64 ticks)
+{
+    typedef HRESULT (WINAPI *fn)(void *iface, INT64 date);
+    IUnknown *iface;
+
+    if (FAILED(IInspectable_QueryInterface(view, &ICalendarView_SetDisplayDate.iid, (void **)&iface))) return;
+    ((fn)(*(void ***)iface)[ICalendarView_SetDisplayDate.index])(iface, ticks);
+    IUnknown_Release(iface);
+}
+
+static void check_calendar(void)
+{
+    IInspectable *object, *view, *picker;
+    IPropertyValue *value = NULL;
+    IUnknown *date = NULL;
+    SYSTEMTIME now, chosen;
+    INT64 ticks = 0;
+    FILETIME ft;
+    BYTE open = 9;
+    INT32 mode = 9;
+    UINT32 count;
+    HRESULT hr;
+
+    object = xaml_load(L"<Grid" NS L" Background='White'><CalendarView x:Name='view' Width='296' Height='332' FirstDayOfWeek='Sunday'"
+                       L" HorizontalAlignment='Left' VerticalAlignment='Top'/><CalendarDatePicker x:Name='picker' Header='Day'"
+                       L" Margin='320,0,0,0' Width='200' VerticalAlignment='Top'/></Grid>", &hr);
+    if (!object) { check(0, "loads, hr %#lx", hr); return; }
+    view = find(object, L"view", &IID_IInspectable);
+    picker = find(object, L"picker", &IID_IInspectable);
+    hear(view, "SelectedDatesChanged", &ICalendarView_add_SelectedDatesChanged);
+    hear(view, "DayItem", &ICalendarView_add_CalendarViewDayItemChanging);
+    set_display_date(view, TICKS_2024_06_12 + TICKS_PER_DAY / 2);
+    clear();
+    show(object);
+    pump(300);
+    check(day_items == 42 && day_updates == 1, "CalendarViewDayItemChanging for each day, %u, and a later phase, %u", day_items, day_updates);
+
+    /* June 2024 begins on a Saturday: the 12th is in the third row, a Wednesday */
+    click(148, 184);
+    raised("SelectedDatesChanged", "a day clicked");
+    count = selected_dates(view, &ticks);
+    check(count == 1 && !days_after(ticks), "SelectedDates has it, %u, %I64d days off", count, days_after(ticks));
+    mouse_input(600, 400, 0);
+    snapshot();
+    check(pixel(129, 170) == 0x0078d7, "with the accent border, %06lx", pixel(129, 170));
+    check(near_to(pixel(6, 84), 0xf2, 0xf2, 0xf2) && near_to(pixel(6, 126), 255, 255, 255), "days of another month are shaded, %06lx, %06lx",
+          pixel(6, 84), pixel(6, 126));
+    clear();
+    click(190, 184);
+    raised("", "a day the app blacked out");
+    click(148, 226);
+    count = selected_dates(view, &ticks);
+    raised("SelectedDatesChanged", "another day");
+    check(count == 1 && days_after(ticks) == 7, "in place of the first, %u, %I64d days off", count, days_after(ticks));
+    click(148, 226);
+    count = selected_dates(view, &ticks);
+    check(!count, "the same again: none, %u", count);
+    day_items = 0;
+    click(275, 20);
+    check(day_items > 30, "the arrow shows the next month, %u other days", day_items);
+    click(60, 20);
+    call(view, &ICalendarView_get_DisplayMode, &mode);
+    check(mode == 1, "the header shows the year, %ld", mode);
+    click(37, 80);   /* January */
+    call(view, &ICalendarView_get_DisplayMode, &mode);
+    check(mode == 0, "and a month in it the month, %ld", mode);
+
+    clear();
+    hear(picker, "DateChanged", &ICalendarDatePicker_add_DateChanged);
+    hear(picker, "Opened", &ICalendarDatePicker_add_Opened);
+    hear(picker, "Closed", &ICalendarDatePicker_add_Closed);
+    click(400, 40);
+    pump(300);
+    raised("Opened", "a date picker clicked");
+    call(picker, &ICalendarDatePicker_get_IsCalendarOpen, &open);
+    check(open == 1, "IsCalendarOpen, %d", open);
+    GetLocalTime(&now);
+    press_key(VK_RETURN);
+    pump(300);
+    raised("Opened DateChanged Closed", "Enter takes the day the calendar opened at");
+    call(picker, &ICalendarDatePicker_get_IsCalendarOpen, &open);
+    check(!open, "it is closed, %d", open);
+    call(picker, &ICalendarDatePicker_get_Date, &date);
+    if (date)
+    {
+        IUnknown_QueryInterface(date, &IID_IPropertyValue, (void **)&value);
+        if (value) { IPropertyValue_GetDateTime(value, (DateTime *)&ticks); IPropertyValue_Release(value); }
+        IUnknown_Release(date);
+    }
+    ft.dwLowDateTime = ticks;
+    ft.dwHighDateTime = ticks >> 32;
+    FileTimeToLocalFileTime(&ft, &ft);
+    FileTimeToSystemTime(&ft, &chosen);
+    check(date && chosen.wDay == now.wDay && chosen.wMonth == now.wMonth && chosen.wYear == now.wYear, "today, %u-%02u-%02u",
+          chosen.wYear, chosen.wMonth, chosen.wDay);
+    IInspectable_Release(view);
+    IInspectable_Release(picker);
+    unload(object);
 }
 
 static void item_middle(IInspectable *list, INT32 index, int *x, int *y)
@@ -897,6 +1161,8 @@ static void CALLBACK verify(HWND window, UINT msg, UINT_PTR id, DWORD time)
     check_flyout();
     check_trimming();
     check_drawing();
+    check_svg();
+    check_calendar();
     check_drags();
     statics = get_factory(L"Windows.UI.Xaml.Application", &IID_IApplicationStatics);
     IApplicationStatics_get_Current(statics, &app);
