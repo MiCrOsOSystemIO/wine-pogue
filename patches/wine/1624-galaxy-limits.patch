@@ -1,0 +1,316 @@
+Subject: galaxy: Limits and lifetimes for what other computers on the network send.
+
+The numbers of players, connections and lobbies and the data waiting to be read are limited, a connection that doesn't
+say who it is ends after ten seconds, "who is there" is answered at most once a second, and a packet without its channel
+is dropped.
+
+Texts given to the game as pointers stay valid for a while after they are replaced. A save file is written beside the old
+one and then takes its place. The network thread wakes less often while nobody is connected.
+
+diff --git a/dlls/galaxy/galaxy.c b/dlls/galaxy/galaxy.c
+--- a/dlls/galaxy/galaxy.c
++++ b/dlls/galaxy/galaxy.c
+@@ -63,6 +63,16 @@
+ void utf8(const WCHAR *w, char *buf, int size) { WideCharToMultiByte(CP_UTF8, 0, w, -1, buf, size, NULL, NULL); }
+ DWORD gx_now(void) { return GetTickCount(); }
+ 
++/* Values given to the game as pointers can be replaced or removed by the LAN thread while the game still reads them:
++ * the last ones are kept for a while instead of being freed at once. */
++static void retire_value(char *value)
++{
++    static void *retired[1024];
++    static LONG next;
++    UINT32 i = (UINT32)InterlockedIncrement(&next) % ARRAY_SIZE(retired);
++    HeapFree(GetProcessHeap(), 0, InterlockedExchangePointer(&retired[i], value));
++}
++
+ const char *kv_get(const struct kvs *kv, const char *key)
+ {
+     int i;
+@@ -77,7 +87,7 @@
+         if (!strcmp(kv->k[i], key))
+         {
+             if (!strcmp(kv->v[i], value)) return FALSE;
+-            HeapFree(GetProcessHeap(), 0, kv->v[i]);
++            retire_value(kv->v[i]);
+             kv->v[i] = xstrdup(value);
+             return TRUE;
+         }
+@@ -96,7 +106,7 @@
+         if (!strcmp(kv->k[i], key))
+         {
+             HeapFree(GetProcessHeap(), 0, kv->k[i]);
+-            HeapFree(GetProcessHeap(), 0, kv->v[i]);
++            retire_value(kv->v[i]);
+             memmove(kv->k + i, kv->k + i + 1, (kv->n - i - 1) * sizeof(char *));
+             memmove(kv->v + i, kv->v + i + 1, (kv->n - i - 1) * sizeof(char *));
+             kv->n--;
+@@ -1145,14 +1155,18 @@
+ }
+ static void GCALL sto_FileWrite(void *self, const char *name, const void *data, UINT32 size)
+ {
+-    WCHAR path[MAX_PATH * 2];
++    WCHAR path[MAX_PATH * 2], tmp[MAX_PATH * 2 + 16];
+     HANDLE h;
+-    DWORD put;
++    DWORD put = 0;
++    BOOL ok;
+     if (!storage_path(name, path)) return;
+     make_dirs(path);
+-    if ((h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, 0)) == INVALID_HANDLE_VALUE) return;
+-    if (size) WriteFile(h, data, size, &put, NULL);
+-    CloseHandle(h);
++    /* written beside it first: a failed write leaves the old file */
++    swprintf(tmp, ARRAY_SIZE(tmp), L"%s.pogue-tmp", path);
++    if ((h = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, 0)) == INVALID_HANDLE_VALUE) return;
++    ok = !size || (WriteFile(h, data, size, &put, NULL) && put == size);
++    if (!CloseHandle(h)) ok = FALSE;
++    if (!ok || !MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING)) DeleteFileW(tmp);
+ }
+ static UINT32 GCALL sto_FileRead(void *self, const char *name, void *data, UINT32 size)
+ {
+diff --git a/dlls/galaxy/glan.c b/dlls/galaxy/glan.c
+--- a/dlls/galaxy/glan.c
++++ b/dlls/galaxy/glan.c
+@@ -22,6 +22,12 @@
+ #define BEACON_MAGIC 0x314c4757   /* "WGL1" */
+ #define MAX_FRAME (4 * 1024 * 1024)
+ #define PEER_TIMEOUT 8000
++#define HELLO_TIMEOUT 10000
++#define MAX_USERS 4096
++#define MAX_LINKS 128
++#define MAX_LOBBIES 256
++#define MAX_PACKET_BYTES (64 * 1024 * 1024)   /* received and not read by the game yet */
++#define MAX_QUEUED (32 * 1024 * 1024)         /* waiting for one player to read it */
+ #define ID_LOBBY ((UINT64)1 << 56)
+ #define ID_USER_BASE (((UINT64)2 << 56) | 48628211827495000ull)
+ 
+@@ -50,6 +56,7 @@
+     SOCKET s;
+     struct user *user;   /* NULL for an accepted link until its hello */
+     BOOL outgoing, connecting, dead;
++    DWORD since;         /* when it was accepted */
+     struct wbuf in, out;
+ };
+ 
+@@ -81,6 +88,9 @@
+ static BOOL started;
+ static DWORD last_hello;
+ static UINT32 lobby_counter;
++static UINT32 packet_bytes;
++static DWORD last_answer;       /* to a "who is there" */
++static BOOL answer_due;
+ 
+ /* ---- buffers ---- */
+ 
+@@ -178,6 +188,7 @@
+ static void link_queue(struct link *l, int type, const void *data, UINT32 len)
+ {
+     UINT32 total = len + 1;
++    if (l->out.n > MAX_QUEUED) { link_close(l); return; }
+     w_u32(&l->out, total);
+     w_u8(&l->out, type);
+     w_bytes(&l->out, data, len);
+@@ -412,6 +423,7 @@
+         read_kvs(r, &m->data);
+     }
+     if (r->err || tmp.hash != gx_client_hash) goto done;
++    if (!find_lobby(id) && list_count(&lobbies) >= MAX_LOBBIES) goto done;
+     l = get_lobby(id);
+     was_in = l->in;
+     if (l->in || l->joining)
+@@ -493,11 +505,21 @@
+         char *name = r_str(r);
+         struct sockaddr_in a;
+         int alen = sizeof(a);
+-        if (r->err || id == gx_user_id || hash != gx_client_hash) { HeapFree(GetProcessHeap(), 0, name); link_close(lk); return; }
++        if (r->err || id == gx_user_id || hash != gx_client_hash || (!find_user(id) && list_count(&users) >= MAX_USERS))
++        {
++            HeapFree(GetProcessHeap(), 0, name);
++            link_close(lk);
++            return;
++        }
+         u = get_user(id);
+         lstrcpynA(u->name, name, sizeof(u->name));
+         HeapFree(GetProcessHeap(), 0, name);
+         if (!lk->outgoing && !getpeername(lk->s, (struct sockaddr *)&a, &alen) && !u->ip) u->ip = a.sin_addr.s_addr;
++        if (lk->user && lk->user != u)   /* another player answers on it: the one before has no link to it any more */
++        {
++            if (lk->user->link == lk) lk->user->link = NULL;
++            lk->user = NULL;
++        }
+         if (u->link && u->link != lk)
+         {   /* two links made at once: the one the lower ID opened stays */
+             BOOL keep_new = (lk->outgoing ? gx_user_id : id) <= (u->link->outgoing ? gx_user_id : id);
+@@ -518,8 +540,13 @@
+     {
+     case F_P2P:
+     {
+-        struct pkt *p = xalloc(sizeof(*p));
+-        UINT32 n = r->n - r->pos - 1;
++        struct pkt *p;
++        UINT32 n;
++        if (r->pos >= r->n) break;   /* not even the channel byte */
++        n = r->n - r->pos - 1;
++        if (packet_bytes >= MAX_PACKET_BYTES) break;
++        packet_bytes += n;
++        p = xalloc(sizeof(*p));
+         p->from = u->id;
+         p->channel = r_u8(r);
+         p->n = n;
+@@ -639,7 +666,12 @@
+     for (;;)
+     {
+         int n = recv(l->s, buf, sizeof(buf), 0);
+-        if (n > 0) { w_bytes(&l->in, buf, n); continue; }
++        if (n > 0)
++        {
++            w_bytes(&l->in, buf, n);
++            if (l->in.n >= MAX_FRAME + 4) break;   /* the rest after these frames */
++            continue;
++        }
+         if (n < 0 && WSAGetLastError() == WSAEWOULDBLOCK) break;
+         link_close(l);   /* the other side closed or it failed */
+         return;
+@@ -649,7 +681,8 @@
+         UINT32 len;
+         struct rbuf r;
+         memcpy(&len, l->in.d, 4);
+-        if (len < 1 || len > MAX_FRAME) { link_close(l); return; }
++        /* a hello is small: nothing bigger before it */
++        if (len < 1 || len > MAX_FRAME || (!l->user && len > 4096)) { link_close(l); return; }
+         if (l->in.n < 4 + len) break;
+         r.d = l->in.d + 5; r.n = len - 1; r.pos = 0; r.err = FALSE;
+         handle_frame(l, l->in.d[4], &r);
+@@ -705,14 +738,15 @@
+     char *name = r_str(&r);
+     struct user *u;
+     if (r.err || magic != BEACON_MAGIC || id == gx_user_id || hash != gx_client_hash) goto done;
++    if (kind == BEACON_BYE) { if ((u = find_user(id))) user_gone(u); goto done; }
++    if (!find_user(id) && list_count(&users) >= MAX_USERS) goto done;
+     u = get_user(id);
+-    if (kind == BEACON_BYE) { user_gone(u); goto done; }
+     lstrcpynA(u->name, name, sizeof(u->name));
+     u->ip = from->sin_addr.s_addr;
+     u->port = port;
+     u->last_seen = gx_now();
+     if (!u->online) u->online = TRUE;
+-    if (kind == BEACON_WHO) send_beacon(BEACON_HELLO);
++    if (kind == BEACON_WHO) answer_due = TRUE;   /* by the thread, at most once a second */
+     if (!u->link && gx_user_id < id) link_connect(u);   /* the lower ID opens the link */
+ done:
+     HeapFree(GetProcessHeap(), 0, name);
+@@ -722,12 +756,12 @@
+ {
+     while (running)
+     {
+-        fd_set rd, wr;
++        fd_set rd, wr, ex;
+         struct timeval tv = { 0, 20000 };
+         struct link *l, *ln;
+         struct user *u, *un;
+         DWORD now;
+-        FD_ZERO(&rd); FD_ZERO(&wr);
++        FD_ZERO(&rd); FD_ZERO(&wr); FD_ZERO(&ex);
+         FD_SET(udp_sock, &rd);
+         FD_SET(listen_sock, &rd);
+         EnterCriticalSection(&gx_cs);
+@@ -735,10 +769,13 @@
+         {
+             if (l->dead || l->s == INVALID_SOCKET) continue;
+             if (l->connecting || l->out.n) FD_SET(l->s, &wr);
+-            if (!l->connecting) FD_SET(l->s, &rd);
++            if (l->connecting) FD_SET(l->s, &ex);   /* where a failed connect shows */
++            else FD_SET(l->s, &rd);
+         }
++        /* with no links there is only the beacon's two seconds to keep, and data wakes the select anyway */
++        if (list_empty(&links)) tv.tv_usec = 200000;
+         LeaveCriticalSection(&gx_cs);
+-        select(0, &rd, &wr, NULL, &tv);
++        select(0, &rd, &wr, &ex, &tv);
+         EnterCriticalSection(&gx_cs);
+         now = gx_now();
+         if (FD_ISSET(udp_sock, &rd))
+@@ -760,8 +797,10 @@
+             u_long nb = 1;
+             while ((s = accept(listen_sock, NULL, NULL)) != INVALID_SOCKET)
+             {
++                if (list_count(&links) >= MAX_LINKS) { closesocket(s); continue; }
+                 l = xalloc(sizeof(*l));
+                 l->s = s;
++                l->since = now;
+                 ioctlsocket(s, FIONBIO, &nb);
+                 list_add_tail(&links, &l->entry);
+             }
+@@ -770,7 +809,8 @@
+         {
+             if (!l->dead && l->s != INVALID_SOCKET)
+             {
+-                if (l->connecting && FD_ISSET(l->s, &wr))
++                if (l->connecting && FD_ISSET(l->s, &ex)) link_close(l);
++                else if (l->connecting && FD_ISSET(l->s, &wr))
+                 {
+                     int err = 0, len = sizeof(err);
+                     getsockopt(l->s, SOL_SOCKET, SO_ERROR, (char *)&err, &len);
+@@ -778,6 +818,7 @@
+                 }
+                 if (!l->dead && FD_ISSET(l->s, &rd)) link_read(l);
+                 if (!l->dead && !l->connecting) link_flush(l);
++                if (!l->dead && !l->outgoing && !l->user && now - l->since > HELLO_TIMEOUT) link_close(l);
+             }
+             if (l->dead)
+             {
+@@ -787,6 +828,12 @@
+                 HeapFree(GetProcessHeap(), 0, l);
+             }
+         }
++        if (answer_due && now - last_answer >= 1000)
++        {
++            answer_due = FALSE;
++            last_answer = now;
++            send_beacon(BEACON_HELLO);
++        }
+         if (now - last_hello >= 2000)
+         {
+             last_hello = now;
+@@ -1336,6 +1383,7 @@
+         p->n = size;
+         p->d = xalloc(size);
+         memcpy(p->d, data, size);
++        packet_bytes += size;
+         list_add_tail(&packets, &p->entry);
+         gx_event(LT_NETWORKING, NULL, 1, "UU", size, channel, 0, 0, NULL);
+         ok = TRUE;
+@@ -1358,6 +1406,14 @@
+     return NULL;
+ }
+ 
++static void packet_remove(struct pkt *p)
++{
++    list_remove(&p->entry);
++    packet_bytes -= p->n;
++    HeapFree(GetProcessHeap(), 0, p->d);
++    HeapFree(GetProcessHeap(), 0, p);
++}
++
+ BOOL p2p_available(UINT32 *size, UINT32 channel)
+ {
+     struct pkt *p;
+@@ -1378,7 +1434,7 @@
+         memcpy(dest, p->d, p->n);
+         if (size) *size = p->n;
+         if (from) *from = p->from;
+-        if (pop) { list_remove(&p->entry); HeapFree(GetProcessHeap(), 0, p->d); HeapFree(GetProcessHeap(), 0, p); }
++        if (pop) packet_remove(p);
+         ok = TRUE;
+     }
+     LeaveCriticalSection(&gx_cs);
+@@ -1389,7 +1445,7 @@
+ {
+     struct pkt *p;
+     EnterCriticalSection(&gx_cs);
+-    if ((p = first_packet(channel))) { list_remove(&p->entry); HeapFree(GetProcessHeap(), 0, p->d); HeapFree(GetProcessHeap(), 0, p); }
++    if ((p = first_packet(channel))) packet_remove(p);
+     LeaveCriticalSection(&gx_cs);
+ }
+ 
