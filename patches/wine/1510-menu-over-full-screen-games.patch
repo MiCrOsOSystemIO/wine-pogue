@@ -1,0 +1,310 @@
+Subject: pogueoverlay, user32: The in-game menu stays over full screen games that leave full screen without the focus
+
+Many full screen games minimise themselves, or go back to a window, as soon as another window is in front: the in-game
+menu then opened over the desktop, or went away with the game. Such a game isn't told of the menu now: it gets no message
+that it lost the focus, as a game left running gets none already, and GetForegroundWindow, which games and Direct3D ask on
+every frame, still answers with its own window. What has to know of the menu (controllers, DirectInput) asks
+GetGUIThreadInfo.
+
+A game that isn't told doesn't let go of what is held down, so the keys and mouse buttons are released for it just before
+the menu opens. Store and GDK games, and DOS and Windows 3.x programs, are told as before.
+
+diff --git a/dlls/dinput/device.c b/dlls/dinput/device.c
+--- a/dlls/dinput/device.c
++++ b/dlls/dinput/device.c
+@@ -474,17 +474,19 @@
+ static HRESULT WINAPI dinput_device_Acquire( IDirectInputDevice8W *iface )
+ {
+     struct dinput_device *impl = impl_from_IDirectInputDevice8W( iface );
++    GUITHREADINFO info = { sizeof(info) };   /* GetForegroundWindow may not tell of the menu */
+     HRESULT hr = DI_OK;
+     DWORD pid;
+ 
+     TRACE( "iface %p.\n", iface );
+ 
++    GetGUIThreadInfo( 0, &info );
+     EnterCriticalSection( &impl->crit );
+     if (impl->status == STATUS_ACQUIRED)
+         hr = DI_NOEFFECT;
+     else if (!impl->user_format.rgodf)
+         hr = DIERR_INVALIDPARAM;
+-    else if ((impl->dwCoopLevel & DISCL_FOREGROUND) && impl->win != GetForegroundWindow())
++    else if ((impl->dwCoopLevel & DISCL_FOREGROUND) && impl->win != info.hwndActive)
+         hr = DIERR_OTHERAPPHASPRIO;
+     else if ((impl->dwCoopLevel & DISCL_FOREGROUND) && (!GetWindowThreadProcessId( impl->win, &pid ) || pid != GetCurrentProcessId()))
+         hr = DIERR_INVALIDPARAM;
+diff --git a/dlls/gameinput/gameinput.c b/dlls/gameinput/gameinput.c
+--- a/dlls/gameinput/gameinput.c
++++ b/dlls/gameinput/gameinput.c
+@@ -1538,7 +1538,8 @@
+ 
+ static BOOL in_focus(void)
+ {
+-    HWND window = GetForegroundWindow();
++    GUITHREADINFO info = { sizeof(info) };   /* GetForegroundWindow may not tell of the menu */
++    HWND window = GetGUIThreadInfo( 0, &info ) ? info.hwndActive : NULL;
+     DWORD pid = 0;
+ 
+     if (window) GetWindowThreadProcessId( window, &pid );
+diff --git a/dlls/user32/input.c b/dlls/user32/input.c
+--- a/dlls/user32/input.c
++++ b/dlls/user32/input.c
+@@ -53,6 +53,21 @@
+ }
+ 
+ /***********************************************************************
++ *           GetForegroundWindow   (USER32.@)
++ */
++HWND WINAPI GetForegroundWindow(void)
++{
++    HWND foreground = NtUserGetForegroundWindow(), game;
++
++    /* wine-pogue's in-game menu over a full screen game, which isn't told it lost the focus (win32u's
++     * set_foreground_window): nor is it when it asks, as games and Direct3D do on every frame, to pause or to leave
++     * full screen. What must know that the menu is open asks GetGUIThreadInfo. */
++    if (!foreground || WIN_IsCurrentProcess( foreground )) return foreground;
++    game = GetPropW( foreground, L"__wine_pogue_focus_untold" );
++    return game && WIN_IsCurrentProcess( game ) ? game : foreground;
++}
++
++/***********************************************************************
+  *           get_locale_kbd_layout
+  */
+ static HKL get_locale_kbd_layout(void)
+diff --git a/dlls/user32/user32.spec b/dlls/user32/user32.spec
+--- a/dlls/user32/user32.spec
++++ b/dlls/user32/user32.spec
+@@ -565,7 +565,7 @@
+ @ stdcall GetDpiFromDpiAwarenessContext(long)
+ # @ stub GetExtendedPointerDeviceProperty
+ @ stdcall GetFocus()
+-@ stdcall GetForegroundWindow() NtUserGetForegroundWindow
++@ stdcall GetForegroundWindow()
+ @ stdcall GetGUIThreadInfo(long ptr) NtUserGetGUIThreadInfo
+ @ stdcall GetGestureConfig(long long long ptr ptr long)
+ @ stdcall GetGestureExtraArgs(long long ptr)
+diff --git a/dlls/windows.gaming.input/gamepad.c b/dlls/windows.gaming.input/gamepad.c
+--- a/dlls/windows.gaming.input/gamepad.c
++++ b/dlls/windows.gaming.input/gamepad.c
+@@ -269,10 +269,11 @@
+  * and the app sees it at rest, as Windows gives a controller only to the app in front */
+ static BOOL menu_over_app(void)
+ {
+-    HWND window = GetForegroundWindow(), app;
++    GUITHREADINFO info = { sizeof(info) };   /* GetForegroundWindow may not tell of the menu */
++    HWND window, app;
+     DWORD pid = 0;
+ 
+-    if (!window) return FALSE;
++    if (!GetGUIThreadInfo( 0, &info ) || !(window = info.hwndActive)) return FALSE;
+     GetWindowThreadProcessId( window, &pid );
+     if (pid == GetCurrentProcessId() || !(app = GetPropW( window, L"__wine_pogue_menu_over" ))) return FALSE;
+     pid = 0;
+diff --git a/dlls/xinput1_3/main.c b/dlls/xinput1_3/main.c
+--- a/dlls/xinput1_3/main.c
++++ b/dlls/xinput1_3/main.c
+@@ -910,10 +910,11 @@
+  * in front): the controller works the menu, and the app sees it at rest */
+ static BOOL menu_over_app(void)
+ {
+-    HWND window = GetForegroundWindow(), app;
++    GUITHREADINFO info = { sizeof(info) };   /* GetForegroundWindow may not tell of the menu */
++    HWND window, app;
+     DWORD pid = 0;
+ 
+-    if (!window) return FALSE;
++    if (!GetGUIThreadInfo( 0, &info ) || !(window = info.hwndActive)) return FALSE;
+     GetWindowThreadProcessId( window, &pid );
+     if (pid == GetCurrentProcessId() || !(app = GetPropW( window, L"__wine_pogue_menu_over" ))) return FALSE;
+     pid = 0;
+diff --git a/programs/pogueoverlay/main.c b/programs/pogueoverlay/main.c
+--- a/programs/pogueoverlay/main.c
++++ b/programs/pogueoverlay/main.c
+@@ -166,6 +166,11 @@
+ static UINT type_message;
+ /* the game is left running under the menu (WINE_OVERLAY_PAUSE=0): the keyboard types each key into it at once */
+ static BOOL keep_game_active;
++/* a full screen game that is paused without being told it lost the focus: many minimise themselves then, or go back to a
++ * window, and would leave the menu over the desktop or hide it with them */
++static BOOL focus_untold;
++static BOOL esc_toggled;   /* Esc is held down, and opened or closed the menu */
++static BOOL releasing_keys;   /* what release_keys sends is for the game, not for the menu's hooks */
+ /* the game's cursor clip as the menu opened (a game that looks with the mouse clips the pointer, often to a point),
+  * lifted while the menu is open so the pointer moves, and put back as it closes */
+ static RECT game_clip;
+@@ -1390,6 +1395,45 @@
+     return menu_open;
+ }
+ 
++/* a game that isn't told it lost the focus doesn't let go of what is held down, and the menu gets the releases: they
++ * are sent while the game still has the input, in every way it may read it */
++static void release_keys(void)
++{
++    INPUT inputs[256] = { 0 };
++    UINT count = 0, vk;
++
++    for (vk = VK_LBUTTON; vk < 255; vk++)
++    {
++        if (!(GetAsyncKeyState( vk ) & 0x8000)) continue;
++        if (vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU || vk == VK_CANCEL) continue;   /* the left and right ones */
++        if (vk == VK_ESCAPE && esc_toggled) continue;   /* it opened the menu: the game never got it */
++        if (vk <= VK_XBUTTON2)
++        {
++            inputs[count].type = INPUT_MOUSE;
++            inputs[count].mi.dwFlags = vk == VK_LBUTTON ? MOUSEEVENTF_LEFTUP : vk == VK_RBUTTON ? MOUSEEVENTF_RIGHTUP :
++                                       vk == VK_MBUTTON ? MOUSEEVENTF_MIDDLEUP : MOUSEEVENTF_XUP;
++            if (vk == VK_XBUTTON1) inputs[count].mi.mouseData = XBUTTON1;
++            if (vk == VK_XBUTTON2) inputs[count].mi.mouseData = XBUTTON2;
++        }
++        else
++        {
++            UINT scan = MapVirtualKeyW( vk, MAPVK_VK_TO_VSC_EX );
++
++            inputs[count].type = INPUT_KEYBOARD;
++            inputs[count].ki.wVk = vk;
++            inputs[count].ki.wScan = scan & 0xff;
++            inputs[count].ki.dwFlags = KEYEVENTF_KEYUP | (scan & 0xff00 ? KEYEVENTF_EXTENDEDKEY : 0);
++        }
++        count++;
++    }
++    if (!count) return;
++    TRACE( "%u released\n", count );
++    releasing_keys = TRUE;
++    SendInput( count, inputs, sizeof(INPUT) );
++    releasing_keys = FALSE;
++    Sleep( 40 );   /* the game reads them before the menu is over it */
++}
++
+ void open_menu(void)
+ {
+     HWND game = GetForegroundWindow();
+@@ -1466,18 +1510,21 @@
+     /* transient for the game while shown (winex11): its window manager keeps the game, and the menu, above the
+      * taskbar */
+     SetPropW( overlay_hwnd, L"__wine_x11_overlay_over", game );
++    /* a game left running (WINE_OVERLAY_PAUSE=0: Minecraft, so LAN and online games go on) isn't told it lost the
++     * focus as the menu takes the input (win32u's set_foreground_window), or it would pause itself */
++    /* a disconnect notice only tells: it never freezes the game, as it never asks for anything */
++    keep_game_active = opening_for_disconnect || !pause_wanted( pid );
++    focus_untold = is_plain_full_screen( game );
++    if (keep_game_active || focus_untold) release_keys();
+     /* the menu has all the input while it is open, whether the game runs behind it or not: win32u drops what the game
+      * is sent (keyboard, mouse, touch, raw input, and its own SetCursorPos and ClipCursor), as do GameInput, the
+      * Windows.Gaming.Input gamepad and XInput */
+     SetPropW( overlay_hwnd, L"__wine_pogue_menu_over", game );
+     lift_clip();
+-    /* a game left running (WINE_OVERLAY_PAUSE=0: Minecraft, so LAN and online games go on) isn't told it lost the
+-     * focus as the menu takes the input (win32u's set_foreground_window), or it would pause itself */
+-    /* a disconnect notice only tells: it never freezes the game, as it never asks for anything */
+-    keep_game_active = opening_for_disconnect || !pause_wanted( pid );
+     build_items();   /* Pause Game's On or Off */
+     redraw();
+-    if (keep_game_active) SetPropW( overlay_hwnd, L"__wine_pogue_keep_game_active", game );
++    if (keep_game_active || focus_untold) SetPropW( overlay_hwnd, L"__wine_pogue_keep_game_active", game );
++    if (focus_untold) SetPropW( overlay_hwnd, L"__wine_pogue_focus_untold", game );   /* user32's GetForegroundWindow */
+     menu_cursor_saved = GetCursorPos( &menu_cursor );
+     menu_clicked = FALSE;
+     SetWindowPos( overlay_hwnd, HWND_TOPMOST, screen_x, screen_y, width, height, SWP_SHOWWINDOW );
+@@ -1499,11 +1546,14 @@
+     osk_text[0] = 0;   /* typed in already, or for the other way of typing */
+     if (pause)
+     {
+-        /* the game sees itself lose the focus, as when the menu opens over a game it pauses */
+-        RemovePropW( overlay_hwnd, L"__wine_pogue_keep_game_active" );
+         keep_game_active = FALSE;
+-        SetForegroundWindow( target_hwnd );
+-        SetForegroundWindow( overlay_hwnd );
++        /* the game sees itself lose the focus, as when the menu opens over a game it pauses */
++        if (!focus_untold)
++        {
++            RemovePropW( overlay_hwnd, L"__wine_pogue_keep_game_active" );
++            SetForegroundWindow( target_hwnd );
++            SetForegroundWindow( overlay_hwnd );
++        }
+         pause_game();
+     }
+     else
+@@ -1514,9 +1564,12 @@
+         target_self_paused = target_suspending = FALSE;
+         /* the game gets the focus back, then the menu takes it again without telling it */
+         keep_game_active = TRUE;
+-        SetForegroundWindow( target_hwnd );
+-        SetPropW( overlay_hwnd, L"__wine_pogue_keep_game_active", target_hwnd );
+-        SetForegroundWindow( overlay_hwnd );
++        if (!focus_untold)
++        {
++            SetForegroundWindow( target_hwnd );
++            SetPropW( overlay_hwnd, L"__wine_pogue_keep_game_active", target_hwnd );
++            SetForegroundWindow( overlay_hwnd );
++        }
+     }
+     TRACE( "game %s\n", pause ? "paused" : "left running" );
+     set_drift();
+@@ -1563,6 +1616,7 @@
+     else finish_close();
+     if (give_back_focus && IsWindow( target_hwnd )) SetForegroundWindow( target_hwnd );
+     RemovePropW( overlay_hwnd, L"__wine_pogue_keep_game_active" );
++    RemovePropW( overlay_hwnd, L"__wine_pogue_focus_untold" );
+     keep_game_active = FALSE;
+     TRACE( "menu closed\n" );
+ }
+@@ -2490,14 +2544,14 @@
+ /* Shift+Esc opens and closes the menu: seen here, by the hook, whatever the menu's state, from the keys' own events
+  * (Shift's state kept here, as the asynchronous state may not show it yet), once per press (the key's repeats and its
+  * release are swallowed with it) and before Steam's controller layout keys are told apart */
+-static BOOL shift_held, esc_held, esc_toggled;
++static BOOL shift_held, esc_held;
+ 
+ static LRESULT CALLBACK menu_key_proc( int code, WPARAM wparam, LPARAM lparam )
+ {
+     const KBDLLHOOKSTRUCT *info = (const KBDLLHOOKSTRUCT *)lparam;
+     BOOL down = !(info->flags & LLKHF_UP);
+ 
+-    if (code != HC_ACTION) return CallNextHookEx( 0, code, wparam, lparam );
++    if (code != HC_ACTION || (releasing_keys && info->flags & LLKHF_INJECTED)) return CallNextHookEx( 0, code, wparam, lparam );
+     if (info->vkCode == VK_SHIFT || info->vkCode == VK_LSHIFT || info->vkCode == VK_RSHIFT) shift_held = down;
+     if (info->vkCode == VK_ESCAPE)
+     {
+@@ -2534,7 +2588,7 @@
+ {
+     const MSLLHOOKSTRUCT *info = (const MSLLHOOKSTRUCT *)lparam;
+ 
+-    if (code != HC_ACTION || !menu_open) return CallNextHookEx( 0, code, wparam, lparam );
++    if (code != HC_ACTION || !menu_open || (releasing_keys && info->flags & LLMHF_INJECTED)) return CallNextHookEx( 0, code, wparam, lparam );
+     if (wparam != WM_MOUSEMOVE) menu_clicked = TRUE;
+     PostMessageW( overlay_hwnd, WM_OVERLAY_MOUSE, wparam, MAKELPARAM( info->pt.x, info->pt.y ) );
+     /* motion goes on to Wine, so the pointer moves and the menu's window (not the game's) is the one under it, with
+diff --git a/programs/pogueoverlay/pogueoverlay.h b/programs/pogueoverlay/pogueoverlay.h
+--- a/programs/pogueoverlay/pogueoverlay.h
++++ b/programs/pogueoverlay/pogueoverlay.h
+@@ -30,3 +30,4 @@
+ /* titlebar.c */
+ extern void create_title_bar(void);
+ extern void hide_title_bar(void);
++extern BOOL is_plain_full_screen( HWND game );
+diff --git a/programs/pogueoverlay/titlebar.c b/programs/pogueoverlay/titlebar.c
+--- a/programs/pogueoverlay/titlebar.c
++++ b/programs/pogueoverlay/titlebar.c
+@@ -147,6 +147,22 @@
+ }
+ 
+ /* whether the bar may come over this game, and all it shows of it.  Asked once, as it is about to come. */
++/* a regular Windows program's full screen window: not a Store app, a GDK game, or a DOS or Windows 3.x one */
++BOOL is_plain_full_screen( HWND game )
++{
++    WCHAR path[MAX_PATH], *name;
++    DWORD pid, own;
++    RECT monitor;
++
++    if (!is_full_screen( game, &monitor ) || !GetWindowThreadProcessId( game, &pid )) return FALSE;
++    own = pid;
++    EnumWindows( find_own_bar, (LPARAM)&own );
++    if (!own) return FALSE;
++    get_program_path( pid, path, ARRAY_SIZE(path) );
++    name = wcsrchr( path, '\\' );
++    return !name || wcsicmp( name + 1, L"winevdm.exe" );
++}
++
+ static BOOL prepare_bar( HWND game )
+ {
+     WCHAR path[MAX_PATH], value[32], *name;
