@@ -35,6 +35,10 @@ SIGNATURE = {'boolean': 'b1', 'BYTE': 'u1', 'INT32': 'i4', 'UINT32': 'u4', 'INT6
              'UINT16': 'u2', 'INT16': 'i2', 'HSTRING': 'string'}
 
 
+# the IReference<T> of a time and a date
+REFERENCES = {'Windows.Foundation.TimeSpan': '604d0c4c-91de-5c2a-935f-362f13eaf800',
+              'Windows.Foundation.DateTime': '5541d8a7-497c-5aa4-86fc-7713adbf2a2c'}
+
 class Types:
     def __init__(self, winmd):
         self.w = WinRT(Metadata(winmd))
@@ -81,6 +85,8 @@ class Types:
 
     def object_iid(self, t):
         """the interface a setter takes an object as, or None"""
+        if t.kind == 'generic' and 'IReference' in t.name:
+            return REFERENCES.get(t.args[0].name)
         if t.kind != 'named' or t.name not in self.w.types: return None
         index = self.w.types[t.name]
         kind = self.w.kind(index)

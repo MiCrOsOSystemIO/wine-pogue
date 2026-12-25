@@ -262,6 +262,9 @@ static const struct slot IDatePicker_add_DateChanged = {{0x06da3946,0x08b8,0x410
 static const struct slot IDatePicker_get_Date = {{0x06da3946,0x08b8,0x4103,{0x8b,0x8a,0x09,0x3e,0xfd,0x6a,0x76,0x57}}, 12};
 static const struct slot IDatePicker_get_MaxYear = {{0x06da3946,0x08b8,0x4103,{0x8b,0x8a,0x09,0x3e,0xfd,0x6a,0x76,0x57}}, 28};
 static const struct slot IDatePicker_get_MinYear = {{0x06da3946,0x08b8,0x4103,{0x8b,0x8a,0x09,0x3e,0xfd,0x6a,0x76,0x57}}, 26};
+static const struct slot ITimeline_get_Duration = {{0x0bc465dc,0xbe4d,0x4d0d,{0x95,0x49,0x22,0x08,0xb7,0x15,0xf4,0x0d}}, 10};
+static const struct slot ITimePicker3_get_SelectedTime = {{0xfa6e4f91,0xac32,0x59a4,{0x94,0xda,0x8b,0x3d,0x64,0x28,0x9e,0xd6}}, 6};
+static const struct slot ITimePicker3_put_SelectedTime = {{0xfa6e4f91,0xac32,0x59a4,{0x94,0xda,0x8b,0x3d,0x64,0x28,0x9e,0xd6}}, 7};
 static const struct slot IDatePicker_put_Date = {{0x06da3946,0x08b8,0x4103,{0x8b,0x8a,0x09,0x3e,0xfd,0x6a,0x76,0x57}}, 13};
 static const struct slot IUIElement_add_GotFocus = {{0x676d0be9,0xb65c,0x41c6,{0xba,0x40,0x58,0xcf,0x87,0xf2,0x01,0xc1}}, 45};
 static const struct slot IHub_ScrollToSection = {{0xae692e82,0x7314,0x4f51,{0xab,0x11,0x2a,0xf1,0xed,0x4a,0x19,0xf8}}, 21};
@@ -274,7 +277,6 @@ static const struct slot IDatePicker_put_Header = {{0x06da3946,0x08b8,0x4103,{0x
 static const struct slot IHub_get_Sections = {{0xae692e82,0x7314,0x4f51,{0xab,0x11,0x2a,0xf1,0xed,0x4a,0x19,0xf8}}, 14};
 static const struct slot IHub_get_SectionsInView = {{0xae692e82,0x7314,0x4f51,{0xab,0x11,0x2a,0xf1,0xed,0x4a,0x19,0xf8}}, 15};
 static const struct slot ITimePicker3_add_SelectedTimeChanged = {{0xfa6e4f91,0xac32,0x59a4,{0x94,0xda,0x8b,0x3d,0x64,0x28,0x9e,0xd6}}, 8};
-static const struct slot ITimePicker3_get_SelectedTime = {{0xfa6e4f91,0xac32,0x59a4,{0x94,0xda,0x8b,0x3d,0x64,0x28,0x9e,0xd6}}, 6};
 static const struct slot ITimePicker_add_TimeChanged = {{0xe39099f2,0x3aff,0x4792,{0x90,0x9e,0x2d,0x99,0x41,0xec,0x03,0x57}}, 16};
 static const struct slot ITimePicker_get_Time = {{0xe39099f2,0x3aff,0x4792,{0x90,0x9e,0x2d,0x99,0x41,0xec,0x03,0x57}}, 14};
 static const struct slot ITimePicker_put_Time = {{0xe39099f2,0x3aff,0x4792,{0x90,0x9e,0x2d,0x99,0x41,0xec,0x03,0x57}}, 15};
@@ -1372,6 +1374,111 @@ static void check_late_header(void)
     unload(object);
 }
 
+/* a time in markup: days, or [days.]hours:minutes[:seconds] */
+static void check_times(void)
+{
+    static const struct { const WCHAR *text; double seconds; } times[] =
+    {
+        { L"0:3", 180 }, { L"14:30", 52200 }, { L"5", 432000 }, { L"0:0:5", 5 }, { L"0:0:1.5", 1.5 }, { L"1.2:3:4", 93784 },
+        { L"-0:0:1", -1 }, { L" 0:0:2 ", 2 },
+    };
+    struct { INT64 ticks; INT32 type; } duration;
+    IInspectable *object;
+    WCHAR markup[512];
+    HRESULT hr;
+    UINT32 i;
+
+    for (i = 0; i < sizeof(times) / sizeof(times[0]); i++)
+    {
+        swprintf(markup, 512, L"<Storyboard%ls Duration='%ls'/>", NS, times[i].text);
+        duration.ticks = duration.type = 0;
+        if ((object = xaml_load(markup, &hr)))
+        {
+            call(object, &ITimeline_get_Duration, &duration);
+            IInspectable_Release(object);
+        }
+        check(duration.type == 1 && duration.ticks == (INT64)(times[i].seconds * 10000000), "Duration \"%ls\" is %d ms", times[i].text,
+              (int)(duration.ticks / 10000));
+    }
+}
+
+/* no SelectedTime is no time, not midnight */
+static void check_cleared_time(void)
+{
+    IInspectable *object, *picker, *value = NULL;
+    INT64 ticks = 0;
+    HRESULT hr;
+
+    object = xaml_load(L"<Grid" NS L"><TimePicker x:Name='time' SelectedTime='14:30:00'/></Grid>", &hr);
+    if (!object) { check(0, "loads, hr %#lx", hr); return; }
+    picker = find(object, L"time", &IID_IInspectable);
+    call(picker, &ITimePicker3_get_SelectedTime, &value);
+    check(!!value, "SelectedTime from markup");
+    if (value) IInspectable_Release(value);
+    value = NULL;
+    call(picker, &ITimePicker3_put_SelectedTime, NULL);
+    call(picker, &ITimePicker3_get_SelectedTime, &value);
+    check(!value, "SelectedTime cleared is none");
+    if (value) IInspectable_Release(value);
+    IInspectable_Release(picker);
+    unload(object);
+
+    object = xaml_load(L"<Grid" NS L"><TimePicker x:Name='time' Time='14:30'/></Grid>", &hr);
+    if (!object) { check(0, "loads, hr %#lx", hr); return; }
+    picker = find(object, L"time", &IID_IInspectable);
+    call(picker, &ITimePicker_get_Time, &ticks);
+    check(ticks == (14 * 60 + 30) * 600000000ll, "Time from markup, %I64d minutes", ticks / 600000000);
+    IInspectable_Release(picker);
+    unload(object);
+}
+
+/* SelectedValue is the property of the selected item that SelectedValuePath names, and selects by it */
+static void check_selected_value(void)
+{
+    static const WCHAR *const values[] = { L"three", L"none", L"one" };
+    static const INT32 expected[] = { 2, -1, 0 };
+    IPropertyValueStatics *statics = get_factory(L"Windows.Foundation.PropertyValue", &IID_IPropertyValueStatics);
+    IInspectable *object, *value = NULL;
+    IPropertyValue *pv;
+    ISelector *list;
+    HSTRING str = NULL;
+    INT32 index;
+    HRESULT hr;
+    UINT32 i;
+
+    object = xaml_load(L"<Grid" NS L"><ListView x:Name='list' SelectedValuePath='Tag'><ListViewItem Tag='one' Content='1'/>"
+                       L"<ListViewItem Tag='two' Content='2'/><ListViewItem Tag='three' Content='3'/></ListView></Grid>", &hr);
+    if (!object || !statics || !(list = find(object, L"list", &IID_ISelector))) { check(0, "loads, hr %#lx", hr); return; }
+    show(object);
+    pump(200);
+    ISelector_get_SelectedValue(list, &value);
+    check(!value, "nothing is selected");
+    ISelector_put_SelectedIndex(list, 1);
+    ISelector_get_SelectedValue(list, &value);
+    if (value && SUCCEEDED(IInspectable_QueryInterface(value, &IID_IPropertyValue, (void **)&pv)))
+    {
+        IPropertyValue_GetString(pv, &str);
+        IPropertyValue_Release(pv);
+    }
+    if (value) IInspectable_Release(value);
+    check(!wcscmp(WindowsGetStringRawBuffer(str, NULL), L"two"), "the second item's Tag, \"%ls\"", WindowsGetStringRawBuffer(str, NULL));
+    WindowsDeleteString(str);
+    for (i = 0; i < sizeof(values) / sizeof(values[0]); i++)
+    {
+        str = hs(values[i]);
+        IPropertyValueStatics_CreateString(statics, str, &value);
+        WindowsDeleteString(str);
+        ISelector_put_SelectedValue(list, value);
+        IInspectable_Release(value);
+        index = -2;
+        ISelector_get_SelectedIndex(list, &index);
+        check(index == expected[i], "SelectedValue \"%ls\" selects %d", values[i], index);
+    }
+    ISelector_Release(list);
+    IPropertyValueStatics_Release(statics);
+    unload(object);
+}
+
 static void check_hub(void)
 {
     IInspectable *object, *hub, *third, *headers = NULL;
@@ -1552,6 +1659,9 @@ static void CALLBACK verify(HWND window, UINT msg, UINT_PTR id, DWORD time)
     check_pickers();
     check_late_header();
     check_hub();
+    check_selected_value();
+    check_cleared_time();
+    check_times();
     check_drags();
     statics = get_factory(L"Windows.UI.Xaml.Application", &IID_IApplicationStatics);
     IApplicationStatics_get_Current(statics, &app);
