@@ -1,7 +1,7 @@
 #!/bin/bash
 # Checks that everything wine-pogue downloads on players' machines can still be downloaded and still matches its
 # SHA-256: every source of every entry of downloads.txt (which players fetch from the main branch of
-# wine-pogue-downloads, and releases before pogue17 from this repository's: both copies are compared with this one), the Windows 3.x
+# pogue-data, and releases before pogue17 from this repository's: both copies are compared with this one), the Windows 3.x
 # runtimes and DOSBox-X built into win16rt.exe (read from its patches), and the framework packages and CoreCLR
 # downloads built into uwptool.py (FRAMEWORK_DOWNLOADS, CLR_DOWNLOADS, CODEC_DOWNLOADS, ELECTRON_DOWNLOADS). Run before each release and after changing downloads.txt; exits non-zero on any
 # failure.
@@ -215,9 +215,9 @@ for name in sorted(uwptool.runtime_table()):
 sys.exit(bad)
 EOF
 
-# the copy players fetch first (wine-pogue-downloads' main branch) and the one releases before pogue17 fetch (this
+# the copy players fetch first (pogue-data' main branch) and the one releases before pogue17 fetch (this
 # repository's main branch) must say the same: both are this file once pushed
-for url in https://raw.githubusercontent.com/geoffwoollams/wine-pogue-downloads/main/downloads.txt \
+for url in https://raw.githubusercontent.com/geoffwoollams/pogue-data/main/downloads.txt \
            https://raw.githubusercontent.com/geoffwoollams/wine-pogue/main/downloads.txt; do
     if ! curl -fsSL "$url?check=$(date +%s)" -o "$TMP/published.txt"; then
         echo "FAIL  $url can't be downloaded"

@@ -4,7 +4,7 @@
 # without a new wine-pogue) and scripts/uwptool.py (the built-in fallback).
 # It downloads Electron's x64 and arm64 builds, checks them against the release's SHASUMS256.txt and GitHub's own
 # checksums, looks inside, runs the web tests with the new x64 build, and only when all of it passed changes the pins.
-# Nothing is committed or pushed: players get it once downloads.txt is on wine-pogue-downloads' (and wine-pogue's) main branch.
+# Nothing is committed or pushed: players get it once downloads.txt is on pogue-data' (and wine-pogue's) main branch.
 # Usage: scripts/update-electron.sh --check           is there a newer supported version? (exit 1 when there is)
 #        scripts/update-electron.sh VERSION | latest  raise the pins (latest: the newest patch of the pinned major version,
 #                                                     or of the newest major once Electron stops supporting that one)

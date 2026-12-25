@@ -326,7 +326,7 @@ def matched_frameworks(package_dir, store):
 # VCLibs 110 (Windows 8 apps) from archive.org's copies of Microsoft's packages (ARM: open-rt.party's), the others from Microsoft's NuGet
 # packages on nuget.org; only the .appx is read out of the archives (HTTP range requests), not the whole archive.
 # x86 apps need the x86 packages. scripts/check-downloads.sh checks every one. wine-pogue's downloads.txt (the main
-# branch of wine-pogue-downloads, else of wine-pogue: see load_downloads) is tried first: it can add sources, replace a moved file or offer a newer version.
+# branch of pogue-data, else of wine-pogue: see load_downloads) is tried first: it can add sources, replace a moved file or offer a newer version.
 WINGET_DEPS = "https://github.com/microsoft/winget-cli/releases/download/v1.29.380/DesktopAppInstaller_Dependencies.zip"
 NUGET = "https://api.nuget.org/v3-flatcontainer/"
 JNHUB = "https://raw.githubusercontent.com/adheus/jnhub/e990b329e7bb084e1b1a26566105db2150432a2c/JNHub/JNHub/AppPackages/JNHub_1.2.0.0_Test/Dependencies/"
@@ -568,8 +568,8 @@ FRAMEWORK_DOWNLOADS = {
 }
 
 
-# wine-pogue-downloads' copy first, then wine-pogue's own (kept the same for releases before pogue17)
-DOWNLOADS_URLS = ("https://raw.githubusercontent.com/geoffwoollams/wine-pogue-downloads/main/downloads.txt",
+# pogue-data' copy first, then wine-pogue's own (kept the same for releases before pogue17)
+DOWNLOADS_URLS = ("https://raw.githubusercontent.com/geoffwoollams/pogue-data/main/downloads.txt",
                   "https://raw.githubusercontent.com/geoffwoollams/wine-pogue/main/downloads.txt")
 _downloads = None
 

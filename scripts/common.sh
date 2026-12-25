@@ -78,7 +78,7 @@ ELECTRON_SHA256_arm64="95495383472fad0dd0ad369db46ec53b59ec74b47ce44efc3f67011b8
 # the build it knows is in its patch, and downloads.txt's dosbox-x line names the current one. A new build: raise
 # DOSBOX_X_RELEASE's -pogueN, build, publish it there, then change downloads.txt's line (players get it within a day).
 # DOSBOX_X_ASSET_ARM64 is the same build for ARM64 Linux, in the same release.
-DOWNLOADS_REPO="geoffwoollams/wine-pogue-downloads"
+DOWNLOADS_REPO="geoffwoollams/pogue-data"
 DOSBOX_X_TAG="dosbox-x-v2026.12.01"
 DOSBOX_X_COMMIT="9a9f97e98453ffc8fa5f270ad6a30b57c6f0a4fc"
 DOSBOX_X_GIT="https://github.com/joncampbell123/dosbox-x.git"
