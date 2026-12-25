@@ -12,6 +12,10 @@ TMP="${1:-$(mktemp -d)}"
 mkdir -p "$TMP"
 export WINEPREFIX="$TMP/prefix" WINEARCH=win64 PATH="$WINE_ROOT/bin:$PATH"
 export WINEDLLOVERRIDES="mscoree,mshtml,winemenubuilder.exe=d" WINEDEBUG="${WINEDEBUG:--all}"
+KEEP="${1:-}"
+over() { wineserver -k 2>/dev/null; [ -n "$KEEP" ] || { cd / && rm -rf "${TMP:?}"; }; }
+trap over EXIT   # also when it is cut short
+trap 'exit 143' HUP INT TERM
 [ -d "$WINEPREFIX" ] || { info "Creating a test prefix in $WINEPREFIX"; wineboot -i >/dev/null 2>&1; wineserver -w; }
 cd "$EXES" || exit 1
 RC=0
@@ -33,6 +37,4 @@ for bits in 64 32; do
         done
     done
 done
-wineserver -k
-[ -z "${1:-}" ] && { cd / && rm -rf "${TMP:?}"; }
 exit $RC
