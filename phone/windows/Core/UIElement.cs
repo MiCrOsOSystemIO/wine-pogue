@@ -69,7 +69,8 @@ namespace System.Windows
         {
             if (dp.AffectsMeasure) InvalidateMeasure();
             if (dp == VisibilityProperty) { InvalidateMeasure(); VisualParent?.InvalidateMeasure(); }
-            Layout.Redraw();
+            // a MediaElement's position isn't drawn: what shows it redraws itself
+            if (dp != System.Windows.Controls.MediaElement.PositionProperty) Layout.Redraw();
         }
 
         public void InvalidateMeasure() { measureValid = false; arrangeValid = false; for (var p = VisualParent; p != null && p.measureValid; p = p.VisualParent) { p.measureValid = false; p.arrangeValid = false; } Layout.Dirty(); }

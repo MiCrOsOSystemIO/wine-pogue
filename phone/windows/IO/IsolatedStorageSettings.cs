@@ -43,7 +43,13 @@ namespace System.IO.IsolatedStorage
                 if (ser.ReadObject(x) is Dictionary<string, object> d)
                     foreach (var kv in d) values[kv.Key] = kv.Value;
             }
-            catch (Exception e) { Log.Write("IsolatedStorageSettings: could not read the settings: " + e.Message); }
+            catch (Exception e)
+            {
+                Log.Write("IsolatedStorageSettings: could not read the settings: " + e.Message);
+                // kept, as the next Save writes over it
+                try { using var store = Store; store.CopyFile(FileName, FileName + ".bad", true); }
+                catch (Exception c) { Log.Write("IsolatedStorageSettings: could not keep the old file: " + c.Message); }
+            }
         }
 
         static Type FindType(string name)
@@ -66,13 +72,25 @@ namespace System.IO.IsolatedStorage
                 var sw = new StringWriter();
                 using (var x = System.Xml.XmlWriter.Create(sw)) ser.WriteObject(x, values);
                 using var store = Store;
-                using var s = store.OpenFile(FileName, FileMode.Create, FileAccess.Write);
-                using var w = new StreamWriter(s);
-                foreach (var t in types) { w.Write(t.AssemblyQualifiedName); w.Write('\0'); }
-                w.Write('\n');
-                w.Write(sw.ToString());
+                // written beside the old file and then put in its place, so a write cut short loses nothing
+                using (var s = store.OpenFile(FileName + ".new", FileMode.Create, FileAccess.Write))
+                using (var w = new StreamWriter(s))
+                {
+                    foreach (var t in types) { w.Write(t.AssemblyQualifiedName); w.Write('\0'); }
+                    w.Write('\n');
+                    w.Write(sw.ToString());
+                }
+                Replace(store, FileName + ".new", FileName);
             }
             catch (Exception e) { Log.Write("IsolatedStorageSettings.Save: " + e); throw new IsolatedStorageException("The settings could not be saved.", e); }
+        }
+
+        static void Replace(IsolatedStorageFile store, string from, string to)
+        {
+            // IsolatedStorageFile can't rename over a file: rename in its folder
+            var root = typeof(IsolatedStorageFile).GetProperty("RootDirectory", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.GetValue(store) as string;
+            if (root != null) File.Move(Path.Combine(root, from), Path.Combine(root, to), true);
+            else { store.CopyFile(from, to, true); store.DeleteFile(from); }
         }
 
         public int Count => values.Count;

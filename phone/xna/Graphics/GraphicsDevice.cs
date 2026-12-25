@@ -41,7 +41,7 @@ namespace Microsoft.Xna.Framework.Graphics
         internal ShaderProgram Program;
         IntPtr constants;
         bool shadersDirty = true;
-        readonly Dictionary<(VertexDeclaration, ShaderProgram), IntPtr> layouts = new Dictionary<(VertexDeclaration, ShaderProgram), IntPtr>();
+        readonly Dictionary<(int, ShaderProgram), IntPtr> layouts = new Dictionary<(int, ShaderProgram), IntPtr>();   // by VertexDeclaration.LayoutId
         IntPtr defaultsBuffer;
         DynamicBuffer userVertices, userIndices;
         bool disposed;
@@ -277,27 +277,28 @@ namespace Microsoft.Xna.Framework.Graphics
 
         IntPtr Layout(VertexDeclaration decl, ShaderProgram program)
         {
-            if (layouts.TryGetValue((decl, program), out var layout)) return layout;
+            if (layouts.TryGetValue((decl.LayoutId, program), out var layout)) return layout;
             layout = BuildLayout(new[] { decl }, program);
-            layouts[(decl, program)] = layout;
+            layouts[(decl.LayoutId, program)] = layout;
             return layout;
         }
 
         // vertices from several buffers at once (SetVertexBuffers), each of its own declaration: Angry Birds Rio's
         // engine keeps positions, colours and texture coordinates apart
-        readonly List<(VertexDeclaration[] decls, ShaderProgram program, IntPtr layout)> multiLayouts = new List<(VertexDeclaration[], ShaderProgram, IntPtr)>();
+        readonly List<(int[] ids, ShaderProgram program, IntPtr layout)> multiLayouts = new List<(int[], ShaderProgram, IntPtr)>();
         IntPtr MultiStreamLayout(ShaderProgram program)
         {
-            foreach (var (decls, p, l) in multiLayouts)
+            foreach (var (ids, p, l) in multiLayouts)
             {
-                if (p != program || decls.Length != vertexBufferCount) continue;
+                if (p != program || ids.Length != vertexBufferCount) continue;
                 int i = 0;
-                while (i < decls.Length && decls[i] == vertexBuffers[i].VertexBuffer.VertexDeclaration) i++;
-                if (i == decls.Length) return l;
+                while (i < ids.Length && ids[i] == vertexBuffers[i].VertexBuffer.VertexDeclaration.LayoutId) i++;
+                if (i == ids.Length) return l;
             }
-            var key = new VertexDeclaration[vertexBufferCount];
-            for (int i = 0; i < key.Length; i++) key[i] = vertexBuffers[i].VertexBuffer.VertexDeclaration;
-            var layout = BuildLayout(key, program);
+            var decls = new VertexDeclaration[vertexBufferCount];
+            var key = new int[vertexBufferCount];
+            for (int i = 0; i < key.Length; i++) { decls[i] = vertexBuffers[i].VertexBuffer.VertexDeclaration; key[i] = decls[i].LayoutId; }
+            var layout = BuildLayout(decls, program);
             multiLayouts.Add((key, program, layout));
             return layout;
         }

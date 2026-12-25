@@ -32,6 +32,8 @@ namespace Microsoft.Xna.Framework.Graphics
     {
         readonly VertexElement[] elements;
         internal readonly string Key;
+        internal readonly int LayoutId;     // the same for declarations alike: they share their input layouts
+        static readonly Dictionary<string, int> layoutIds = new Dictionary<string, int>();
 
         public VertexDeclaration(params VertexElement[] elements) : this(Stride(elements), elements) { }
         public VertexDeclaration(int vertexStride, params VertexElement[] elements)
@@ -42,6 +44,8 @@ namespace Microsoft.Xna.Framework.Graphics
             var sb = new StringBuilder().Append(vertexStride);
             foreach (var e in elements) sb.Append(';').Append(e.Offset).Append(',').Append((int)e.VertexElementFormat).Append(',').Append((int)e.VertexElementUsage).Append(',').Append(e.UsageIndex);
             Key = sb.ToString();
+            lock (layoutIds)
+                if (!layoutIds.TryGetValue(Key, out LayoutId)) layoutIds[Key] = LayoutId = layoutIds.Count + 1;
         }
         public int VertexStride { get; }
         public VertexElement[] GetVertexElements() => (VertexElement[])elements.Clone();
