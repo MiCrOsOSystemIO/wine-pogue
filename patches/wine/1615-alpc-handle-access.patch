@@ -1,0 +1,39 @@
+Subject: server: An ALPC message's handle carries no more access than the sender had.
+
+The access asked for with a passed handle is limited to what the sender's own handle allows. A message is also kept to
+the room its receiver has.
+
+diff --git a/server/alpc.c b/server/alpc.c
+--- a/server/alpc.c
++++ b/server/alpc.c
+@@ -595,8 +595,10 @@
+             release_object( port );
+             return;
+         }
+-        msg->passed_access = req->pass_access ? req->pass_access
+-                                              : get_handle_access( current->process, req->pass_handle );
++        /* never more than the sender's own handle allows */
++        msg->passed_access = get_handle_access( current->process, req->pass_handle );
++        if (req->pass_access && !(req->pass_access & MAXIMUM_ALLOWED))
++            msg->passed_access &= map_obj_access( msg->passed, req->pass_access );
+     }
+ 
+     reply_to = req->reply_to;
+@@ -682,7 +684,7 @@
+         return;
+     }
+     reply->total = msg->size;
+-    if (msg->size > req->max_size)
++    if (msg->size > min( req->max_size, get_reply_max_size() ))
+     {
+         set_error( STATUS_BUFFER_TOO_SMALL );
+         release_object( port );
+@@ -734,7 +736,7 @@
+     if (msg->reply)
+     {
+         reply->total = msg->reply->size;
+-        if (msg->reply->size > req->max_size)
++        if (msg->reply->size > min( req->max_size, get_reply_max_size() ))
+         {
+             set_error( STATUS_BUFFER_TOO_SMALL );
+             release_object( port );
