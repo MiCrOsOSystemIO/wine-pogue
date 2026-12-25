@@ -268,6 +268,9 @@ static const struct slot IHub_ScrollToSection = {{0xae692e82,0x7314,0x4f51,{0xab
 static const struct slot IHub_add_SectionHeaderClick = {{0xae692e82,0x7314,0x4f51,{0xab,0x11,0x2a,0xf1,0xed,0x4a,0x19,0xf8}}, 17};
 static const struct slot IHub_add_SectionsInViewChanged = {{0xae692e82,0x7314,0x4f51,{0xab,0x11,0x2a,0xf1,0xed,0x4a,0x19,0xf8}}, 19};
 static const struct slot IHub_get_DefaultSectionIndex = {{0xae692e82,0x7314,0x4f51,{0xab,0x11,0x2a,0xf1,0xed,0x4a,0x19,0xf8}}, 12};
+static const struct slot IHub_get_SectionHeaders = {{0xae692e82,0x7314,0x4f51,{0xab,0x11,0x2a,0xf1,0xed,0x4a,0x19,0xf8}}, 16};
+static const struct slot IHubSection_put_Header = {{0xa4e66cb7,0x7fdd,0x4fe0,{0xab,0x49,0xc2,0x46,0x63,0x9d,0xcc,0xf9}}, 7};
+static const struct slot IDatePicker_put_Header = {{0x06da3946,0x08b8,0x4103,{0x8b,0x8a,0x09,0x3e,0xfd,0x6a,0x76,0x57}}, 7};
 static const struct slot IHub_get_Sections = {{0xae692e82,0x7314,0x4f51,{0xab,0x11,0x2a,0xf1,0xed,0x4a,0x19,0xf8}}, 14};
 static const struct slot IHub_get_SectionsInView = {{0xae692e82,0x7314,0x4f51,{0xab,0x11,0x2a,0xf1,0xed,0x4a,0x19,0xf8}}, 15};
 static const struct slot ITimePicker3_add_SelectedTimeChanged = {{0xfa6e4f91,0xac32,0x59a4,{0x94,0xda,0x8b,0x3d,0x64,0x28,0x9e,0xd6}}, 8};
@@ -1267,6 +1270,19 @@ static void check_pickers(void)
     raised("TimeChanged SelectedTimeChanged", "Enter accepts");
     ticks = get_ticks(time, &ITimePicker_get_Time) / minute;
     check(ticks == 15 * 60 + 35, "15:35, %I64d minutes", ticks);
+    clear();
+    press_key(VK_SPACE);
+    pump(400);
+    press_key(VK_UP);
+    press_key(VK_RETURN);
+    raised("TimeChanged SelectedTimeChanged", "the focus is back on the button, which opens it again");
+    put_ticks(date, &IDatePicker_put_Date, noon - 4 * 60 * minute);
+    clear();
+    click(100, 65);
+    pump(400);
+    click(80, 385);
+    raised("", "accepted without a choice");
+    check(get_ticks(date, &IDatePicker_get_Date) == noon - 4 * 60 * minute, "the date keeps its time of day");
 
     /* the flyouts on their own */
     flyout = xaml_load(L"<DatePickerFlyout" NS L"/>", &hr);
@@ -1320,9 +1336,47 @@ static INT32 collection_size(IInspectable *object, const struct slot *slot)
     return count;
 }
 
+/* a Header set once the picker is shown moves its button down, and up again when it is taken away */
+static void check_late_header(void)
+{
+    IInspectable *object, *date, *text;
+    IFrameworkElement *fe;
+    double plain = 0, with = 0, without = 0;
+    HRESULT hr;
+
+    object = xaml_load(L"<StackPanel" NS L" Background='White'><DatePicker x:Name='date' HorizontalAlignment='Left'/>"
+                       L"<TextBlock x:Name='text' Text='Born'/></StackPanel>", &hr);
+    if (!object) { check(0, "loads, hr %#lx", hr); return; }
+    date = find(object, L"date", &IID_IInspectable);
+    text = find(object, L"text", &IID_IInspectable);
+    fe = find(object, L"date", &IID_IFrameworkElement);
+    show(object);
+    pump(300);
+    IFrameworkElement_get_ActualHeight(fe, &plain);
+    call(date, &IDatePicker_put_Header, text);
+    call(date, &IDatePicker_put_Header, NULL);
+    pump(300);
+    IFrameworkElement_get_ActualHeight(fe, &without);
+    check(without == plain, "no header takes no room, %d instead of %d", (int)without, (int)plain);
+    IInspectable_Release(text);
+    if ((text = xaml_load(L"<TextBlock" NS L" Text='Born'/>", &hr)))
+    {
+        call(date, &IDatePicker_put_Header, text);
+        pump(300);
+        IFrameworkElement_get_ActualHeight(fe, &with);
+        check(with > plain + 10, "a header set later is shown, %d and %d high", (int)plain, (int)with);
+        IInspectable_Release(text);
+    }
+    IFrameworkElement_Release(fe);
+    IInspectable_Release(date);
+    unload(object);
+}
+
 static void check_hub(void)
 {
-    IInspectable *object, *hub, *third;
+    IInspectable *object, *hub, *third, *headers = NULL;
+    IVector_IInspectable *vector;
+    UINT32 count = 0;
     INT32 index = 0;
     HRESULT hr;
 
@@ -1357,6 +1411,18 @@ static void check_hub(void)
         pump(1000);
         check(hr == S_OK, "ScrollToSection, hr %#lx", hr);
         raised("SectionsInViewChanged", "scrolled to the last section");
+        clear();
+        call(third, &IHubSection_put_Header, NULL);
+        pump(300);
+        raised("", "a header taken away, which leaves the sections where they are");
+        call(hub, &IHub_get_SectionHeaders, &headers);
+        if (headers && SUCCEEDED(IInspectable_QueryInterface(headers, &IID_IVector_IInspectable, (void **)&vector)))
+        {
+            IVector_IInspectable_get_Size(vector, &count);
+            IVector_IInspectable_Release(vector);
+        }
+        check(count == 3, "each section has its header in SectionHeaders, %u", count);
+        if (headers) IInspectable_Release(headers);
         IInspectable_Release(third);
     }
     IInspectable_Release(hub);
@@ -1484,6 +1550,7 @@ static void CALLBACK verify(HWND window, UINT msg, UINT_PTR id, DWORD time)
     check_svg();
     check_calendar();
     check_pickers();
+    check_late_header();
     check_hub();
     check_drags();
     statics = get_factory(L"Windows.UI.Xaml.Application", &IID_IApplicationStatics);
