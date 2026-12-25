@@ -217,6 +217,17 @@ def manifest_identity(manifest):
     return attrs.get("Name"), attrs.get("Version", "0"), attrs.get("ProcessorArchitecture", "neutral").lower(), framework
 
 
+def safe_folder_name(name):
+    """Can a name read from a package be a folder of its own in another one? Not with a separator or a drive in it, and
+    not "", ".", ".." or a hidden one."""
+    return bool(name) and not name.startswith(".") and not re.search(r"[/\\:\x00-\x1f]", name)
+
+
+def check_package_name(source, name):
+    if not safe_folder_name(name):
+        sys.exit("%s: %r can't be a package's name" % (source, name))
+
+
 def version_key(version):
     return tuple(int(p) if p.isdigit() else 0 for p in version.split("."))
 
@@ -239,6 +250,9 @@ def import_one(source, store):
         return None   # not a framework, or an ARM64 one (32-bit ARM ones serve ARM apps, which wowarmhw runs)
     name, version, arch, _ = ident
     folder = "%s_%s_%s" % (name, version, arch)
+    if not safe_folder_name(name) or not safe_folder_name(folder):
+        print("%s: %r can't be a framework package's name" % (source, folder), file=sys.stderr)
+        return None
     dest = os.path.join(store, folder)
     if os.path.exists(manifest_path(dest)):
         return folder
@@ -2418,6 +2432,9 @@ def link_package(package_dir, app_dir):
         if names is None or "%" not in rel:
             return None
         name = urllib.parse.unquote(rel)
+        parts = name.split("/")
+        if len(parts) != rel.count("/") + 1 or any(p in ("", ".", "..") or "\0" in p for p in parts):
+            return None   # another place than the file's own folder
         return name if name != rel and name.lower() in names else None
 
     needs = set()   # relative folders holding (at any depth) a name to decode
@@ -2536,6 +2553,8 @@ def runner_prepare(package_dir, store, drive_c):
               flush=True)
     xap_update_host(package_dir)
     name = (manifest_identity(read_manifest(manifest_path(package_dir))) or ("",))[0]
+    if name:
+        check_package_name(package_dir, name)
     if any(not folder for _, _, folder in matched_frameworks(package_dir, store)):
         redist = os.path.join(package_dir, "redist")
         if os.path.isdir(redist):
@@ -4535,6 +4554,7 @@ def gdk_install(source, root):
         sys.exit("%s: MicrosoftGame.config names no identity or executable" % source)
     if gdk_encrypted(source, d["executable"]):
         sys.exit(GDK_ENCRYPTED_MESSAGE % (source, d["executable"]))
+    check_package_name(source, d["name"])
     dest = os.path.join(root, d["name"])
     manifest = manifest_path(dest)
     if os.path.exists(manifest):
@@ -4652,6 +4672,7 @@ def extract_package(source, root):
     if not ident or not ident[0]:
         sys.exit("%s: no package identity in AppxManifest.xml" % source)
     name, version, arch, _ = ident
+    check_package_name(source, name)
     convert = arch in ("arm", "arm64") and arm_il_only(z)
     native_arm = arch == "arm" and not convert and arm_supported()
     if arch in ("arm", "arm64") and not convert and not native_arm:
