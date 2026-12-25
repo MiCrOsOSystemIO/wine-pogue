@@ -52,6 +52,7 @@ MEMBER_HAND = {('IControl', 'Focus'): 'control_focus', ('IControl', 'get_FocusSt
                ('IConnectedAnimationService', 'GetAnimation'): 'connected_get',
                ('IConnectedAnimation', 'TryStart'): 'connected_try_start', ('IConnectedAnimation', 'Cancel'): 'connected_cancel',
                ('IMenuFlyout', 'get_Items'): 'menu_get_items', ('IMenuFlyoutSubItem', 'get_Items'): 'menu_get_items',
+               ('IFrameworkElement6', 'get_ActualTheme'): 'element_actual_theme',
                ('IRichTextBlock', 'Focus'): 'element_focus_member', ('IRichTextBlockOverflow', 'Focus'): 'element_focus_member',
                ('ISettingsFlyout', 'Show'): 'settings_flyout_show',
                ('ISettingsFlyout', 'ShowIndependent'): 'settings_flyout_show_independent',
@@ -233,7 +234,42 @@ DEFAULTS = {('SemanticZoom', 'IsZoomedInViewActive'): True, ('SemanticZoom', 'Ca
             ('ColorPicker', 'MaxHue'): 359, ('ColorPicker', 'MaxSaturation'): 100, ('ColorPicker', 'MaxValue'): 100,
             ('ColorPicker', 'MinSaturation'): 0, ('KeyboardAccelerator', 'IsEnabled'): True, ('ColorPicker', 'IsMoreButtonVisible'): False,
             ('Control', 'IsEnabled'): True, ('Control', 'IsTabStop'): True,
-            ('Control', 'HorizontalContentAlignment'): 1, ('Control', 'VerticalContentAlignment'): 1}
+            ('Control', 'HorizontalContentAlignment'): 1, ('Control', 'VerticalContentAlignment'): 1,
+            ('AdaptiveTrigger', 'MinWindowHeight'): -1.0, ('AdaptiveTrigger', 'MinWindowWidth'): -1.0,
+            ('BitmapIcon', 'ShowAsMonochrome'): True, ('BitmapIconSource', 'ShowAsMonochrome'): True,
+            ('CalendarView', 'DayItemFontSize'): 20.0, ('CalendarView', 'FirstOfMonthLabelFontSize'): 12.0,
+            ('CalendarView', 'FirstOfYearDecadeLabelFontSize'): 12.0, ('CalendarView', 'HorizontalDayItemAlignment'): 1,
+            ('CalendarView', 'HorizontalFirstOfMonthLabelAlignment'): 1, ('CalendarView', 'IsOutOfScopeEnabled'): True,
+            ('CalendarView', 'MonthYearItemFontSize'): 20.0, ('CalendarView', 'SelectionMode'): 1,
+            ('CalendarView', 'VerticalDayItemAlignment'): 1, ('ComboBox', 'IsTextSearchEnabled'): True,
+            ('ComboBox', 'MaxDropDownHeight'): float('inf'), ('ContentPresenter', 'HorizontalContentAlignment'): 3,
+            ('ContentPresenter', 'IsTextScaleFactorEnabled'): True, ('ContentPresenter', 'TextWrapping'): 1,
+            ('ContentPresenter', 'VerticalContentAlignment'): 3, ('Control', 'FontSize'): 14.0,
+            ('Control', 'FontStretch'): 5, ('Control', 'IsTextScaleFactorEnabled'): True,
+            ('Control', 'TabIndex'): 2147483647, ('CurrentChangingEventArgs', 'IsCancelable'): True,
+            ('FlyoutPresenter', 'IsDefaultShadowEnabled'): True, ('FlyoutShowOptions', 'Placement'): 13,
+            ('FontIcon', 'IsTextScaleFactorEnabled'): True, ('FontIconSource', 'FontSize'): 20.0,
+            ('FontIconSource', 'IsTextScaleFactorEnabled'): True, ('FrameworkElement', 'AllowFocusOnInteraction'): True,
+            ('GravityConnectedAnimationConfiguration', 'IsShadowEnabled'): True,
+            ('GridViewItemPresenter', 'DisabledOpacity'): 0.55, ('GridViewItemPresenter', 'DragOpacity'): 0.8,
+            ('GridViewItemPresenter', 'GridViewItemPresenterHorizontalContentAlignment'): 3,
+            ('GridViewItemPresenter', 'GridViewItemPresenterVerticalContentAlignment'): 3,
+            ('GridViewItemPresenter', 'ReorderHintOffset'): 16.0,
+            ('GridViewItemPresenter', 'SelectionCheckMarkVisualEnabled'): True,
+            ('HandwritingView', 'AreCandidatesEnabled'): True, ('HandwritingView', 'IsSwitchToKeyboardEnabled'): True,
+            ('Hub', 'DefaultSectionIndex'): -1, ('Hub', 'Orientation'): 1,
+            ('ListBox', 'SingleSelectionFollowsFocus'): True, ('ListViewBase', 'SingleSelectionFollowsFocus'): True,
+            ('ListViewItemPresenter', 'DisabledOpacity'): 0.55, ('ListViewItemPresenter', 'DragOpacity'): 0.8,
+            ('ListViewItemPresenter', 'ListViewItemPresenterHorizontalContentAlignment'): 3,
+            ('ListViewItemPresenter', 'ListViewItemPresenterVerticalContentAlignment'): 3,
+            ('ListViewItemPresenter', 'ReorderHintOffset'): 10.0,
+            ('ListViewItemPresenter', 'SelectionCheckMarkVisualEnabled'): True,
+            ('ListViewItemPresenter', 'SelectionIndicatorMode'): 1,
+            ('MediaTransportControls', 'ShowAndHideAutomatically'): True,
+            ('MenuFlyoutPresenter', 'IsDefaultShadowEnabled'): True,
+            ('SvgImageSource', 'RasterizePixelHeight'): float('inf'),
+            ('SvgImageSource', 'RasterizePixelWidth'): float('inf'), ('SymbolIconSource', 'Symbol'): 57629,
+            ('ToolTip', 'Placement'): 10}
 
 HAND.update({('IConnectedAnimationServiceStatics', 'GetForCurrentView'): 'connected_service_get',
              ('ISelectorStatics', 'GetIsSelectionActive'): 'selector_is_selection_active',
@@ -565,7 +601,8 @@ class Gen:
         if kind and default is not None:
             want = {bool: 'Boolean', int: 'Int32', float: 'Double'}[type(default)]
             if kind != want: sys.exit('DEFAULTS: %s.%s is a %s, not a %s' % (owner, prop, kind, want))
-            lit = ('TRUE' if default else 'FALSE') if isinstance(default, bool) else repr(default)
+            lit = ('TRUE' if default else 'FALSE') if isinstance(default, bool) else \
+                  'INFINITY' if default == float('inf') else repr(default)
             return 'GEN_M_GET_DEFAULT( %s, %s, %s, %s, %s, %s )\n' % (fn, owner, prop, ct, kind, lit)
         if kind: return '%s_GET( %s, %s, %s, %s, %s )\n' % (pfx, fn, owner, prop, ct, kind)
         if t.kind == 'named' and self.kind_of(t.name) == 'struct':
@@ -775,7 +812,7 @@ static HRESULT gen_get( IInspectable *target, const WCHAR *owner, const WCHAR *n
     if (markup_bag_get( target, name, value )) return S_OK;   /* a storyboard's or an animation's */
     if (!(key = gen_key( target ))) return E_INVALIDARG;
     if (!(dp = dp_builtin( owner, name ))) hr = E_OUTOFMEMORY;
-    else hr = dp_get_value( key, dp, value );
+    else hr = dp_get_stored_value( key, dp, value );
     if (SUCCEEDED(hr) && !*value && (dp = dp_attached( gen_attached_owner( owner, buf, ARRAY_SIZE(buf) ), name, NULL )))
         hr = dp_get_value( key, dp, value );
     IDependencyObject_Release( key );
