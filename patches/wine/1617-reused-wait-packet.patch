@@ -1,0 +1,20 @@
+Subject: ntdll: A reused wait packet handle lets its old wait go.
+
+A packet that was closed left its wait in the list. Another packet given the same handle value found that one.
+
+diff --git a/dlls/ntdll/threadpool.c b/dlls/ntdll/threadpool.c
+--- a/dlls/ntdll/threadpool.c
++++ b/dlls/ntdll/threadpool.c
+@@ -3599,7 +3599,11 @@
+         packet->wait = NULL;
+     }
+     /* a stale packet's wait (its handle was closed) is dropped: the new wait has the new handle as its context */
+-    if (packet->wait) TpSetWait( packet->wait, NULL, NULL );
++    if (packet->wait)
++    {
++        TpSetWait( packet->wait, NULL, NULL );
++        TpReleaseWait( packet->wait );
++    }
+     packet->wait = NULL;
+     packet->handle = event;
+     packet->associated = FALSE;
