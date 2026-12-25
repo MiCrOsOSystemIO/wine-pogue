@@ -1,0 +1,98 @@
+Subject: ntdll: Modules without MUI resources take no place in the table of them.
+
+The table was full after a number of modules, whether they had such a resource or not, and later ones went without
+theirs. It holds only the modules that have one now, and grows. A .mui file that can't be remembered is unmapped.
+
+diff --git a/dlls/ntdll/resource.c b/dlls/ntdll/resource.c
+--- a/dlls/ntdll/resource.c
++++ b/dlls/ntdll/resource.c
+@@ -209,8 +209,8 @@
+     HMODULE mui;        /* the .mui file mapped as a data file (low bit set), or NULL when there is none */
+ };
+ 
+-static struct mui_module mui_modules[64];
+-static unsigned int mui_count;
++static struct mui_module *mui_modules;
++static unsigned int mui_count, mui_capacity;
+ 
+ static RTL_CRITICAL_SECTION mui_section;
+ static RTL_CRITICAL_SECTION_DEBUG mui_section_debug =
+@@ -294,25 +294,25 @@
+     RtlLeaveCriticalSection( &mui_section );
+     if (found) return mui;
+ 
+-    dir[0] = 0;
+-    if (!find_entry( hmod, &mui_type, 1, &res, TRUE ))
+-    {
+-        /* the folder and name of the DLL, read under the loader lock (not ours: a DllMain can load strings) */
+-        LdrLockLoaderLock( 0, NULL, &magic );
+-        if (!LdrFindEntryForAddress( hmod, &ldr ) && ldr->FullDllName.Buffer &&
+-            ldr->FullDllName.Length < sizeof(dir) && ldr->BaseDllName.Length < sizeof(name))
+-        {
+-            WCHAR *slash;
++    /* a module without a MUI resource has no .mui file, and needs no entry */
++    if (find_entry( hmod, &mui_type, 1, &res, TRUE )) return NULL;
+ 
+-            memcpy( dir, ldr->FullDllName.Buffer, ldr->FullDllName.Length );
+-            dir[ldr->FullDllName.Length / sizeof(WCHAR)] = 0;
+-            memcpy( name, ldr->BaseDllName.Buffer, ldr->BaseDllName.Length );
+-            name[ldr->BaseDllName.Length / sizeof(WCHAR)] = 0;
+-            if ((slash = wcsrchr( dir, '\\' ))) slash[1] = 0;
+-            else dir[0] = 0;
+-        }
+-        LdrUnlockLoaderLock( 0, magic );
++    /* the folder and name of the DLL, read under the loader lock (not ours: a DllMain can load strings) */
++    dir[0] = 0;
++    LdrLockLoaderLock( 0, NULL, &magic );
++    if (!LdrFindEntryForAddress( hmod, &ldr ) && ldr->FullDllName.Buffer &&
++        ldr->FullDllName.Length < sizeof(dir) && ldr->BaseDllName.Length < sizeof(name))
++    {
++        WCHAR *slash;
++
++        memcpy( dir, ldr->FullDllName.Buffer, ldr->FullDllName.Length );
++        dir[ldr->FullDllName.Length / sizeof(WCHAR)] = 0;
++        memcpy( name, ldr->BaseDllName.Buffer, ldr->BaseDllName.Length );
++        name[ldr->BaseDllName.Length / sizeof(WCHAR)] = 0;
++        if ((slash = wcsrchr( dir, '\\' ))) slash[1] = 0;
++        else dir[0] = 0;
+     }
++    LdrUnlockLoaderLock( 0, magic );
+     if (dir[0])
+     {
+         WCHAR lang[LOCALE_NAME_MAX_LENGTH];
+@@ -338,13 +338,33 @@
+     {
+         /* a DLL that was unloaded leaves its entry: reuse it */
+         for (i = 0; i < mui_count; i++) if (mui_modules[i].module == hmod) break;
+-        if (i == mui_count && mui_count < ARRAY_SIZE(mui_modules)) mui_count++;
+-        if (i < mui_count)
++        if (i == mui_count && mui_count == mui_capacity)
+         {
++            unsigned int capacity = max( 64, mui_capacity * 2 );
++            struct mui_module *modules;
++
++            if (mui_modules)
++                modules = RtlReAllocateHeap( GetProcessHeap(), 0, mui_modules, capacity * sizeof(*modules) );
++            else
++                modules = RtlAllocateHeap( GetProcessHeap(), 0, capacity * sizeof(*modules) );
++            if (modules)
++            {
++                mui_modules = modules;
++                mui_capacity = capacity;
++            }
++        }
++        if (i < mui_capacity)
++        {
++            if (i == mui_count) mui_count++;
+             mui_modules[i].module = hmod;
+             mui_modules[i].timestamp = nt->FileHeader.TimeDateStamp;
+             mui_modules[i].mui = mui;
+         }
++        else if (mui)  /* it couldn't be remembered: don't map it again at every lookup and keep them all */
++        {
++            NtUnmapViewOfSection( NtCurrentProcess(), (void *)((ULONG_PTR)mui & ~3) );
++            mui = NULL;
++        }
+     }
+     RtlLeaveCriticalSection( &mui_section );
+     return mui;
