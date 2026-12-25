@@ -45,9 +45,10 @@ with zipfile.ZipFile(out, "w") as z:
                'RuntimeType="%s" Version="1.0.0.0" Publisher="wine-pogue"><IconPath>ApplicationIcon.png</IconPath>'
                '<Tasks><DefaultTask Name="_default" /></Tasks></App></Deployment>' % (name, runtime))
 PY
+    rm -f "$OUT/$type.log"; touch "$TMP/started"
     info "$type$([ $nosound = 1 ] && echo " (no sound device)")"
     WINEPREFIX="$UWP_DATA_DIR/prefix" timeout 200 "${HEADLESS[@]}" timeout 180 "$REPO/scripts/test-run.sh" "$TMP/$type.xap" 90 > "$OUT/$type.out" 2>&1
-    log="$(ls -t "$UWP_DATA_DIR"/logs/run-*"$type"*.log 2>/dev/null | head -1)"
+    log="$(find "$UWP_DATA_DIR/logs" -name "run-*$type*.log" -newer "$TMP/started" 2>/dev/null | head -1)"   # this run's
     [ -n "$log" ] && cp "$log" "$OUT/$type.log"
     grep -aE "^(ok|FAIL) |checks? ?(passed|\(s\))|^phone: " "$OUT/$type.log" 2>/dev/null | sed 's/^/  /'
     grep -aq "^all checks passed" "$OUT/$type.log" 2>/dev/null || { RC=1; info "$type FAILED (output in $OUT/$type.log)"; }
