@@ -1,0 +1,31 @@
+Subject: msvcrt: A callback registered while its token is cancelled is run.
+
+The token's state was read before its lock was taken, so a callback added just as the token was cancelled was neither run
+nor told.
+
+diff --git a/dlls/msvcrt/concurrency.c b/dlls/msvcrt/concurrency.c
+--- a/dlls/msvcrt/concurrency.c
++++ b/dlls/msvcrt/concurrency.c
+@@ -2633,15 +2633,18 @@
+ 
+     TRACE("(%p %p %p %d)\n", this, proc, data, initial_refs);
+ 
++    if (!(r = operator_new(sizeof(*r)))) return NULL;
++    r->proc = proc;
++    r->data = data;
++    /* tested inside the lock: _Cancel sets the bit before it takes the lock to run the list */
++    EnterCriticalSection(&this->cs);
+     if (this->state_bits & TOKEN_STATE_CANCELED)
+     {
++        LeaveCriticalSection(&this->cs);
++        operator_delete(r);
+         if (proc) proc(data);
+         return NULL;
+     }
+-    if (!(r = operator_new(sizeof(*r)))) return NULL;
+-    r->proc = proc;
+-    r->data = data;
+-    EnterCriticalSection(&this->cs);
+     list_add_tail(&this->registrations, &r->entry);
+     LeaveCriticalSection(&this->cs);
+     return r;
