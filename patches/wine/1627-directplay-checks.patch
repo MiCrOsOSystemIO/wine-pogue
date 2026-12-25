@@ -1,0 +1,412 @@
+Subject: dplayx, dpnet, dpvoice, dpwsockx, dpnhupnp: What the network sends is checked.
+
+Names have to be whole strings, and lengths are compared without overflowing. A reply nobody waits for is dropped, where
+it stopped the program in a breakpoint. The groups of a client/server session can't be changed by a client. Voice
+messages that only the server sends are taken only from the server. A router's description and control address are taken
+only from the router itself, and a network without one is asked less and less often.
+
+A session's name was given back in the wrong form when the program asked for ANSI texts. Finished enumerations and
+connects are freed when they end, not with the session.
+
+diff --git a/dlls/dplayx/dplay.c b/dlls/dplayx/dplay.c
+--- a/dlls/dplayx/dplay.c
++++ b/dlls/dplayx/dplay.c
+@@ -790,7 +790,8 @@
+   shortLen = ((const DWORD *)p)[0];
+   longLen = ((const DWORD *)p)[1];
+   *dataSize = ((const DWORD *)p)[2];
+-  if( shortLen > size || longLen > size || *dataSize > size || 12 + shortLen + longLen + *dataSize > size )
++  if( shortLen > size || longLen > size || *dataSize > size || 12 + shortLen + longLen + *dataSize > size ||
++      shortLen % sizeof(WCHAR) || longLen % sizeof(WCHAR) )
+     return FALSE;
+   memset( name, 0, sizeof(*name) );
+   name->dwSize = sizeof(*name);
+@@ -928,17 +929,30 @@
+       DPMSG_SETSESSIONDESC smsg = { 0 };
+       const WCHAR *sname = msg->size > 6 * sizeof(DWORD) ? (const WCHAR *)( payload + 6 * sizeof(DWORD) ) : NULL;
+       BOOL ansi = This->dp2->bSessionDescAnsi;
++      DWORD nameSize = msg->size - 6 * sizeof(DWORD);
++      char *nameA = NULL;
++
++      /* the name must be a whole string */
++      if( sname && ( nameSize % sizeof(WCHAR) || sname[ nameSize / sizeof(WCHAR) - 1 ] ) )
++        break;
+ 
+       tmp.dwFlags = p[0];
+       tmp.dwMaxPlayers = p[1];
+       tmp.dwUser1 = p[2]; tmp.dwUser2 = p[3]; tmp.dwUser3 = p[4]; tmp.dwUser4 = p[5];
+-      if( sname )
++      if( sname && ansi )
+       {
+-        tmp.lpszSessionName = (WCHAR *)sname;
+-        copy = DP_DuplicateSessionDesc( &tmp, ansi, FALSE );
++        /* the rest of the description, the password too, is in the application's own form: so must the name be */
++        int len = WideCharToMultiByte( CP_ACP, 0, sname, -1, NULL, 0, NULL, NULL );
++
++        if( !( nameA = malloc( len ) ) )
++          break;
++        WideCharToMultiByte( CP_ACP, 0, sname, -1, nameA, len, NULL, NULL );
++        tmp.lpszSessionNameA = nameA;
+       }
+-      else
+-        copy = DP_DuplicateSessionDesc( &tmp, ansi, ansi );
++      else if( sname )
++        tmp.lpszSessionName = (WCHAR *)sname;
++      copy = DP_DuplicateSessionDesc( &tmp, ansi, ansi );
++      free( nameA );
+       if( copy )
+       {
+         copy->dwCurrentPlayers = This->dp2->lpSessionDesc->dwCurrentPlayers;
+diff --git a/dlls/dplayx/dplayx_messages.c b/dlls/dplayx/dplayx_messages.c
+--- a/dlls/dplayx/dplayx_messages.c
++++ b/dlls/dplayx/dplayx_messages.c
+@@ -328,7 +328,7 @@
+   DWORD length = size / sizeof( WCHAR ) - 1;
+   DWORD offset = *inoutOffset;
+ 
+-  if( maxSize - offset < size )
++  if( size < sizeof( WCHAR ) || maxSize - offset < size )
+     return DPERR_GENERIC;
+ 
+   if ( ((WCHAR *) &data[ offset ])[ length ] != L'\0' )
+@@ -1209,8 +1209,8 @@
+   }
+   else
+   {
+-    ERR( "No receipt event set - only expecting in reply mode\n" );
+-    DebugBreak();
++    /* a reply nobody waits for: it came late, or unasked */
++    WARN( "reply %u that is not expected\n", wCommandId );
+   }
+ }
+ 
+diff --git a/dlls/dpnet/session.c b/dlls/dpnet/session.c
+--- a/dlls/dpnet/session.c
++++ b/dlls/dpnet/session.c
+@@ -1178,14 +1178,15 @@
+         DWORD len, flags;
+         void *data = r_blob_dup( r, &len );
+         flags = r_dw( r );
+-        if (!r->err) host_group_create( s, c->player, name, data, len, flags, NULL );
++        /* the groups of a client/server session are the server's: a client has no calls for them */
++        if (!r->err && s->role != DPN_ROLE_SERVER) host_group_create( s, c->player, name, data, len, flags, NULL );
+         free( name );
+         free( data );
+         break;
+     }
+-    case M_REQ_GROUP_DEL:   { DPNID g = r_dw( r ); if (!r->err) host_group_op( s, type, g, 0 ); break; }
++    case M_REQ_GROUP_DEL:   { DPNID g = r_dw( r ); if (!r->err && s->role != DPN_ROLE_SERVER) host_group_op( s, type, g, 0 ); break; }
+     case M_REQ_GROUP_JOIN:
+-    case M_REQ_GROUP_LEAVE: { DPNID g = r_dw( r ), p = r_dw( r ); if (!r->err) host_group_op( s, type, g, p ); break; }
++    case M_REQ_GROUP_LEAVE: { DPNID g = r_dw( r ), p = r_dw( r ); if (!r->err && s->role != DPN_ROLE_SERVER) host_group_op( s, type, g, p ); break; }
+     }
+     LeaveCriticalSection( &s->cs );
+ }
+@@ -1200,6 +1201,7 @@
+     {
+     case M_ACCEPT:
+     case M_REJECT:
++        if (c->answer_type) return;   /* one answer: the connect call may be reading it */
+         free( c->answer.p );
+         c->answer.p = dup_data( r->p, r->len );
+         c->answer.len = r->len;
+@@ -1288,7 +1290,7 @@
+             s->desc.pvApplicationReservedData = app;
+             s->desc.dwApplicationReservedDataSize = len;
+             app = NULL;
+-            cb_async( s, DPN_MSGID_APPLICATION_DESC, calloc( 1, sizeof(DWORD) ), NULL );
++            cb_async( s, DPN_MSGID_APPLICATION_DESC, calloc( 1, sizeof(DWORD) ), free_msg );
+         }
+         free( name );
+         free( app );
+@@ -2485,6 +2487,26 @@
+     return 0;
+ }
+ 
++/* frees the enumerations whose threads are gone */
++static void reap_ops( struct dpn *s )
++{
++    struct dpn_op *op, *next;
++
++    EnterCriticalSection( &s->cs );
++    LIST_FOR_EACH_ENTRY_SAFE( op, next, &s->ops, struct dpn_op, entry )
++    {
++        struct enum_op *e = CONTAINING_RECORD( op, struct enum_op, op );
++        if (e->sync || !op->done || WaitForSingleObject( op->thread, 0 ) != WAIT_OBJECT_0) continue;
++        list_remove( &op->entry );
++        CloseHandle( op->thread );
++        CloseHandle( op->cancel );
++        CloseHandle( e->finished );
++        free( e->query_data );
++        free( e );
++    }
++    LeaveCriticalSection( &s->cs );
++}
++
+ static void stop_ops( struct dpn *s )
+ {
+     struct dpn_op *op;
+@@ -2504,6 +2526,7 @@
+         if (!busy || GetCurrentThreadId() == s->cb_thread_id || ++tries > 50) break;
+         Sleep( 100 );
+     }
++    reap_ops( s );
+ }
+ 
+ HRESULT dpn_enum_hosts( struct dpn *s, const DPN_APPLICATION_DESC *desc, IDirectPlay8Address *host,
+@@ -2542,11 +2565,12 @@
+     e->op.handle = new_handle( s );
+     e->op.cancel = CreateEventW( NULL, TRUE, FALSE, NULL );
+     e->finished = finished = CreateEventW( NULL, TRUE, FALSE, NULL );
++    reap_ops( s );
+     EnterCriticalSection( &s->cs );
+     list_add_tail( &s->ops, &e->op.entry );
+-    LeaveCriticalSection( &s->cs );
+     if (handle) *handle = e->op.handle;
+     e->op.thread = CreateThread( NULL, 0, enum_thread_proc, e, 0, NULL );
++    LeaveCriticalSection( &s->cs );
+ 
+     if (sync)
+     {
+@@ -2783,6 +2807,13 @@
+     free( reply );
+     o->result = hr;
+     SetEvent( o->finished );
++    if (!o->sync)   /* a synchronous call frees it itself */
++    {
++        free( o->desc.pwszPassword );
++        free( o->connect_data );
++        CloseHandle( o->finished );
++        free( o );
++    }
+     return 0;
+ }
+ 
+@@ -2827,7 +2858,7 @@
+     {
+         HANDLE t = CreateThread( NULL, 0, connect_thread_proc, o, 0, NULL );
+         CloseHandle( t );
+-        return DPNSUCCESS_PENDING;   /* the operation owns o until it ends; it is released with the session */
++        return DPNSUCCESS_PENDING;   /* the thread owns o */
+     }
+     free( o->desc.pwszPassword );
+     free( o->connect_data );
+diff --git a/dlls/dpvoice/client.c b/dlls/dpvoice/client.c
+--- a/dlls/dpvoice/client.c
++++ b/dlls/dpvoice/client.c
+@@ -64,6 +64,7 @@
+     BOOL initialized;
+     enum cstate state;
+     DWORD local, host;
++    DWORD server;   /* who the voice server's messages come from, once it welcomed us */
+     DVSESSIONDESC desc;
+     enum voice_codec codec;
+     DVCLIENTCONFIG cfg;
+@@ -252,7 +253,7 @@
+         SetEvent( c->welcome );
+         return;
+     }
+-    if (len < sizeof(*w) + w->count * 8) return;
++    if (w->count > (len - sizeof(*w)) / 8) return;
+     desc_from_wire( &w->d, &c->desc );
+     codec_for_guid( &c->desc.guidCT, &c->codec );
+     for (i = 0; i < w->count; i++)
+@@ -278,10 +279,25 @@
+ 
+     if (len < sizeof(*h)) return;
+     EnterCriticalSection( &c->cs );
++    /* What only the server says is taken from the server alone. Under DirectPlay 4 the host's id is given as 1
++     * and its messages carry its player's id, so there the first welcome tells who it is. */
++    if (h->type == VM_WELCOME || h->type == VM_JOIN || h->type == VM_LEAVE || h->type == VM_SETTARGETS ||
++        h->type == VM_SESSIONEND || h->type == VM_SESSIONDESC)
++    {
++        if (c->server ? from != c->server : c->host != 1 && from != c->host)
++        {
++            LeaveCriticalSection( &c->cs );
++            return;
++        }
++    }
+     switch (h->type)
+     {
+     case VM_WELCOME:
+-        if (len >= sizeof(struct vm_welcome)) handle_welcome( c, data, len );
++        if (len >= sizeof(struct vm_welcome))
++        {
++            c->server = from;
++            handle_welcome( c, data, len );
++        }
+         break;
+     case VM_JOIN:
+     {
+@@ -314,7 +330,8 @@
+     case VM_AUDIO_C:
+     {
+         const struct vm_audio *a = data;
+-        if (c->state == CS_CONNECTED && len >= sizeof(*a) && sizeof(*a) + a->ntargets * 4 + a->len <= len)
++        if (c->state == CS_CONNECTED && len >= sizeof(*a) && a->ntargets <= (len - sizeof(*a)) / 4 &&
++            a->len <= len - sizeof(*a) - a->ntargets * 4 && (!a->from || find_player( c, a->from )))
+             queue_frame( c, a->from, a, (const BYTE *)( a + 1 ) + a->ntargets * 4 );
+         break;
+     }
+@@ -849,6 +866,7 @@
+         {
+             HANDLE old = c->migrate_thread;
+             c->host = id;
++            c->server = 0;
+             if (old) CloseHandle( old );
+             c->migrate_thread = CreateThread( NULL, 0, migrate_thread, c, 0, NULL );
+         }
+@@ -977,6 +995,7 @@
+     ResetEvent( This->stop );
+     ResetEvent( This->welcome );
+     This->welcome_hr = DVERR_TIMEOUT;
++    This->server = 0;
+     vm_init( &h.h, VM_HELLO );
+     h.version = VOICE_VERSION;
+     h.flags = This->half_duplex ? DVPLAYERCAPS_HALFDUPLEX : 0;
+diff --git a/dlls/dpvoice/server.c b/dlls/dpvoice/server.c
+--- a/dlls/dpvoice/server.c
++++ b/dlls/dpvoice/server.c
+@@ -274,7 +274,7 @@
+     DWORD i;
+ 
+     if (len < sizeof(*a) || !s->started) return;
+-    if (a->ntargets > 64 || sizeof(*a) + a->ntargets * 4 + a->len > len) return;
++    if (a->ntargets > 64 || a->ntargets * 4 > len - sizeof(*a) || a->len > len - sizeof(*a) - a->ntargets * 4) return;
+     targets = (const DVID *)( a + 1 );
+     payload = (const BYTE *)( targets + a->ntargets );
+     if (!( c = find_client( s, from ) )) return;
+diff --git a/dlls/dpwsockx/dpwsockx_main.c b/dlls/dpwsockx/dpwsockx_main.c
+--- a/dlls/dpwsockx/dpwsockx_main.c
++++ b/dlls/dpwsockx/dpwsockx_main.c
+@@ -127,10 +127,12 @@
+ 
+     if ( !data || !data->started || !connection->sp || !connection->listen_addr.sin_port )
+         return;
++    EnterCriticalSection( &data->sendCs );
+     if ( !( ids = malloc( max( data->remote_count, 1 ) * sizeof( *ids ) ) ) )
++    {
++        LeaveCriticalSection( &data->sendCs );
+         return;
+-
+-    EnterCriticalSection( &data->sendCs );
++    }
+     /* the other players first, the system player (which names the host) last */
+     for ( i = 0; i < data->remote_count; i++ )
+     {
+@@ -420,6 +422,10 @@
+         }
+     }
+ 
++    /* a DirectPlay message without the header in front has no address to answer to and is not one of ours */
++    if ( !header && messageBodySize >= sizeof( DWORD ) && *(DWORD *)messageBody == 0x79616c70 )
++        messageBodySize = 0;
++
+     if ( messageBodySize > 0 )
+         IDirectPlaySP_HandleMessage( dpwsData->lpISP, messageBody, messageBodySize, header );
+ 
+diff --git a/dlls/dpnhupnp/main.c b/dlls/dpnhupnp/main.c
+--- a/dlls/dpnhupnp/main.c
++++ b/dlls/dpnhupnp/main.c
+@@ -216,6 +216,13 @@
+ 
+ /* ---- finding the router ---- */
+ 
++/* what goes into a request line or a header of ours: no spaces, no line ends */
++static BOOL plain_text( const char *s )
++{
++    for (; *s; s++) if ((unsigned char)*s <= ' ') return FALSE;
++    return TRUE;
++}
++
+ static BOOL read_description( const char *url, struct gateway *gw )
+ {
+     char host[64], path[256], req[600], base[256] = "", ctl[256], type[96], *resp;
+@@ -246,13 +253,14 @@
+         if (!_strnicmp( ctl, "http://", 7 ))
+         {
+             if (!split_url( ctl, gw->host, sizeof(gw->host), &gw->port, gw->control, sizeof(gw->control) )) continue;
++            if (strcmp( gw->host, host )) continue;   /* the router's own address only */
+         }
+         else
+         {
+             const char *b = base[0] ? base : NULL;
+             char bhost[64], bpath[256];
+             WORD bport;
+-            if (b && split_url( b, bhost, sizeof(bhost), &bport, bpath, sizeof(bpath) ))
++            if (b && split_url( b, bhost, sizeof(bhost), &bport, bpath, sizeof(bpath) ) && !strcmp( bhost, host ))
+                 { snprintf( gw->host, sizeof(gw->host), "%s", bhost ); gw->port = bport; }
+             else { snprintf( gw->host, sizeof(gw->host), "%s", host ); gw->port = port; }
+             if (ctl[0] == '/') snprintf( gw->control, sizeof(gw->control), "%s", ctl );
+@@ -264,6 +272,7 @@
+                 snprintf( slash ? slash + 1 : gw->control, sizeof(gw->control) - ( slash ? slash + 1 - gw->control : 0 ), "%s", ctl );
+             }
+         }
++        if (!plain_text( gw->control ) || !plain_text( type )) continue;
+         snprintf( gw->type, sizeof(gw->type), "%s", type );
+         gw->local = local;
+         gw->found = TRUE;
+@@ -311,6 +320,15 @@
+     return n;
+ }
+ 
++static BOOL answered_by( const char *url, const struct sockaddr_in *from )
++{
++    char host[64], path[256];
++    WORD port;
++
++    return split_url( url, host, sizeof(host), &port, path, sizeof(path) ) &&
++           plain_text( path ) && inet_addr( host ) == from->sin_addr.s_addr;
++}
++
+ static BOOL ssdp_search( struct gateway *gw, HANDLE stop )
+ {
+     static const char *types[] = { "urn:schemas-upnp-org:device:InternetGatewayDevice:1",
+@@ -339,7 +357,9 @@
+         for (i = 0; i < 8 && !ok && WaitForSingleObject( stop, 0 ); i++)
+         {
+             char resp[1500], *loc;
+-            int n = recv( s, resp, sizeof(resp) - 1, 0 );
++            struct sockaddr_in from;
++            int from_len = sizeof(from);
++            int n = recvfrom( s, resp, sizeof(resp) - 1, 0, (struct sockaddr *)&from, &from_len );
+             if (n <= 0) break;
+             resp[n] = 0;
+             for (loc = resp; *loc; loc++)
+@@ -350,7 +370,8 @@
+                     while (*loc == ' ') loc++;
+                     snprintf( url, sizeof(url), "%s", loc );
+                     if (( e = strpbrk( url, "\r\n" ) )) *e = 0;
+-                    ok = read_description( url, gw );
++                    /* whoever answers may only name itself */
++                    ok = answered_by( url, &from ) && read_description( url, gw );
+                     TRACE( "answer from %s: %d\n", debugstr_a( url ), ok );
+                     break;
+                 }
+@@ -481,6 +502,7 @@
+     HANDLE waits[2] = { This->stop, This->wake };
+     WSADATA wsa;
+     BOOL again = FALSE;
++    DWORD retry = 30000, waited;   /* how long until a router not found is looked for again */
+ 
+     WSAStartup( MAKEWORD(2, 2), &wsa );
+     for (;;)
+@@ -579,7 +601,7 @@
+             LeaveCriticalSection( &This->cs );
+         }
+ 
+-        switch (WaitForMultipleObjects( 2, waits, FALSE, gw.found ? 5000 : 30000 ))
++        switch (( waited = WaitForMultipleObjects( 2, waits, FALSE, gw.found ? 5000 : retry ) ))
+         {
+         case WAIT_OBJECT_0:
+         {
+@@ -601,6 +623,9 @@
+             {
+                 again = TRUE;
+             }
++            /* a network without one is asked less and less often */
++            if (gw.found) retry = 30000;
++            else if (waited == WAIT_TIMEOUT) retry = min( retry * 2, 300000 );
+             EnterCriticalSection( &This->cs );
+             if (!This->gw.found && again && !( This->init_flags & DPNHINITIALIZE_DISABLEGATEWAYSUPPORT )) This->discovered = FALSE;
+             LeaveCriticalSection( &This->cs );
