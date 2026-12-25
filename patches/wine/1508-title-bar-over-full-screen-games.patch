@@ -1,0 +1,1128 @@
+Subject: pogueoverlay, winepad, user32, ddraw, winex11.drv: The title bar slides down over any program's full screen window
+
+A full screen game had no way to be closed or minimised with the mouse, unless it was a Store app or a GDK game. The
+in-game menu's process now has their title bar for every program: when a free, visible pointer rests at the very top of
+the screen a small handle shows in the middle of that edge, and when the pointer goes down onto it the bar slides down,
+with buttons for the menu, minimise and close. It goes when the pointer leaves it. A strategy game scrolls while the
+pointer is held at the edge: that alone doesn't bring the bar, and the handle lets every click through to the game.
+It is a window of its own above the game, hidden the rest of the time, so nothing is added to the game's process or its
+drawing. It stays away while the pointer is hidden or confined: user32's ClipCursor marks the window that asked for it,
+and ddraw's own clipping for exclusive mode goes past that.
+
+In gamescope the bar is an overlay that takes the pointer and leaves the game the keyboard, and the handle one that takes
+neither. gamescope shows one overlay
+and goes on showing an unmapped one's last picture, so the bar is drawn transparent before it goes, and gives up being
+the overlay for the menu to show.
+
+The menu's process now also starts with WINE_PAD_INPUT=0. WINE_OVERLAY_BAR=0 leaves the bar out, "window" gives only the
+one on windows.
+
+diff --git a/dlls/ddraw/Makefile.in b/dlls/ddraw/Makefile.in
+--- a/dlls/ddraw/Makefile.in
++++ b/dlls/ddraw/Makefile.in
+@@ -1,6 +1,6 @@
+ MODULE    = ddraw.dll
+ IMPORTLIB = ddraw
+-IMPORTS   = dxguid uuid wined3d user32 gdi32 advapi32
++IMPORTS   = dxguid uuid wined3d user32 gdi32 advapi32 win32u
+ 
+ VER_FILEDESCRIPTION_STR = "Wine DirectDraw"
+ VER_PRODUCTVERSION      = 5,3,1,904
+diff --git a/dlls/ddraw/ddraw.c b/dlls/ddraw/ddraw.c
+--- a/dlls/ddraw/ddraw.c
++++ b/dlls/ddraw/ddraw.c
+@@ -23,6 +23,7 @@
+ 
+ #include "ddraw_private.h"
+ #include "ddrawi.h"
++#include "ntuser.h"
+ #include "d3dhal.h"
+ 
+ #include "wine/exception.h"
+@@ -710,7 +711,7 @@
+                 SUCCEEDED(hr = wined3d_output_get_display_mode(ddraw->wined3d_output, &mode, NULL)))
+         {
+             SetRect(&clip_rect, 0, 0, mode.width, mode.height);
+-            ClipCursor(&clip_rect);
++            NtUserClipCursor(&clip_rect);
+         }
+     }
+ 
+@@ -974,7 +975,7 @@
+ 
+         if (restore_mode_on_normal && FAILED(ddraw7_RestoreDisplayMode(&ddraw->IDirectDraw7_iface)))
+             ERR("RestoreDisplayMode failed\n");
+-        ClipCursor(NULL);
++        NtUserClipCursor(NULL);
+     }
+ 
+     if ((ddraw->cooperative_level & DDSCL_EXCLUSIVE)
+@@ -995,7 +996,7 @@
+     if (cooplevel & DDSCL_EXCLUSIVE)
+     {
+         SetRect(&clip_rect, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+-        ClipCursor(&clip_rect);
++        NtUserClipCursor(&clip_rect);
+     }
+ 
+     /* Unhandled flags */
+@@ -1156,7 +1157,7 @@
+         if (ddraw->cooperative_level & DDSCL_EXCLUSIVE)
+         {
+             SetRect(&clip_rect, 0, 0, width, height);
+-            ClipCursor(&clip_rect);
++            NtUserClipCursor(&clip_rect);
+         }
+     }
+ 
+diff --git a/dlls/user32/input.c b/dlls/user32/input.c
+--- a/dlls/user32/input.c
++++ b/dlls/user32/input.c
+@@ -33,6 +33,26 @@
+ WINE_DECLARE_DEBUG_CHANNEL(keyboard);
+ 
+ /***********************************************************************
++ *           ClipCursor   (USER32.@)
++ */
++BOOL WINAPI ClipCursor( const RECT *rect )
++{
++    static HWND confined;   /* games do this on every frame: the property is only set as it changes */
++    HWND foreground, prev;
++
++    if (!NtUserClipCursor( rect )) return FALSE;
++    /* noted on the window for the title bar over full screen games (pogueoverlay.exe), which leaves a game that confines
++     * the pointer alone, to however large a rectangle.  What Wine itself confines it to doesn't come through here. */
++    if (!rect && !confined) return TRUE;
++    foreground = rect ? NtUserGetForegroundWindow() : 0;
++    if (foreground && !WIN_IsCurrentProcess( foreground )) foreground = 0;
++    if (foreground == (prev = InterlockedExchangePointer( (void **)&confined, foreground ))) return TRUE;
++    if (prev) RemovePropW( prev, L"__wine_cursor_confined" );
++    if (foreground) SetPropW( foreground, L"__wine_cursor_confined", (HANDLE)1 );
++    return TRUE;
++}
++
++/***********************************************************************
+  *           get_locale_kbd_layout
+  */
+ static HKL get_locale_kbd_layout(void)
+diff --git a/dlls/user32/user32.spec b/dlls/user32/user32.spec
+--- a/dlls/user32/user32.spec
++++ b/dlls/user32/user32.spec
+@@ -298,7 +298,7 @@
+ @ stub ClientThreadConnect
+ @ stub ClientThreadSetup
+ @ stdcall ClientToScreen(long ptr)
+-@ stdcall -import ClipCursor(ptr) NtUserClipCursor
++@ stdcall ClipCursor(ptr)
+ @ stdcall CloseClipboard() NtUserCloseClipboard
+ @ stdcall CloseDesktop(long) NtUserCloseDesktop
+ @ stdcall CloseGestureInfoHandle(long)
+diff --git a/dlls/user32/user_main.c b/dlls/user32/user_main.c
+--- a/dlls/user32/user_main.c
++++ b/dlls/user32/user_main.c
+@@ -208,14 +208,13 @@
+ 
+ /* WINE_PAD_INPUT=1: controllers act as the keyboard and mouse in this program (winepad.dll), as they do in
+  * Windows 3.x programs; otherwise winepad.dll only drops the keys Steam's desktop controller layout types on top of
+- * a controller the program reads (WINE_PAD_INPUT=0: not even that).  Wine's own programs, in the Windows folder,
++ * a controller the program reads (WINE_PAD_INPUT=0: not even that).  It starts the in-game menu too.  Wine's own programs, in the Windows folder,
+  * are left out (winevdm has its own) */
+ static void start_pad_input(void)
+ {
+-    WCHAR value[4], path[MAX_PATH], windir[MAX_PATH];
++    WCHAR path[MAX_PATH], windir[MAX_PATH];
+     UINT len;
+ 
+-    if (GetEnvironmentVariableW( L"WINE_PAD_INPUT", value, ARRAY_SIZE(value) ) && !wcscmp( value, L"0" )) return;
+     if (!GetModuleFileNameW( NULL, path, ARRAY_SIZE(path) )) return;
+     if (!(len = GetWindowsDirectoryW( windir, ARRAY_SIZE(windir) )) || len >= ARRAY_SIZE(windir)) return;
+     if (!wcsnicmp( path, windir, len ) && path[len] == '\\') return;
+diff --git a/dlls/winepad/main.c b/dlls/winepad/main.c
+--- a/dlls/winepad/main.c
++++ b/dlls/winepad/main.c
+@@ -23,18 +23,26 @@
+ #include "winbase.h"
+ #include "pad.h"
+ 
++static DWORD WINAPI overlay_thread( void *arg )
++{
++    start_overlay();
++    return 0;
++}
++
+ /* user32 loads this into programs: with WINE_PAD_INPUT=1 winevdm's controller input (pad.c) for its windows, the
+  * same layout and WINE_PAD_MAP as in Windows 3.x programs; otherwise only the dropping of the keys Steam's desktop
+  * controller layout types on top of the controller the program reads (moves twice, B as Escape), while Steam's
+- * virtual controller is there */
++ * virtual controller is there, or with WINE_PAD_INPUT=0 nothing.  All of them start the in-game menu. */
+ BOOL WINAPI DllMain( HINSTANCE instance, DWORD reason, void *reserved )
+ {
+     char value[4];
+-    BOOL keys;
++    BOOL set, keys;
+ 
+     if (reason != DLL_PROCESS_ATTACH) return TRUE;
+     DisableThreadLibraryCalls( instance );
+-    keys = GetEnvironmentVariableA( "WINE_PAD_INPUT", value, sizeof(value) ) && !strcmp( value, "1" );
+-    CloseHandle( CreateThread( NULL, 0, controller_thread, keys ? NULL : (void *)1, 0, NULL ) );
++    set = GetEnvironmentVariableA( "WINE_PAD_INPUT", value, sizeof(value) );
++    keys = set && !strcmp( value, "1" );
++    if (set && !strcmp( value, "0" )) CloseHandle( CreateThread( NULL, 0, overlay_thread, NULL, 0, NULL ) );
++    else CloseHandle( CreateThread( NULL, 0, controller_thread, keys ? NULL : (void *)1, 0, NULL ) );
+     return TRUE;
+ }
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -1667,16 +1667,19 @@
+ static void set_compositor_overlay( struct x11drv_win_data *data, BOOL shown )
+ {
+     static Atom overlay_atom, input_focus_atom;
++    ULONG_PTR kind;
+     long value = 1;
+ 
+-    if (data->hwnd == NtUserGetDesktopWindow() || !NtUserGetProp( data->hwnd, compositor_overlay_prop )) return;
++    if (data->hwnd == NtUserGetDesktopWindow() || !(kind = (ULONG_PTR)NtUserGetProp( data->hwnd, compositor_overlay_prop ))) return;
+     if (!overlay_atom) overlay_atom = XInternAtom( data->display, "STEAM_OVERLAY", False );
+     if (!input_focus_atom) input_focus_atom = XInternAtom( data->display, "STEAM_INPUT_FOCUS", False );
+     XChangeProperty( data->display, data->whole_window, overlay_atom, XA_CARDINAL, 32, PropModeReplace,
+                      (unsigned char *)&value, 1 );
+     /* gamescope gives an overlay asking for the input the keyboard even while it is unmapped: only while shown; a
+-     * value of 2 is one drawn above the game that never takes the input (the menu's achievement popups) */
+-    if (shown && (ULONG_PTR)NtUserGetProp( data->hwnd, compositor_overlay_prop ) != 2)
++     * value of 2 is one drawn above the game that never takes the input (the menu's achievement popups), 3 one that
++     * takes the pointer and leaves the game the keyboard (the title bar over full screen games), 4 as 2 (its handle) */
++    if (kind == 3) value = 2;
++    if (shown && kind != 2 && kind != 4)
+         XChangeProperty( data->display, data->whole_window, input_focus_atom, XA_CARDINAL, 32, PropModeReplace,
+                          (unsigned char *)&value, 1 );
+     else XDeleteProperty( data->display, data->whole_window, input_focus_atom );
+@@ -1685,7 +1688,7 @@
+      * a window manager such as KWin keeps a full screen window above the panels only while it or a window transient
+      * for it is active, so the taskbar would come up behind the menu, which takes the focus, and show through it. Set
+      * here alone, not as the game's owned window: the game is frozen behind the menu and must not be asked anything */
+-    if ((ULONG_PTR)NtUserGetProp( data->hwnd, compositor_overlay_prop ) != 2)
++    if (kind == 1)
+     {
+         static const WCHAR overlay_over_prop[] = {'_','_','w','i','n','e','_','x','1','1','_','o','v','e','r','l','a','y','_','o','v','e','r',0};
+         HWND over = NtUserGetProp( data->hwnd, overlay_over_prop );
+@@ -2197,6 +2200,9 @@
+         if (data->embedded) set_xembed_flags( data, 0 );
+         else if (!data->managed) XUnmapWindow( data->display, data->whole_window );
+         else XWithdrawWindow( data->display, data->whole_window, data->vis.screen );
++        /* gamescope shows one overlay, and an unmapped one may be it: the title bar leaves that to the menu */
++        if ((ULONG_PTR)NtUserGetProp( data->hwnd, compositor_overlay_prop ) >= 3)
++            XDeleteProperty( data->display, data->whole_window, XInternAtom( data->display, "STEAM_OVERLAY", False ) );
+         break;
+     case MAKELONG(NormalState, IconicState):
+         if (!data->embedded) XIconifyWindow( data->display, data->whole_window, data->vis.screen );
+diff --git a/programs/pogueoverlay/Makefile.in b/programs/pogueoverlay/Makefile.in
+--- a/programs/pogueoverlay/Makefile.in
++++ b/programs/pogueoverlay/Makefile.in
+@@ -1,7 +1,8 @@
+ MODULE    = pogueoverlay.exe
+-IMPORTS   = ole32 windowscodecs user32 gdi32 ntdll
++IMPORTS   = ole32 windowscodecs user32 gdi32 advapi32 ntdll
+ 
+ EXTRADLLFLAGS = -mwindows -municode
+ 
+ SOURCES = \
+-	main.c
++	main.c \
++	titlebar.c
+diff --git a/programs/pogueoverlay/main.c b/programs/pogueoverlay/main.c
+--- a/programs/pogueoverlay/main.c
++++ b/programs/pogueoverlay/main.c
+@@ -39,6 +39,8 @@
+  * goes on); WINE_OVERLAY_MOTION=0 neither slides the menu in and out nor lets its stripes drift
+  * (Pogue's Reduce motion).
+  *
++ * The title bar over full screen games is in titlebar.c.
++ *
+  * A game that can pause itself answers the registered message "WinePogueOverlayPause" (wparam 1: the menu opened, 0:
+  * it closed) with 1, and isn't frozen: winevdm does for DOS games, whose DOSBox-X is a program of its own. */
+ 
+@@ -60,6 +62,7 @@
+ #include "xinput.h"
+ #include "wine/debug.h"
+ #include "wine/default_gamerpic.h"
++#include "pogueoverlay.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(pogueoverlay);
+ 
+@@ -226,7 +229,7 @@
+ static DWORD pad_repeat_at;
+ 
+ /* the game's environment block, from its process parameters */
+-static void read_target_env( DWORD pid )
++void read_target_env( DWORD pid )
+ {
+     PROCESS_BASIC_INFORMATION info;
+     RTL_USER_PROCESS_PARAMETERS params;
+@@ -257,7 +260,7 @@
+ }
+ 
+ /* a variable of the game's environment (ours when it couldn't be read) */
+-static BOOL game_env( const WCHAR *name, WCHAR *value, DWORD size )
++BOOL game_env( const WCHAR *name, WCHAR *value, DWORD size )
+ {
+     size_t len = wcslen( name );
+     const WCHAR *p;
+@@ -272,7 +275,7 @@
+     return FALSE;
+ }
+ 
+-static BOOL game_env_bool( const WCHAR *name, BOOL def )
++BOOL game_env_bool( const WCHAR *name, BOOL def )
+ {
+     WCHAR value[8];
+ 
+@@ -1004,7 +1007,7 @@
+     HeapFree( GetProcessHeap(), 0, dos );
+ }
+ 
+-static void load_picture( const WCHAR *name, UINT box_w, UINT box_h, DWORD **bits, int *bits_cx, int *bits_cy )
++void load_picture( const WCHAR *name, UINT box_w, UINT box_h, DWORD **bits, int *bits_cx, int *bits_cy )
+ {
+     load_picture_or( name, NULL, 0, box_w, box_h, bits, bits_cx, bits_cy );
+ }
+@@ -1134,7 +1137,7 @@
+ }
+ 
+ /* a program of Wine's own (explorer's desktop, ...) is never a game; winevdm (Windows 3.x and DOS games) is */
+-static BOOL is_game_window( HWND hwnd, DWORD *pid )
++BOOL is_game_window( HWND hwnd, DWORD *pid )
+ {
+     WCHAR path[MAX_PATH], windir[MAX_PATH];
+     DWORD size = ARRAY_SIZE(path);
+@@ -1374,7 +1377,12 @@
+     while (ShowCursor( TRUE ) < 0) {}
+ }
+ 
+-static void open_menu(void)
++BOOL is_menu_open(void)
++{
++    return menu_open;
++}
++
++void open_menu(void)
+ {
+     HWND game = GetForegroundWindow();
+     DWORD pid, color;
+@@ -1406,6 +1414,7 @@
+         else WARN( "WINE_OVERLAY_COLOR=%s is not #rrggbb\n", debugstr_w(value) );
+     }
+     accent = color & 0xffffff;
++    hide_title_bar();
+     if (!prepare_frame( game )) return;
+     target_hwnd = game;
+     target_pid = pid;
+@@ -1931,7 +1940,7 @@
+     return TRUE;
+ }
+ 
+-static BOOL in_gamescope(void)
++BOOL in_gamescope(void)
+ {
+     WCHAR value[64];
+ 
+@@ -3042,6 +3051,7 @@
+     toast_dc = CreateCompatibleDC( NULL );
+     toast_mask_dc = CreateCompatibleDC( NULL );
+     osk_init();
++    create_title_bar();
+     SetTimer( overlay_hwnd, TIMER_PAD, 25, NULL );
+     if (open) PostMessageW( overlay_hwnd, WM_OVERLAY_OPEN, 0, 0 );
+     TRACE( "ready\n" );
+diff --git a/programs/pogueoverlay/pogueoverlay.h b/programs/pogueoverlay/pogueoverlay.h
+new file mode 100644
+--- /dev/null
++++ b/programs/pogueoverlay/pogueoverlay.h
+@@ -0,0 +1,31 @@
++/*
++ * The in-game menu and the title bar over full screen games
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 3 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * An attribution must be kept, under section 7(b) of the GNU General
++ * Public License 3 (see NOTICE in wine-pogue): "Based on wine-pogue by
++ * Geoff Woollams, https://github.com/geoffwoollams/wine-pogue"
++ */
++
++/* main.c */
++extern BOOL is_menu_open(void);
++extern void open_menu(void);
++extern BOOL is_game_window( HWND hwnd, DWORD *pid );
++extern void read_target_env( DWORD pid );
++extern BOOL game_env( const WCHAR *name, WCHAR *value, DWORD size );
++extern BOOL game_env_bool( const WCHAR *name, BOOL def );
++extern BOOL in_gamescope(void);
++extern void load_picture( const WCHAR *name, UINT box_w, UINT box_h, DWORD **bits, int *bits_cx, int *bits_cy );
++
++/* titlebar.c */
++extern void create_title_bar(void);
++extern void hide_title_bar(void);
+diff --git a/programs/pogueoverlay/titlebar.c b/programs/pogueoverlay/titlebar.c
+new file mode 100644
+--- /dev/null
++++ b/programs/pogueoverlay/titlebar.c
+@@ -0,0 +1,714 @@
++/*
++ * The title bar that slides down over a full screen game, as Store apps have it
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 3 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * An attribution must be kept, under section 7(b) of the GNU General
++ * Public License 3 (see NOTICE in wine-pogue): "Based on wine-pogue by
++ * Geoff Woollams, https://github.com/geoffwoollams/wine-pogue"
++ */
++
++/* When the pointer rests at the very top edge of the screen a small handle shows in the middle of that edge, and the bar
++ * comes when the pointer goes down onto the handle and stays there a moment.  A strategy game scrolls while the pointer
++ * is held at the edge, wherever along it: that alone never brings the bar, and as the handle lets every click through to
++ * the game, none is lost.  Only over a game that leaves the pointer free and visible: one that hides it (to look around
++ * with the mouse), confines it (win32u and user32's ClipCursor) or has a button held is left alone.  Bar and handle are
++ * windows above the game's, and there is none on the screen while they are away: the game keeps the screen to itself.
++ * Nothing of them is in the game's own process.
++ *
++ * gamescope shows no other program's window above the game but an overlay (winex11's __wine_x11_compositor_overlay), which
++ * it stretches to the whole screen: there the window is as large as the screen and all but transparent below the bar.  Not
++ * wholly, and it has no region: such pixels are cut out of the X window's shape, and gamescope shows black in their place.
++ * As it covers the game for the pointer too, there the bar goes as soon as the pointer leaves it.
++ *
++ * Its settings are read from the game's own environment: WINE_OVERLAY_BAR=0 leaves it out, and =window too, which keeps
++ * only the title bar of windows (win32u); WINE_GAME_FULLSCREEN_KEY is the game's key to leave full screen, for a button
++ * that presses it. */
++
++#include <stdarg.h>
++#include <stdlib.h>
++
++#include "windef.h"
++#include "winbase.h"
++#include "wingdi.h"
++#include "winuser.h"
++#include "winreg.h"
++#include "wine/debug.h"
++#include "pogueoverlay.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(pogueoverlay);
++
++#define BAR_HEIGHT    32     /* at 96 dpi, as the buttons' width */
++#define BUTTON_WIDTH  46
++#define TICK_AWAY    250     /* no full screen game in front */
++#define TICK_WATCH    50
++#define TICK_SLIDE    15
++#define REST_TIME    400     /* how long the pointer rests at the top before the handle comes */
++#define OFFER_TIME  2500     /* how long the handle waits for a pointer that stays at the edge */
++#define REACH_TIME  1000     /* and for one that left the edge, on its way to the handle or not */
++#define TOUCH_TIME   250     /* how long the pointer is on the handle before the bar comes */
++#define HANDLE_WIDTH  96
++#define HANDLE_HEIGHT 18
++#define HANDLE_TOP     5     /* nearer the edge than this the pointer may be scrolling */
++#define LINGER_TIME  750     /* how long the bar stays after the pointer leaves it (not in gamescope) */
++#define SLIDE_STEPS    4
++
++enum button { BUTTON_MENU, BUTTON_MINIMIZE, BUTTON_RESTORE, BUTTON_CLOSE, BUTTON_COUNT, BUTTON_NONE = -1 };
++
++static HWND bar_hwnd, bar_game;
++static HWND handle_hwnd;
++static ULONGLONG handle_until;        /* the handle shows until then (0: it doesn't) */
++static ULONGLONG touched_since;       /* the pointer is on the handle since then (0: it isn't) */
++static BOOL edge_done;                /* the handle has been offered: not again until the pointer leaves the edge */
++static RECT bar_monitor;
++static DWORD bar_tick, bar_seen;      /* the timer's interval; when the pointer was last over the bar */
++static ULONGLONG rest_since;          /* the pointer is at the top edge since then (0: it isn't) */
++static HWND refused_game;             /* no bar for this one, found out when it would have come */
++static int bar_step;                  /* 0: away, SLIDE_STEPS: all there */
++static BOOL bar_wanted;
++static BOOL pointer_away;             /* it has been elsewhere since this game came: gamescope's starts in the corner */
++static BOOL bar_overlay;              /* in gamescope: a layered window as large as the screen */
++static UINT bar_dpi = 96;
++static int bar_buttons;               /* 1 << button */
++static int hot_button = BUTTON_NONE, pressed_button = BUTTON_NONE;
++static WCHAR bar_title[256];
++static HICON bar_icon;
++static DWORD *bar_picture;            /* WINE_OVERLAY_ICON, instead of the program's icon */
++static int bar_picture_cx, bar_picture_cy;
++
++static int scaled( int size )
++{
++    return MulDiv( size, bar_dpi, 96 );
++}
++
++static void set_tick( DWORD tick )
++{
++    if (tick == bar_tick) return;
++    bar_tick = tick;
++    SetTimer( bar_hwnd, 1, tick, NULL );
++}
++
++/* a window that covers its whole screen with what it draws */
++static BOOL is_full_screen( HWND hwnd, RECT *monitor )
++{
++    MONITORINFO info = { sizeof(info) };
++    RECT client;
++
++    if (IsIconic( hwnd ) || !IsWindowVisible( hwnd )) return FALSE;
++    if (!GetMonitorInfoW( MonitorFromWindow( hwnd, MONITOR_DEFAULTTONEAREST ), &info )) return FALSE;
++    if (!GetClientRect( hwnd, &client )) return FALSE;
++    MapWindowPoints( hwnd, 0, (POINT *)&client, 2 );
++    *monitor = info.rcMonitor;
++    return client.left <= monitor->left && client.top <= monitor->top &&
++           client.right >= monitor->right && client.bottom >= monitor->bottom;
++}
++
++/* the game shows the system's pointer and lets it go anywhere, and no button is held */
++static BOOL is_pointer_free( HWND game )
++{
++    CURSORINFO info = { sizeof(info) };
++
++    if (!GetCursorInfo( &info ) || !(info.flags & CURSOR_SHOWING) || !info.hCursor) return FALSE;
++    if (GetPropW( game, L"__wine_cursor_confined" )) return FALSE;
++    return !(GetAsyncKeyState( VK_LBUTTON ) & 0x8000) && !(GetAsyncKeyState( VK_RBUTTON ) & 0x8000) &&
++           !(GetAsyncKeyState( VK_MBUTTON ) & 0x8000);
++}
++
++/* a program with a title bar of its own from wine-pogue: Store and phone apps, and GDK games */
++static BOOL CALLBACK find_own_bar( HWND hwnd, LPARAM lparam )
++{
++    DWORD *pid = (DWORD *)lparam, window_pid;
++    WCHAR class[64];
++
++    if (!GetWindowThreadProcessId( hwnd, &window_pid ) || window_pid != *pid) return TRUE;
++    if (!GetClassNameW( hwnd, class, ARRAY_SIZE(class) )) return TRUE;
++    if (wcsncmp( class, L"WineCore", 8 ) && wcscmp( class, L"WineGameTitleBar" ) &&
++        wcscmp( class, L"Windows.UI.Core.CoreWindow" )) return TRUE;
++    *pid = 0;
++    return FALSE;
++}
++
++static void get_program_path( DWORD pid, WCHAR *path, DWORD size )
++{
++    HANDLE process = OpenProcess( PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid );
++
++    path[0] = 0;
++    if (!process) return;
++    if (!QueryFullProcessImageNameW( process, 0, path, &size )) path[0] = 0;
++    CloseHandle( process );
++}
++
++/* whether the bar may come over this game, and all it shows of it.  Asked once, as it is about to come. */
++static BOOL prepare_bar( HWND game )
++{
++    WCHAR path[MAX_PATH], value[32], *name;
++    DWORD pid, own;
++    int size;
++
++    if (!is_game_window( GetAncestor( game, GA_ROOTOWNER ), &pid )) return FALSE;
++    get_program_path( pid, path, ARRAY_SIZE(path) );
++    name = wcsrchr( path, '\\' );
++    if (name && !wcsicmp( name + 1, L"winevdm.exe" )) return FALSE;   /* DOS and Windows 3.x programs have theirs */
++    own = pid;
++    EnumWindows( find_own_bar, (LPARAM)&own );
++    if (!own) return FALSE;
++
++    read_target_env( pid );
++    if (game_env( L"WINE_OVERLAY_BAR", value, ARRAY_SIZE(value) ) &&
++        (!wcscmp( value, L"0" ) || !wcsicmp( value, L"window" ))) return FALSE;
++    if (!game_env_bool( L"WINE_GAME_TITLE_BAR", TRUE )) return FALSE;
++
++    bar_buttons = 1 << BUTTON_CLOSE;
++    if (game_env_bool( L"WINE_OVERLAY", TRUE )) bar_buttons |= 1 << BUTTON_MENU;
++    /* gamescope has nowhere to put a minimised game */
++    if (!in_gamescope()) bar_buttons |= 1 << BUTTON_MINIMIZE;
++    if (game_env( L"WINE_GAME_FULLSCREEN_KEY", value, ARRAY_SIZE(value) )) bar_buttons |= 1 << BUTTON_RESTORE;
++
++    if (!game_env( L"WINE_OVERLAY_TITLE", bar_title, ARRAY_SIZE(bar_title) ))
++        InternalGetWindowText( game, bar_title, ARRAY_SIZE(bar_title) );
++    SetWindowPos( bar_hwnd, 0, bar_monitor.left, bar_monitor.top, 1, 1, SWP_NOACTIVATE | SWP_NOZORDER );
++    bar_dpi = GetDpiForWindow( bar_hwnd );
++    if (!bar_dpi) bar_dpi = 96;
++    size = scaled( 16 );
++    if (bar_icon) DestroyIcon( bar_icon );
++    bar_icon = NULL;
++    load_picture( L"WINE_OVERLAY_ICON", size, size, &bar_picture, &bar_picture_cx, &bar_picture_cy );
++    if (!bar_picture && path[0] && PrivateExtractIconsW( path, 0, size, size, &bar_icon, NULL, 1, 0 ) != 1) bar_icon = NULL;
++    return TRUE;
++}
++
++static int button_left( int button, int width )
++{
++    int i, left = width;
++
++    for (i = BUTTON_COUNT - 1; i >= button; i--) if (bar_buttons & (1 << i)) left -= scaled( BUTTON_WIDTH );
++    return left;
++}
++
++static int button_at( int x, int width )
++{
++    int i;
++
++    for (i = 0; i < BUTTON_COUNT; i++)
++        if ((bar_buttons & (1 << i)) && x >= button_left( i, width ) && x < button_left( i, width ) + scaled( BUTTON_WIDTH ))
++            return i;
++    return BUTTON_NONE;
++}
++
++static void fill_color( HDC hdc, int left, int top, int right, int bottom, COLORREF color )
++{
++    RECT rect = { left, top, right, bottom };
++
++    SetBkColor( hdc, color );
++    ExtTextOutW( hdc, 0, 0, ETO_OPAQUE, &rect, NULL, 0, NULL );
++}
++
++/* the same as the title bar of windows has (win32u's titlebar.c) */
++static void draw_glyph( HDC hdc, int button, int cx, int cy, COLORREF color )
++{
++    int size = scaled( 5 ), line = max( bar_dpi / 96, 1 ), off = max( size * 2 / 5, 2 ), i;
++    int left = cx - size, top = cy - size, right = cx + size + 1, bottom = cy + size + 1;
++
++    switch (button)
++    {
++    case BUTTON_MENU:
++        for (i = -1; i <= 1; i++) fill_color( hdc, left, cy + i * (size - 1), right, cy + i * (size - 1) + line, color );
++        break;
++    case BUTTON_MINIMIZE:
++        fill_color( hdc, left, cy, right, cy + line, color );
++        break;
++    case BUTTON_RESTORE:
++        fill_color( hdc, left + off, top, right, top + line, color );
++        fill_color( hdc, right - line, top, right, bottom - off, color );
++        top += off;
++        right -= off;
++        fill_color( hdc, left, top, right, top + line, color );
++        fill_color( hdc, left, bottom - line, right, bottom, color );
++        fill_color( hdc, left, top, left + line, bottom, color );
++        fill_color( hdc, right - line, top, right, bottom, color );
++        break;
++    case BUTTON_CLOSE:
++        for (i = -size; i <= size; i++)
++        {
++            fill_color( hdc, cx + i, cy + i, cx + i + line, cy + i + 1, color );
++            fill_color( hdc, cx + i, cy - i, cx + i + line, cy - i + 1, color );
++        }
++        break;
++    }
++}
++
++static void draw_picture( HDC hdc, int x, int y )
++{
++    BITMAPINFO info = { { sizeof(info.bmiHeader), bar_picture_cx, -bar_picture_cy, 1, 32, BI_RGB } };
++    BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
++    HDC mem = CreateCompatibleDC( hdc );
++    HBITMAP bitmap;
++    HGDIOBJ old;
++    void *bits;
++
++    if ((bitmap = CreateDIBSection( hdc, &info, DIB_RGB_COLORS, &bits, NULL, 0 )))
++    {
++        memcpy( bits, bar_picture, bar_picture_cx * bar_picture_cy * 4 );
++        old = SelectObject( mem, bitmap );
++        GdiAlphaBlend( hdc, x, y, bar_picture_cx, bar_picture_cy, mem, 0, 0, bar_picture_cx, bar_picture_cy, blend );
++        SelectObject( mem, old );
++        DeleteObject( bitmap );
++    }
++    DeleteDC( mem );
++}
++
++static int visible_height(void)
++{
++    return max( scaled( BAR_HEIGHT ) * bar_step / SLIDE_STEPS, 1 );
++}
++
++/* the whole bar; what has come down of it so far is its lower part */
++static void draw_bar( HDC hdc, int width, int visible )
++{
++    int height = scaled( BAR_HEIGHT ), x = scaled( 8 ), i;
++    DWORD light = 1, size = sizeof(light);
++    COLORREF back, text;
++    HDC mem = CreateCompatibleDC( hdc );
++    HBITMAP bitmap = CreateCompatibleBitmap( hdc, width, height );
++    HGDIOBJ old_bitmap = SelectObject( mem, bitmap ), old_font;
++    HFONT font;
++    RECT rect;
++
++    RegGetValueW( HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
++                  L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &light, &size );
++    back = light ? RGB( 243, 243, 243 ) : RGB( 32, 32, 32 );
++    text = light ? RGB( 0, 0, 0 ) : RGB( 255, 255, 255 );
++    fill_color( mem, 0, 0, width, height, back );
++
++    if (bar_picture) draw_picture( mem, x, (height - bar_picture_cy) / 2 );
++    else if (bar_icon) DrawIconEx( mem, x, (height - scaled( 16 )) / 2, bar_icon, scaled( 16 ), scaled( 16 ), 0, 0, DI_NORMAL );
++    if (bar_picture || bar_icon) x += scaled( 24 );
++    font = CreateFontW( -scaled( 12 ), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY,
++                        DEFAULT_PITCH | FF_SWISS, L"Segoe UI" );
++    old_font = SelectObject( mem, font );
++    SetTextColor( mem, text );
++    SetBkMode( mem, TRANSPARENT );
++    SetRect( &rect, x, 0, button_left( 0, width ) - scaled( 8 ), height );
++    DrawTextW( mem, bar_title, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS );
++    SelectObject( mem, old_font );
++    DeleteObject( font );
++
++    for (i = 0; i < BUTTON_COUNT; i++)
++    {
++        int left = button_left( i, width );
++        COLORREF glyph = text;
++
++        if (!(bar_buttons & (1 << i))) continue;
++        if (i == hot_button)
++        {
++            BOOL pressed = i == pressed_button;
++            COLORREF fill = light ? (pressed ? RGB( 190, 190, 190 ) : RGB( 214, 214, 214 ))
++                                  : (pressed ? RGB( 81, 81, 81 ) : RGB( 59, 59, 59 ));
++            if (i == BUTTON_CLOSE)
++            {
++                fill = pressed ? RGB( 200, 80, 70 ) : RGB( 196, 43, 28 );
++                glyph = RGB( 255, 255, 255 );
++            }
++            fill_color( mem, left, 0, left + scaled( BUTTON_WIDTH ), height, fill );
++        }
++        draw_glyph( mem, i, left + scaled( BUTTON_WIDTH ) / 2, height / 2, glyph );
++    }
++    BitBlt( hdc, 0, 0, width, visible, mem, 0, height - visible, SRCCOPY );
++    SelectObject( mem, old_bitmap );
++    DeleteObject( bitmap );
++    DeleteDC( mem );
++}
++
++static void draw_overlay( int width, int height, int visible, BYTE opacity )
++{
++    BITMAPINFO info = { { sizeof(info.bmiHeader), width, -height, 1, 32, BI_RGB } };
++    BLENDFUNCTION blend = { AC_SRC_OVER, 0, opacity, AC_SRC_ALPHA };
++    POINT pos = { bar_monitor.left, bar_monitor.top }, origin = { 0, 0 };
++    SIZE size = { width, height };
++    HDC hdc = CreateCompatibleDC( NULL );
++    HBITMAP bitmap;
++    HGDIOBJ old;
++    DWORD *bits;
++    int i;
++
++    if ((bitmap = CreateDIBSection( hdc, &info, DIB_RGB_COLORS, (void **)&bits, NULL, 0 )))
++    {
++        old = SelectObject( hdc, bitmap );
++        draw_bar( hdc, width, visible );
++        GdiFlush();
++        for (i = 0; i < width * visible; i++) bits[i] |= 0xff000000;
++        for (; i < width * height; i++) bits[i] = 0x01000000;
++        UpdateLayeredWindow( bar_hwnd, NULL, &pos, &size, hdc, &origin, 0, &blend, ULW_ALPHA );
++        SelectObject( hdc, old );
++        DeleteObject( bitmap );
++    }
++    DeleteDC( hdc );
++}
++
++static RECT get_handle_rect(void)
++{
++    int width = scaled( HANDLE_WIDTH ), left = (bar_monitor.left + bar_monitor.right - width) / 2;
++    RECT rect = { left, bar_monitor.top, left + width, bar_monitor.top + scaled( HANDLE_HEIGHT ) };
++
++    return rect;
++}
++
++/* a dark tab with a light arrow, seen on any picture.  The rest of the window is cut out, but in gamescope */
++static DWORD handle_pixel( int x, int y, int width, int height )
++{
++    int corner = min( min( x, width - 1 - x ) + height - 1 - y, height ), line = max( scaled( 2 ), 2 );
++    int off = abs( x - width / 2 ), tip = height * 2 / 3;
++
++    if (corner < height / 3) return bar_overlay ? 0x01000000 : 0;
++    if (off < height / 2 && y <= tip - off / 2 && y > tip - off / 2 - line) return 0xffffffff;
++    if (corner < height / 3 + 1 || !x || x == width - 1 || y == height - 1) return 0xff808080;
++    return 0xff202020;
++}
++
++static void draw_handle( BYTE opacity )
++{
++    RECT rect = get_handle_rect(), window = bar_overlay ? bar_monitor : rect;
++    int width = window.right - window.left, height = window.bottom - window.top, x, y;
++    BITMAPINFO info = { { sizeof(info.bmiHeader), width, -height, 1, 32, BI_RGB } };
++    BLENDFUNCTION blend = { AC_SRC_OVER, 0, opacity, AC_SRC_ALPHA };
++    POINT pos = { window.left, window.top }, origin = { 0, 0 };
++    SIZE size = { width, height };
++    HDC hdc = CreateCompatibleDC( NULL );
++    HBITMAP bitmap;
++    HGDIOBJ old;
++    DWORD *bits;
++
++    OffsetRect( &rect, -window.left, -window.top );
++    if ((bitmap = CreateDIBSection( hdc, &info, DIB_RGB_COLORS, (void **)&bits, NULL, 0 )))
++    {
++        old = SelectObject( hdc, bitmap );
++        for (x = 0; x < width * height; x++) bits[x] = 0x01000000;
++        for (y = rect.top; y < rect.bottom; y++)
++            for (x = rect.left; x < rect.right; x++)
++                bits[y * width + x] = handle_pixel( x - rect.left, y - rect.top, rect.right - rect.left, rect.bottom - rect.top );
++        UpdateLayeredWindow( handle_hwnd, NULL, &pos, &size, hdc, &origin, 0, &blend, ULW_ALPHA );
++        SelectObject( hdc, old );
++        DeleteObject( bitmap );
++    }
++    DeleteDC( hdc );
++}
++
++static void hide_handle(void)
++{
++    touched_since = 0;
++    if (!handle_until) return;
++    handle_until = 0;
++    if (bar_overlay) draw_handle( 0 );   /* gamescope goes on showing what an overlay had last */
++    ShowWindow( handle_hwnd, SW_HIDE );
++}
++
++static void show_handle(void)
++{
++    draw_handle( 255 );
++    SetWindowPos( handle_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW );
++}
++
++/* the pointer without the bar: whether it has asked for it */
++static BOOL watch_pointer( HWND game, POINT pt )
++{
++    ULONGLONG now = GetTickCount64();
++    BOOL at_edge = pt.y == bar_monitor.top && pt.x >= bar_monitor.left && pt.x < bar_monitor.right;
++    RECT rect;
++
++    /* gamescope puts the pointer into the corner when the window that has it changes, as after the menu */
++    if (bar_overlay && pt.x == bar_monitor.left) at_edge = FALSE;
++
++    if (!at_edge)
++    {
++        rest_since = 0;
++        edge_done = FALSE;
++        refused_game = NULL;
++        pointer_away = TRUE;
++    }
++    if (handle_until)
++    {
++        rect = get_handle_rect();
++        rect.top += scaled( HANDLE_TOP );
++        /* a click is the game's, and tells that the player is playing */
++        if (now >= handle_until || !is_pointer_free( game ))
++        {
++            hide_handle();
++            return FALSE;
++        }
++        if (PtInRect( &rect, pt ))
++        {
++            if (!touched_since) touched_since = now;
++            handle_until = now + REACH_TIME;
++            return now - touched_since >= TOUCH_TIME;
++        }
++        touched_since = 0;
++        if (!at_edge) handle_until = min( handle_until, now + REACH_TIME );
++        return FALSE;
++    }
++    if (!at_edge || edge_done || !pointer_away || game == refused_game || !is_pointer_free( game ))
++    {
++        rest_since = 0;
++        return FALSE;
++    }
++    if (!rest_since) rest_since = now;
++    if (now - rest_since < REST_TIME) return FALSE;
++    if (!prepare_bar( game ))
++    {
++        TRACE( "no title bar over %p\n", game );
++        refused_game = game;
++        return FALSE;
++    }
++    TRACE( "handle over %p, pointer at %s\n", game, wine_dbgstr_point( &pt ) );
++    edge_done = TRUE;
++    handle_until = now + OFFER_TIME;
++    show_handle();
++    return FALSE;
++}
++
++static void redraw_bar(void)
++{
++    if (!bar_overlay) InvalidateRect( bar_hwnd, NULL, FALSE );
++    else if (bar_step) draw_overlay( bar_monitor.right - bar_monitor.left, bar_monitor.bottom - bar_monitor.top,
++                                     visible_height(), 255 );
++}
++
++void hide_title_bar(void)
++{
++    rest_since = 0;
++    hide_handle();
++    bar_wanted = FALSE;
++    bar_step = 0;
++    if (!IsWindowVisible( bar_hwnd )) return;
++    hot_button = pressed_button = BUTTON_NONE;
++    if (GetCapture() == bar_hwnd) ReleaseCapture();
++    /* gamescope goes on showing what an overlay had last */
++    if (bar_overlay) draw_overlay( bar_monitor.right - bar_monitor.left, bar_monitor.bottom - bar_monitor.top, 1, 0 );
++    ShowWindow( bar_hwnd, SW_HIDE );
++    set_tick( TICK_WATCH );
++}
++
++static void place_bar(void)
++{
++    if (!bar_step)
++    {
++        hide_title_bar();
++        return;
++    }
++    redraw_bar();
++    SetWindowPos( bar_hwnd, HWND_TOPMOST, bar_monitor.left, bar_monitor.top, bar_monitor.right - bar_monitor.left,
++                  bar_overlay ? bar_monitor.bottom - bar_monitor.top : visible_height(), SWP_NOACTIVATE | SWP_SHOWWINDOW );
++}
++
++static void tick(void)
++{
++    HWND game = GetForegroundWindow();
++    RECT monitor, rect;
++    POINT pt;
++
++    if (!game || is_menu_open() || !is_full_screen( game, &monitor ))
++    {
++        hide_title_bar();
++        bar_game = refused_game = NULL;
++        set_tick( TICK_AWAY );
++        return;
++    }
++    if (game != bar_game || !EqualRect( &monitor, &bar_monitor ))
++    {
++        hide_title_bar();
++        bar_game = game;
++        bar_monitor = monitor;
++        refused_game = NULL;
++        pointer_away = FALSE;
++    }
++    if (!bar_step) set_tick( TICK_WATCH );
++    if (!GetCursorPos( &pt )) return;
++
++    if (!bar_step)
++    {
++        if (!watch_pointer( game, pt )) return;
++        hide_handle();
++        TRACE( "title bar over %p %s\n", game, debugstr_w(bar_title) );
++        bar_wanted = TRUE;
++        bar_seen = GetTickCount();
++        set_tick( TICK_SLIDE );
++    }
++    GetWindowRect( bar_hwnd, &rect );
++    rect.bottom = rect.top + visible_height();
++    if ((bar_step && PtInRect( &rect, pt )) || pressed_button != BUTTON_NONE)
++    {
++        bar_seen = GetTickCount();
++        bar_wanted = TRUE;
++    }
++    else if (GetTickCount() - bar_seen > (bar_overlay ? 0 : LINGER_TIME)) bar_wanted = FALSE;
++
++    if (bar_wanted && bar_step < SLIDE_STEPS) bar_step++;
++    else if (!bar_wanted && bar_step) bar_step--;
++    else
++    {
++        set_tick( TICK_WATCH );
++        return;
++    }
++    set_tick( TICK_SLIDE );
++    place_bar();
++}
++
++/* presses the key WINE_GAME_FULLSCREEN_KEY names ("F11", "alt+enter") in the game, which is in front */
++static void press_full_screen_key(void)
++{
++    WCHAR value[32], *name = value;
++    INPUT inputs[4] = { 0 };
++    UINT count = 0, vk = 0, i;
++    BOOL alt = FALSE;
++
++    if (!game_env( L"WINE_GAME_FULLSCREEN_KEY", value, ARRAY_SIZE(value) )) return;
++    if (!wcsnicmp( name, L"alt+", 4 ))
++    {
++        alt = TRUE;
++        name += 4;
++    }
++    if (!wcsicmp( name, L"enter" )) vk = VK_RETURN;
++    else if ((name[0] == 'F' || name[0] == 'f') && wcstol( name + 1, NULL, 10 ) >= 1 && wcstol( name + 1, NULL, 10 ) <= 24)
++        vk = VK_F1 + wcstol( name + 1, NULL, 10 ) - 1;
++    if (!vk)
++    {
++        WARN( "unknown full screen key %s\n", debugstr_w(value) );
++        return;
++    }
++    if (alt) inputs[count++].ki.wVk = VK_MENU;
++    inputs[count++].ki.wVk = vk;
++    inputs[count].ki.wVk = vk;
++    inputs[count++].ki.dwFlags = KEYEVENTF_KEYUP;
++    if (alt)
++    {
++        inputs[count].ki.wVk = VK_MENU;
++        inputs[count++].ki.dwFlags = KEYEVENTF_KEYUP;
++    }
++    for (i = 0; i < count; i++)
++    {
++        inputs[i].type = INPUT_KEYBOARD;
++        inputs[i].ki.wScan = MapVirtualKeyW( inputs[i].ki.wVk, MAPVK_VK_TO_VSC );
++    }
++    /* down and up a moment apart: a game that polls the keyboard sees it held */
++    SendInput( count / 2, inputs, sizeof(INPUT) );
++    Sleep( 60 );
++    SendInput( count - count / 2, inputs + count / 2, sizeof(INPUT) );
++}
++
++static void press_button( int button )
++{
++    HWND game = bar_game;
++
++    TRACE( "button %d\n", button );
++    hide_title_bar();
++    switch (button)
++    {
++    case BUTTON_MENU:     open_menu(); break;
++    case BUTTON_MINIMIZE: PostMessageW( game, WM_SYSCOMMAND, SC_MINIMIZE, 0 ); break;
++    case BUTTON_RESTORE:  press_full_screen_key(); break;
++    case BUTTON_CLOSE:    PostMessageW( game, WM_CLOSE, 0, 0 ); break;
++    }
++}
++
++static LRESULT CALLBACK title_bar_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
++{
++    RECT client;
++    int button;
++
++    switch (msg)
++    {
++    case WM_MOUSEACTIVATE:
++        return MA_NOACTIVATE;
++    case WM_ERASEBKGND:
++        return 1;
++    case WM_TIMER:
++        tick();
++        return 0;
++    case WM_PAINT:
++    {
++        PAINTSTRUCT ps;
++        HDC hdc = BeginPaint( hwnd, &ps );
++
++        GetClientRect( hwnd, &client );
++        if (bar_step && !bar_overlay) draw_bar( hdc, client.right, client.bottom );
++        EndPaint( hwnd, &ps );
++        return 0;
++    }
++    case WM_MOUSEMOVE:
++    case WM_LBUTTONDOWN:
++    case WM_LBUTTONUP:
++    {
++        POINT pt = { (short)LOWORD(lparam), (short)HIWORD(lparam) };
++
++        GetClientRect( hwnd, &client );
++        button = PtInRect( &client, pt ) ? button_at( pt.x, client.right ) : BUTTON_NONE;
++        if (msg == WM_MOUSEMOVE)
++        {
++            TRACKMOUSEEVENT track = { sizeof(track), TME_LEAVE, hwnd, 0 };
++
++            TrackMouseEvent( &track );
++            if (button == hot_button) return 0;
++        }
++        hot_button = button;
++        if (msg == WM_LBUTTONDOWN)
++        {
++            pressed_button = button;
++            SetCapture( hwnd );
++        }
++        else if (msg == WM_LBUTTONUP)
++        {
++            int pressed = pressed_button;
++
++            pressed_button = BUTTON_NONE;
++            ReleaseCapture();
++            if (button != BUTTON_NONE && button == pressed && bar_step == SLIDE_STEPS)
++            {
++                press_button( button );
++                return 0;
++            }
++        }
++        redraw_bar();
++        return 0;
++    }
++    case WM_CAPTURECHANGED:
++        pressed_button = BUTTON_NONE;
++        return 0;
++    case WM_MOUSELEAVE:
++        hot_button = BUTTON_NONE;
++        redraw_bar();
++        return 0;
++    }
++    return DefWindowProcW( hwnd, msg, wparam, lparam );
++}
++
++void create_title_bar(void)
++{
++    DPI_AWARENESS_CONTEXT context = SetThreadDpiAwarenessContext( DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE );
++    WNDCLASSW cls = { 0 };
++
++    cls.lpfnWndProc = title_bar_proc;
++    cls.hInstance = GetModuleHandleW( NULL );
++    cls.hCursor = LoadCursorW( NULL, (const WCHAR *)IDC_ARROW );
++    cls.lpszClassName = L"PogueTitleBar";
++    RegisterClassW( &cls );
++    bar_overlay = in_gamescope();
++    bar_hwnd = CreateWindowExW( WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | (bar_overlay ? WS_EX_LAYERED : 0), cls.lpszClassName, L"Title bar",
++                                WS_POPUP, 0, 0, 1, 1, NULL, NULL, cls.hInstance, NULL );
++    handle_hwnd = CreateWindowExW( WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
++                                   L"Static", L"Title bar handle", WS_POPUP, 0, 0, 1, 1, NULL, NULL, cls.hInstance, NULL );
++    SetThreadDpiAwarenessContext( context );
++    if (!bar_hwnd || !handle_hwnd) return;
++    if (bar_overlay)
++    {
++        SetPropW( bar_hwnd, L"__wine_x11_compositor_overlay", (HANDLE)3 );      /* the pointer, not the keyboard */
++        SetPropW( handle_hwnd, L"__wine_x11_compositor_overlay", (HANDLE)4 );   /* neither */
++    }
++    set_tick( TICK_AWAY );
++}
+diff --git a/programs/winevdm/pad.c b/programs/winevdm/pad.c
+--- a/programs/winevdm/pad.c
++++ b/programs/winevdm/pad.c
+@@ -844,16 +844,19 @@
+                   SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW );
+ }
+ 
+-/* the in-game menu (pogueoverlay.exe, one in a prefix, Shift+Esc) for this program, unless WINE_OVERLAY=0 */
+-static void start_overlay(void)
++/* the in-game menu (pogueoverlay.exe, one in a prefix, Shift+Esc) for this program, unless WINE_OVERLAY=0; the title bar
++ * over full screen games is the same program's, unless WINE_OVERLAY_BAR=0 or =window */
++void start_overlay(void)
+ {
+-    WCHAR path[MAX_PATH], value[4];
++    WCHAR path[MAX_PATH], value[16], bar[16];
+     STARTUPINFOW si = { sizeof(si) };
+     PROCESS_INFORMATION pi;
+     HANDLE mutex;
+     BOOL wow64;
+ 
+-    if (GetEnvironmentVariableW( L"WINE_OVERLAY", value, ARRAY_SIZE(value) ) && !wcscmp( value, L"0" )) return;
++    if (GetEnvironmentVariableW( L"WINE_OVERLAY", value, ARRAY_SIZE(value) ) && !wcscmp( value, L"0" ) &&
++        GetEnvironmentVariableW( L"WINE_OVERLAY_BAR", bar, ARRAY_SIZE(bar) ) &&
++        (!wcscmp( bar, L"0" ) || !_wcsicmp( bar, L"window" ))) return;
+     if ((mutex = OpenMutexW( SYNCHRONIZE, FALSE, L"__wine_pogue_overlay" )))
+     {
+         CloseHandle( mutex );
+diff --git a/programs/winevdm/pad.h b/programs/winevdm/pad.h
+--- a/programs/winevdm/pad.h
++++ b/programs/winevdm/pad.h
+@@ -54,5 +54,6 @@
+  * NULL: sends nothing, only drops the keys Steam's desktop controller layout types for a controller the program
+  * reads itself */
+ DWORD WINAPI controller_thread( void *arg );
++void start_overlay(void);
+ 
+ #endif /* __WINE_PAD_H */

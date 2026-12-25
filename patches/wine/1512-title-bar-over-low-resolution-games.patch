@@ -1,0 +1,57 @@
+Subject: pogueoverlay: The title bar's buttons work over full screen games at a lower resolution than the screen's
+
+Wine holds the pointer in a full screen game's window. A game at a lower resolution may have its picture in the middle of
+the screen, and the ends of the bar, with its buttons, were out of the pointer's reach: clicks on them did nothing until
+the in-game menu had been open once. The pointer is let go while the bar shows over such a game. One that a game confines
+itself still gets no bar.
+
+diff --git a/programs/pogueoverlay/titlebar.c b/programs/pogueoverlay/titlebar.c
+--- a/programs/pogueoverlay/titlebar.c
++++ b/programs/pogueoverlay/titlebar.c
+@@ -107,6 +107,30 @@
+            client.right >= monitor->right && client.bottom >= monitor->bottom;
+ }
+ 
++static HWND released_game;   /* whose pointer Wine doesn't hold while the bar shows */
++
++/* Wine holds the pointer in the game's window (win32u's clip_fullscreen_window).  A game at a lower resolution than the
++ * screen's may have it in the middle of the screen: the ends of the bar, with its buttons, are then out of reach. */
++static void release_pointer( HWND game )
++{
++    RECT clip, common;
++
++    if (released_game || !GetClipCursor( &clip )) return;
++    if (IntersectRect( &common, &clip, &bar_monitor ) && EqualRect( &common, &bar_monitor )) return;
++    TRACE( "pointer released from %s\n", wine_dbgstr_rect( &clip ) );
++    SetPropW( game, L"__wine_pogue_no_fullscreen_clip", (HANDLE)1 );
++    released_game = game;
++    ClipCursor( NULL );
++}
++
++/* Wine takes hold again by itself when the pointer next moves in the game */
++static void hold_pointer(void)
++{
++    if (!released_game) return;
++    RemovePropW( released_game, L"__wine_pogue_no_fullscreen_clip" );
++    released_game = NULL;
++}
++
+ /* the game shows the system's pointer and lets it go anywhere, and no button is held */
+ static BOOL is_pointer_free( HWND game )
+ {
+@@ -486,6 +510,7 @@
+ 
+ void hide_title_bar(void)
+ {
++    hold_pointer();
+     rest_since = 0;
+     hide_handle();
+     bar_wanted = FALSE;
+@@ -540,6 +565,7 @@
+         if (!watch_pointer( game, pt )) return;
+         hide_handle();
+         TRACE( "title bar over %p %s\n", game, debugstr_w(bar_title) );
++        release_pointer( game );
+         bar_wanted = TRUE;
+         bar_seen = GetTickCount();
+         set_tick( TICK_SLIDE );

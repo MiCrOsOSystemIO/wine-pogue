@@ -1,0 +1,23 @@
+Subject: win32u: A window with our title bar isn't full screen because it is as large as the screen
+
+The caption is part of what shows of such a window, so one as large as the screen counted as full screen. A game whose
+window is a little larger than the screen went back to the desktop's frame as it began to draw, and some window managers
+then showed none, only a black strip. Its client area decides now, as without the bar.
+
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -2486,8 +2486,11 @@
+         else
+         {
+             MONITORINFO monitor_info = monitor_info_from_rect( new_rects->window, dpi );
+-            if (is_fullscreen( &monitor_info, &new_rects->visible )) swp_flags |= WINE_SWP_FULLSCREEN;
+-            if (is_fullscreen( &monitor_info, &new_rects->window )) swp_flags &= ~WINE_SWP_RESIZABLE;
++            /* with our title bar the caption is part of what shows: a window as large as the screen, or maximised, isn't
++             * full screen for it, and stays one that can be resized, or some window managers don't maximise it */
++            BOOL bar = (win->flags & WIN_TITLE_BAR) && (win->dwStyle & WS_CAPTION) == WS_CAPTION;
++            if (is_fullscreen( &monitor_info, bar ? &new_rects->client : &new_rects->visible )) swp_flags |= WINE_SWP_FULLSCREEN;
++            if (is_fullscreen( &monitor_info, bar ? &new_rects->client : &new_rects->window )) swp_flags &= ~WINE_SWP_RESIZABLE;
+             monitor_rects = map_window_rects_virt_to_raw( *new_rects, dpi );
+         }
+     }

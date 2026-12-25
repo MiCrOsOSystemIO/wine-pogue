@@ -1,0 +1,97 @@
+Subject: pogueoverlay, winex11.drv: The in-game menu shows in gamescope after an achievement's popup
+
+gamescope shows one overlay window, and one that has been unmapped may still be it. The popup of an unlocked
+achievement stayed marked as an overlay after it had gone, so from then on the in-game menu opened, and froze the game,
+without being seen. The menu hid the next popup in the same way. Every overlay now gives up its mark as it goes, as the
+title bar does.
+
+A popup and the menu can't show together there either: one that shows goes when the menu opens, and it and those
+that come meanwhile show when the menu has closed. The title bar waits for them too.
+
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -2200,8 +2200,8 @@
+         if (data->embedded) set_xembed_flags( data, 0 );
+         else if (!data->managed) XUnmapWindow( data->display, data->whole_window );
+         else XWithdrawWindow( data->display, data->whole_window, data->vis.screen );
+-        /* gamescope shows one overlay, and an unmapped one may be it: the title bar leaves that to the menu */
+-        if ((ULONG_PTR)NtUserGetProp( data->hwnd, compositor_overlay_prop ) >= 3)
++        /* gamescope shows one overlay, and an unmapped one may be it: that is left to the next one that shows */
++        if (NtUserGetProp( data->hwnd, compositor_overlay_prop ))
+             XDeleteProperty( data->display, data->whole_window, XInternAtom( data->display, "STEAM_OVERLAY", False ) );
+         break;
+     case MAKELONG(NormalState, IconicState):
+diff --git a/programs/pogueoverlay/main.c b/programs/pogueoverlay/main.c
+--- a/programs/pogueoverlay/main.c
++++ b/programs/pogueoverlay/main.c
+@@ -135,6 +135,7 @@
+ static WCHAR toast_queue[8][3][80];    /* the heading, the title and the line under it */
+ static BOOL toast_with_picture[8];     /* the player's picture beside it (achievements) */
+ static int toast_queued;
++static void toast_next(void);
+ static void build_items(void);
+ /* a controller that was connected has gone (for 1.5 s, past Steam swapping its virtual one): the menu opens, as a
+  * console's does, unless the game has WINE_OVERLAY_DISCONNECT=0 */
+@@ -938,6 +939,7 @@
+     ShowWindow( overlay_hwnd, SW_HIDE );
+     SetWindowLongW( overlay_hwnd, GWL_EXSTYLE, GetWindowLongW( overlay_hwnd, GWL_EXSTYLE ) & ~WS_EX_TRANSPARENT );
+     RemovePropW( overlay_hwnd, L"__wine_x11_overlay_over" );
++    if (is_popup_in_the_way()) toast_next();
+ }
+ 
+ /* the picture the game's variable names, scaled to fit a box; with no variable, the picture in memory (if any) */
+@@ -1377,6 +1379,12 @@
+     while (ShowCursor( TRUE ) < 0) {}
+ }
+ 
++/* a popup shows, or waits for the menu to close, where only one overlay does (gamescope) */
++BOOL is_popup_in_the_way(void)
++{
++    return toast_queued && in_gamescope();
++}
++
+ BOOL is_menu_open(void)
+ {
+     return menu_open;
+@@ -1430,6 +1438,7 @@
+ 
+     if (closing) finish_close();   /* opened again while sliding out */
+     menu_open = TRUE;
++    if (is_popup_in_the_way()) toast_next();
+     {
+         DWORD_PTR result = 0;
+ 
+@@ -2800,7 +2809,8 @@
+ 
+ static void toast_next(void)
+ {
+-    if (!toast_queued)
++    /* gamescope shows one overlay: a popup waits there until the menu has closed */
++    if (!toast_queued || (menu_open && in_gamescope()))
+     {
+         toast_show( 0 );
+         ShowWindow( toast_hwnd, SW_HIDE );
+diff --git a/programs/pogueoverlay/pogueoverlay.h b/programs/pogueoverlay/pogueoverlay.h
+--- a/programs/pogueoverlay/pogueoverlay.h
++++ b/programs/pogueoverlay/pogueoverlay.h
+@@ -18,6 +18,7 @@
+ 
+ /* main.c */
+ extern BOOL is_menu_open(void);
++extern BOOL is_popup_in_the_way(void);
+ extern void open_menu(void);
+ extern BOOL is_game_window( HWND hwnd, DWORD *pid );
+ extern void read_target_env( DWORD pid );
+diff --git a/programs/pogueoverlay/titlebar.c b/programs/pogueoverlay/titlebar.c
+--- a/programs/pogueoverlay/titlebar.c
++++ b/programs/pogueoverlay/titlebar.c
+@@ -513,7 +513,7 @@
+     RECT monitor, rect;
+     POINT pt;
+ 
+-    if (!game || is_menu_open() || !is_full_screen( game, &monitor ))
++    if (!game || is_menu_open() || is_popup_in_the_way() || !is_full_screen( game, &monitor ))
+     {
+         hide_title_bar();
+         bar_game = refused_game = NULL;

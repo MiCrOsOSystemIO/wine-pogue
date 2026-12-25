@@ -1,0 +1,1072 @@
+Subject: win32u, winex11.drv, dwmapi: The main windows of regular Windows programs have the title bar Store apps have
+
+Store apps, DOS and Windows 3.x programs have a title bar with a button for the in-game menu; other programs had the
+desktop's frame. A main window now gets the same bar: win32u has its caption show and draws it in that look, and
+winex11.drv asks the window manager for no frame. The room is the caption's own, which every window's rectangle has, so
+the window's and client area's sizes, the metrics and the messages stay what they were. A main window has no visible
+owner, and a minimise box or a taskbar button of its own, or it can be resized or is large. Many small programs' is a
+plain dialog: the program's first window counts when its own exe made it. Message boxes, file dialogs, later dialogs, tool windows, owned windows, splash screens and windows that draw their own title bar are left
+alone, and so is every window in gamescope, which shows no frames. A narrow window's bar goes without the menu's button,
+then without the icon.
+
+A window whose client area OpenGL, Vulkan or Direct3D draw keeps the desktop's frame. Xwayland passes a picture on
+without copying it only while it is all of the top-level X window. With a caption in that window each frame was copied:
+about 0.1 ms at 1024x600 and 0.6 to 1.2 ms at 3200x1800 on an integrated Intel GPU, and 8 ms with NVIDIA's OpenGL.
+
+DwmSetWindowAttribute's dark mode, caption colour and text colour apply to the bar. WINE_OVERLAY_BAR=0 leaves the bar
+out, "fullscreen" gives only the one over full screen games.
+
+diff --git a/include/wine/gdi_driver.h b/include/wine/gdi_driver.h
+--- a/include/wine/gdi_driver.h
++++ b/include/wine/gdi_driver.h
+@@ -371,6 +371,7 @@
+ #define WINE_DM_UNSUPPORTED 0x80000000
+ #define WINE_SWP_FULLSCREEN 0x80000000
+ #define WINE_SWP_RESIZABLE  0x40000000
++#define WINE_SWP_OWN_CAPTION 0x20000000  /* win32u draws the caption: the window manager gives no frame */
+ 
+ struct vulkan_driver_funcs;
+ struct opengl_driver_funcs;
+diff --git a/dlls/win32u/Makefile.in b/dlls/win32u/Makefile.in
+--- a/dlls/win32u/Makefile.in
++++ b/dlls/win32u/Makefile.in
+@@ -52,6 +52,7 @@
+ 	syscall.c \
+ 	sysparams.c \
+ 	systray.c \
++	titlebar.c \
+ 	vertical.c \
+ 	vulkan.c \
+ 	window.c \
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -328,7 +328,7 @@
+     return TRUE;
+ }
+ 
+-static int get_window_text( HWND hwnd, WCHAR *str, int count )
++int get_window_text( HWND hwnd, WCHAR *str, int count )
+ {
+     int ret;
+ 
+@@ -1051,8 +1051,8 @@
+ 
+ /* Get the 'inside' rectangle of a window, i.e. the whole window rectangle
+  * but without the borders (if any). */
+-static void get_inside_rect( HWND hwnd, enum coords_relative relative, RECT *rect,
+-                             DWORD style, DWORD ex_style )
++void get_inside_rect( HWND hwnd, enum coords_relative relative, RECT *rect,
++                      DWORD style, DWORD ex_style )
+ {
+     get_window_rect_rel( hwnd, relative, rect, get_thread_dpi() );
+ 
+@@ -1146,7 +1146,7 @@
+     }
+ }
+ 
+-static HICON get_nc_icon_for_window( HWND hwnd )
++HICON get_nc_icon_for_window( HWND hwnd )
+ {
+     HICON icon = 0;
+     WND *win = get_win_ptr( hwnd );
+@@ -1726,7 +1726,7 @@
+ {
+     HDC hdc;
+     RECT rfuzz, rect, clip_rect;
+-    BOOL active;
++    BOOL active, title_bar;
+     WND *win;
+     DWORD style, ex_style;
+     WORD flags;
+@@ -1768,14 +1768,17 @@
+ 
+     NtGdiSelectPen( hdc, get_sys_color_pen( COLOR_WINDOWFRAME ));
+ 
+-    if (has_static_outer_frame( ex_style ))
++    title_bar = has_title_bar( hwnd );
++    if (title_bar)
++        draw_title_bar( hwnd, hdc, &rect, active );
++    else if (has_static_outer_frame( ex_style ))
+         draw_rect_edge( hdc, &rect, BDR_SUNKENOUTER, BF_RECT | BF_ADJUST, 1 );
+     else if (has_big_frame( style, ex_style ))
+         draw_rect_edge( hdc, &rect, EDGE_RAISED, BF_RECT | BF_ADJUST, 1 );
+ 
+-    draw_nc_frame( hdc, &rect, active, style, ex_style );
++    if (!title_bar) draw_nc_frame( hdc, &rect, active, style, ex_style );
+ 
+-    if ((style & WS_CAPTION) == WS_CAPTION)
++    if ((style & WS_CAPTION) == WS_CAPTION && !title_bar)
+     {
+         RECT r = rect;
+         if (ex_style & WS_EX_TOOLWINDOW)
+@@ -2000,6 +2003,8 @@
+         if (!PtInRect( &rects.window, pt ))
+         {
+             BOOL min_or_max_box = (style & WS_SYSMENU) && (style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX));
++
++            if (has_title_bar( hwnd )) return title_bar_hit_test( hwnd, pt );
+             if (ex_style & WS_EX_LAYOUTRTL)
+             {
+                 /* Check system menu */
+@@ -2201,6 +2206,8 @@
+ {
+     DWORD style = get_window_long( hwnd, GWL_STYLE );
+ 
++    if (title_bar_button_down( hwnd, wparam, lparam )) return 0;
++
+     switch (wparam)  /* Hit test */
+     {
+     case HTCAPTION:
+@@ -2224,7 +2231,7 @@
+         if (style & WS_SYSMENU)
+         {
+             HDC hdc = NtUserGetWindowDC( hwnd );
+-            draw_nc_sys_button( hwnd, hdc, TRUE );
++            if (!has_title_bar( hwnd )) draw_nc_sys_button( hwnd, hdc, TRUE );
+             NtUserReleaseDC( hwnd, hdc );
+             send_message( hwnd, WM_SYSCOMMAND, SC_MOUSEMENU + HTSYSMENU, lparam );
+         }
+@@ -2377,6 +2384,7 @@
+ 
+     TRACE( "hwnd=%p wparam=%#lx lparam=%#lx\n", hwnd, (long)wparam, lparam );
+ 
++    title_bar_mouse_move( hwnd, wparam );
+     if (wparam != HTHSCROLL && wparam != HTVSCROLL)
+         return 0;
+ 
+@@ -2398,6 +2406,7 @@
+ 
+     TRACE( "hwnd=%p\n", hwnd );
+ 
++    title_bar_mouse_leave( hwnd );
+     if (style & WS_HSCROLL)
+         handle_scroll_event( hwnd, SB_HORZ, WM_NCMOUSELEAVE, pt );
+     if (style & WS_VSCROLL)
+diff --git a/dlls/win32u/menu.c b/dlls/win32u/menu.c
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -2430,7 +2430,7 @@
+     if (item->fType & MF_SYSMENU)
+     {
+         if (!is_iconic( hwnd ))
+-            draw_nc_sys_button( hwnd, hdc, item->fState & (MF_HILITE | MF_MOUSESELECT) );
++            if (!has_title_bar( hwnd )) draw_nc_sys_button( hwnd, hdc, item->fState & (MF_HILITE | MF_MOUSESELECT) );
+         return;
+     }
+ 
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -2248,6 +2248,7 @@
+         case SC_RESTORE:
+             if (HIWORD(state_cmd)) NtUserSetActiveWindow( hwnd );
+ 
++            title_bar_restore_rect( hwnd, &window_rect );
+             /* make the win32 window restore to the current host window config */
+             set_window_normal_placement( hwnd, window_rect );
+ 
+diff --git a/dlls/win32u/ntuser_private.h b/dlls/win32u/ntuser_private.h
+--- a/dlls/win32u/ntuser_private.h
++++ b/dlls/win32u/ntuser_private.h
+@@ -82,6 +82,8 @@
+ #define WIN_NEEDS_SHOW_OWNEDPOPUP 0x0020 /* WM_SHOWWINDOW:SC_SHOW must be sent in the next ShowOwnedPopup call */
+ #define WIN_CHILDREN_MOVED        0x0040 /* children may have moved, ignore stored positions */
+ #define WIN_HAS_IME_WIN           0x0080 /* the window has been registered with imm32 */
++#define WIN_TITLE_BAR             0x0100 /* a main window with our title bar (titlebar.c) */
++#define WIN_DESKTOP_FRAME         0x0200 /* never has our title bar: the graphics card draws its client area */
+ 
+ #define WND_OTHER_PROCESS ((WND *)1)  /* returned by get_win_ptr on unknown window handles */
+ #define WND_DESKTOP       ((WND *)2)  /* returned by get_win_ptr on the desktop window */
+diff --git a/dlls/win32u/titlebar.c b/dlls/win32u/titlebar.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/win32u/titlebar.c
+@@ -0,0 +1,695 @@
++/*
++ * wine-pogue's title bar on the main windows of regular Windows programs
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 3 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * An attribution must be kept, under section 7(b) of the GNU General
++ * Public License 3 (see NOTICE in wine-pogue): "Based on wine-pogue by
++ * Geoff Woollams, https://github.com/geoffwoollams/wine-pogue"
++ */
++
++/* A window's rectangle always has room for a caption and a frame, which the desktop's own frame normally covers.  A
++ * main window gets the title bar Store apps have there instead: the desktop gives it no frame (get_visible_rect has
++ * the caption show, winex11.drv asks for no decorations), and the caption is drawn in that look where Wine draws its
++ * classic one.  Nothing the program sees changes: the window's and client area's sizes, the metrics, the messages.
++ * A program that makes the caption part of its client area, to draw its own, has no room for one and gets none.
++ * Nor does a window whose client area OpenGL, Vulkan or Direct3D draw: Xwayland passes such a picture on without
++ * copying it only while it is all of the X window, so there the desktop's frame stays and the frame rate with it.
++ *
++ * WINE_OVERLAY_BAR: 1 (the default) or "window" for this one, "fullscreen" for only the one that slides down over full
++ * screen games (pogueoverlay.exe), 0 for neither. */
++
++#if 0
++#pragma makedep unix
++#endif
++
++#include <assert.h>
++#include <stdlib.h>
++#include <strings.h>
++
++#include "ntstatus.h"
++#include "win32u_private.h"
++#include "ntuser_private.h"
++#include "wine/server.h"
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(nonclient);
++
++enum { BAR_MENU, BAR_MINIMIZE, BAR_MAXIMIZE, BAR_CLOSE, BAR_COUNT, BAR_NONE = BAR_COUNT };
++
++/* Coordinates are asked for in the thread's dpi, which get_thread_dpi() gives as 0, "as they are", for a program that
++ * scales itself (per monitor aware); sizes are worked out with the window's own, which is never 0. */
++
++static HWND bar_hwnd;           /* the last window that was given our title bar */
++static HWND hot_hwnd;
++static int hot_button = BAR_NONE, pressed_button = BAR_NONE;
++
++static WCHAR lower( WCHAR ch )
++{
++    return ch >= 'A' && ch <= 'Z' ? ch + 'a' - 'A' : ch;
++}
++
++static BOOL contains( const WCHAR *str, UINT len, const char *part )
++{
++    UINT i, j;
++
++    for (i = 0; i < len; i++)
++    {
++        for (j = 0; part[j] && i + j < len && lower( str[i + j] ) == part[j]; j++) {}
++        if (!part[j]) return TRUE;
++    }
++    return FALSE;
++}
++
++/* whether this program's windows get the bar: not Wine's own programs, in the Windows folder (Windows 3.x, DOS and Store
++ * programs have bars of their own); and none in gamescope, which shows a window without any frame, as large as the screen:
++ * the bar would take its place from the picture */
++static BOOL is_bar_program(void)
++{
++    static int bar = -1;
++    const UNICODE_STRING *path = &NtCurrentTeb()->Peb->ProcessParameters->ImagePathName;
++    static const char windir[] = ":\\windows\\";
++    const char *env;
++    UINT len, i;
++
++    if (bar >= 0) return bar;
++    if ((env = getenv( "WINE_OVERLAY_BAR" )) && (!strcmp( env, "0" ) || !strcasecmp( env, "fullscreen" ))) return (bar = FALSE);
++    if (getenv( "GAMESCOPE_WAYLAND_DISPLAY" )) return (bar = FALSE);
++    len = path->Length / sizeof(WCHAR);
++    for (i = 0; i < 6 && i < len && path->Buffer[i] != ':'; i++) {}   /* \??\C:\ or C:\ */
++    if (contains( path->Buffer + i, min( len - i, sizeof(windir) - 1 ), windir )) return (bar = FALSE);
++    return (bar = TRUE);
++}
++
++/* room for a caption above the client area: a program that draws its own has taken it */
++static BOOL has_caption_room( const struct window_rects *rects )
++{
++    return rects->client.top - rects->window.top >= get_system_metrics( SM_CYCAPTION ) &&
++           rects->client.left >= rects->window.left && rects->client.right <= rects->window.right;
++}
++
++static BOOL has_bar_style( UINT style, UINT ex_style )
++{
++    if ((style & WS_CAPTION) != WS_CAPTION || (style & WS_CHILD) || !(style & WS_SYSMENU)) return FALSE;
++    return !(ex_style & (WS_EX_TOOLWINDOW | WS_EX_MDICHILD));
++}
++
++/* a program's main window: no owner, or one that isn't seen (Delphi's and Visual Basic's hidden application window), and
++ * a minimise box or a taskbar button asked for, or it can be resized or is too large for a message.  Many small programs'
++ * is a plain dialog: it is the program's own, where message boxes and file dialogs are a system library's, and the only
++ * one, where later ones are questions */
++static BOOL is_main_window( HWND hwnd, UINT style, UINT ex_style, const struct window_rects *rects )
++{
++    static const WCHAR scalableW[] = {'_','_','w','i','n','e','_','s','c','a','l','a','b','l','e','_','w','i','n','d','o','w',0};
++    HWND owner = NtUserGetWindowRelative( hwnd, GW_OWNER );
++    UINT dpi = get_dpi_for_window( hwnd );
++
++    if (owner)
++    {
++        RECT rect;
++
++        if (!(style & WS_MINIMIZEBOX)) return FALSE;
++        if (is_window_visible( owner ) && get_window_rect( owner, &rect, dpi ) && !IsRectEmpty( &rect )) return FALSE;
++    }
++    if (!(style & WS_MINIMIZEBOX) && !(ex_style & WS_EX_APPWINDOW))
++    {
++        BOOL dialog = (ex_style & WS_EX_DLGMODALFRAME) || get_class_long( hwnd, GCW_ATOM, FALSE ) == WC_DIALOG;
++
++        if ((dialog || (!(style & (WS_THICKFRAME | WS_MAXIMIZEBOX)) &&
++                        (rects->window.right - rects->window.left < muldiv( 640, dpi, 96 ) ||
++                         rects->window.bottom - rects->window.top < muldiv( 480, dpi, 96 )))) &&
++            (get_window_long_ptr( hwnd, GWLP_HINSTANCE, FALSE ) != (LONG_PTR)NtCurrentTeb()->Peb->ImageBaseAddress ||
++             (bar_hwnd != hwnd && is_window( bar_hwnd )))) return FALSE;
++    }
++    return !NtUserGetProp( hwnd, scalableW );   /* a Windows 3.x program's */
++}
++
++/***********************************************************************
++ *           update_title_bar
++ *
++ * Whether a top-level window about to have these rectangles has our title bar.  It is given to a main window as it is
++ * shown (or once a small one has grown), and stays the window's: it shows whenever the window has a caption.
++ */
++BOOL update_title_bar( HWND hwnd, UINT swp_flags, BOOL shaped, UINT style, UINT ex_style, const struct window_rects *rects )
++{
++    BOOL given, framed;
++    WND *win;
++
++    if (!is_bar_program() || !decorated_mode || !has_bar_style( style, ex_style )) return FALSE;
++    if (!(win = get_win_ptr( hwnd )) || win == WND_OTHER_PROCESS || win == WND_DESKTOP) return FALSE;
++    given = !!(win->flags & WIN_TITLE_BAR);
++    framed = !!(win->flags & WIN_DESKTOP_FRAME);
++    release_win_ptr( win );
++
++    if (framed) return FALSE;
++    if (style & WS_MINIMIZE) return given;
++    if (shaped || !has_caption_room( rects )) return FALSE;
++    if (given) return TRUE;
++    if (!(style & WS_VISIBLE) && !(swp_flags & SWP_SHOWWINDOW)) return FALSE;
++    if (!is_main_window( hwnd, style, ex_style, rects )) return FALSE;
++    TRACE( "%p has our title bar, %s\n", hwnd, debugstr_window_rects( rects ) );
++    win_set_flags( hwnd, WIN_TITLE_BAR, 0 );
++    bar_hwnd = hwnd;
++    return TRUE;
++}
++
++/***********************************************************************
++ *           title_bar_surface_used
++ *
++ * A client surface is on this window: a top-level one goes back to the desktop's frame, for good, as programs make
++ * their surfaces anew at any time.  The program isn't told, as nothing it can see changes.
++ */
++void title_bar_surface_used( HWND hwnd )
++{
++    BOOL given;
++    WND *win;
++
++    if (!is_bar_program()) return;
++    if (!(win = get_win_ptr( hwnd )) || win == WND_OTHER_PROCESS || win == WND_DESKTOP) return;
++    given = !!(win->flags & WIN_TITLE_BAR);
++    if (!(win->dwStyle & WS_CHILD)) win->flags = (win->flags & ~WIN_TITLE_BAR) | WIN_DESKTOP_FRAME;
++    else given = FALSE;
++    release_win_ptr( win );
++    if (!given) return;
++    TRACE( "%p goes back to the desktop's frame\n", hwnd );
++    update_window_state( hwnd );
++}
++
++/***********************************************************************
++ *           has_title_bar
++ */
++BOOL has_title_bar( HWND hwnd )
++{
++    struct window_rects rects;
++    UINT style, ex_style;
++    HRGN shape = 0;
++    BOOL given;
++    RECT dummy;
++    WND *win;
++
++    if (!is_bar_program()) return FALSE;
++    if (!(win = get_win_ptr( hwnd )) || win == WND_OTHER_PROCESS || win == WND_DESKTOP) return FALSE;
++    given = !!(win->flags & WIN_TITLE_BAR);
++    style = win->dwStyle;
++    ex_style = win->dwExStyle;
++    release_win_ptr( win );
++
++    if (!given || !has_bar_style( style, ex_style ) || (style & WS_MINIMIZE)) return FALSE;
++    if (get_window_region( hwnd, FALSE, &shape, &dummy )) shape = 0;
++    if (shape)
++    {
++        NtGdiDeleteObjectApp( shape );
++        return FALSE;
++    }
++    return get_window_rects( hwnd, COORDS_SCREEN, &rects, get_thread_dpi() ) && has_caption_room( &rects );
++}
++
++/***********************************************************************
++ *           title_bar_visible_rect
++ *
++ * What shows of a window with our bar: the caption down to its lower edge.  Its sizing frame shows as well, as that is
++ * what resizes it, but not a fixed-size or maximised window's frame, which Windows 11 doesn't show either.
++ */
++RECT title_bar_visible_rect( UINT style, UINT ex_style, const struct window_rects *rects, UINT dpi )
++{
++    RECT visible = rects->window, frame = {0};
++
++    if (style & WS_MINIMIZE) return visible;
++    if ((style & WS_THICKFRAME) && !(style & WS_MAXIMIZE)) return visible;
++    adjust_window_rect( &frame, style & ~(WS_HSCROLL | WS_VSCROLL), FALSE, ex_style & ~WS_EX_CLIENTEDGE, dpi );
++    visible.left   -= frame.left;
++    visible.right  -= frame.right;
++    visible.bottom -= frame.bottom;
++    visible.top    += frame.bottom;   /* above the caption the frame is as wide as below */
++    if (visible.left > rects->client.left || visible.right < rects->client.right || visible.bottom < rects->client.bottom ||
++        visible.top >= rects->client.top) return rects->window;
++    return visible;
++}
++
++/***********************************************************************
++ *           title_bar_restore_rect
++ *
++ * The window manager restores a window with our bar: the driver found the window's rectangle from what shows of it now,
++ * and a restored window shows more of its frame than a maximised one.
++ */
++void title_bar_restore_rect( HWND hwnd, RECT *rect )
++{
++    UINT style = get_window_long( hwnd, GWL_STYLE ), ex_style = get_window_long( hwnd, GWL_EXSTYLE );
++    UINT dpi = get_dpi_for_window( hwnd );
++    struct window_rects rects;
++    RECT now, restored;
++
++    if (!(style & WS_MAXIMIZE) || !has_title_bar( hwnd )) return;
++    if (!get_window_rects( hwnd, COORDS_SCREEN, &rects, get_thread_dpi() )) return;
++    now = title_bar_visible_rect( style, ex_style, &rects, dpi );
++    restored = title_bar_visible_rect( style & ~WS_MAXIMIZE, ex_style, &rects, dpi );
++    rect->left   += now.left - restored.left;
++    rect->top    += now.top - restored.top;
++    rect->right  += now.right - restored.right;
++    rect->bottom += now.bottom - restored.bottom;
++}
++
++
++struct bar
++{
++    RECT rect;                  /* the caption, in window coordinates */
++    int  button_width;
++    int  left[BAR_COUNT];       /* each button's left edge, -1 when it isn't there */
++    UINT disabled;              /* 1 << button */
++    BOOL restore;
++    int  buttons_left;
++    BOOL icon;                  /* there is room for the program's icon */
++};
++
++/* the in-game menu's button, unless the program has no menu (WINE_OVERLAY=0) */
++static HWND get_overlay_window(void)
++{
++    static const WCHAR classW[] = {'P','o','g','u','e','O','v','e','r','l','a','y',0};
++    UNICODE_STRING class = { sizeof(classW) - sizeof(WCHAR), sizeof(classW), (WCHAR *)classW };
++
++    return NtUserFindWindowEx( 0, 0, &class, NULL, 0 );
++}
++
++static BOOL has_overlay_menu(void)
++{
++    static int menu = -1;
++    const char *env;
++
++    if (menu < 0) menu = !(env = getenv( "WINE_OVERLAY" )) || strcmp( env, "0" );
++    return menu;
++}
++
++static void get_bar( HWND hwnd, struct bar *bar )
++{
++    UINT style = get_window_long( hwnd, GWL_STYLE ), state;
++    UINT dpi = get_dpi_for_window( hwnd );
++    int i, x, count = 0, width;
++    RECT client;
++
++    get_inside_rect( hwnd, COORDS_WINDOW, &bar->rect, style, get_window_long( hwnd, GWL_EXSTYLE ) );
++    bar->rect.bottom = bar->rect.top + get_system_metrics( SM_CYCAPTION );
++    get_client_rect_rel( hwnd, COORDS_WINDOW, &client, get_thread_dpi() );
++    bar->disabled = 0;
++    bar->restore = !!(style & WS_MAXIMIZE);
++    memset( bar->left, 0, sizeof(bar->left) );
++    width = bar->rect.right - bar->rect.left;
++
++    if (!has_overlay_menu() || width < muldiv( 280, dpi, 96 )) bar->left[BAR_MENU] = -1;
++    if (!(style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX))) bar->left[BAR_MINIMIZE] = bar->left[BAR_MAXIMIZE] = -1;
++    if (!(style & WS_MINIMIZEBOX)) bar->disabled |= 1 << BAR_MINIMIZE;
++    if (!(style & WS_MAXIMIZEBOX)) bar->disabled |= 1 << BAR_MAXIMIZE;
++    state = get_menu_state( NtUserGetSystemMenu( hwnd, FALSE ), SC_CLOSE, MF_BYCOMMAND );
++    if (state == 0xffffffff || (state & (MF_DISABLED | MF_GRAYED))) bar->disabled |= 1 << BAR_CLOSE;
++
++    for (i = 0; i < BAR_COUNT; i++) if (bar->left[i] >= 0) count++;
++    /* 46 pixels as Windows 11's, narrower on a small window, leaving room for the icon and some of the title */
++    bar->button_width = max( muldiv( 30, dpi, 96 ), min( muldiv( 46, dpi, 96 ), (width - muldiv( 72, dpi, 96 )) / count ) );
++    bar->button_width = min( bar->button_width, max( width / count, 1 ) );
++    for (i = BAR_COUNT - 1, x = bar->rect.right; i >= 0; i--)
++        if (bar->left[i] >= 0) bar->left[i] = (x -= bar->button_width);
++    bar->buttons_left = x;
++    /* the title goes before the icon, but for a few letters */
++    bar->icon = x - bar->rect.left >= muldiv( 96, dpi, 96 );
++}
++
++/* the button at a point of the screen, whether or not it can be pressed */
++static int get_button_at( HWND hwnd, POINT pt )
++{
++    struct bar bar;
++    RECT window;
++    int i;
++
++    get_bar( hwnd, &bar );
++    get_window_rect( hwnd, &window, get_thread_dpi() );
++    pt.y -= window.top;
++    if (get_window_long( hwnd, GWL_EXSTYLE ) & WS_EX_LAYOUTRTL) pt.x = window.right - 1 - pt.x;
++    else pt.x -= window.left;
++    if (pt.y < 0 || pt.y >= bar.rect.bottom) return BAR_NONE;
++    for (i = 0; i < BAR_COUNT; i++)
++        if (bar.left[i] >= 0 && pt.x >= bar.left[i] && pt.x < bar.left[i] + bar.button_width) return i;
++    return BAR_NONE;
++}
++
++/***********************************************************************
++ *           title_bar_hit_test
++ *
++ * What a point of the caption is.  The menu's button is HTHELP, which our captions have no other use for.
++ */
++LRESULT title_bar_hit_test( HWND hwnd, POINT pt )
++{
++    struct bar bar;
++    RECT window;
++
++    switch (get_button_at( hwnd, pt ))
++    {
++    case BAR_MENU:     return HTHELP;
++    case BAR_MINIMIZE: return HTMINBUTTON;
++    case BAR_MAXIMIZE: return HTMAXBUTTON;
++    case BAR_CLOSE:    return HTCLOSE;
++    }
++    get_bar( hwnd, &bar );
++    get_window_rect( hwnd, &window, get_thread_dpi() );
++    if (get_window_long( hwnd, GWL_EXSTYLE ) & WS_EX_LAYOUTRTL) pt.x = window.right - 1 - pt.x;
++    else pt.x -= window.left;
++    if (bar.icon && pt.x < bar.rect.left + (bar.rect.bottom - bar.rect.top) + 4 && get_nc_icon_for_window( hwnd )) return HTSYSMENU;
++    return HTCAPTION;
++}
++
++struct colors { COLORREF back, text, line, hot, pressed, disabled; };
++
++static COLORREF mix( COLORREF a, COLORREF b, int percent )
++{
++    return RGB( (GetRValue(a) * (100 - percent) + GetRValue(b) * percent) / 100,
++                (GetGValue(a) * (100 - percent) + GetGValue(b) * percent) / 100,
++                (GetBValue(a) * (100 - percent) + GetBValue(b) * percent) / 100 );
++}
++
++/* Windows 11's colours: light, or dark for a window that asks for it (DWMWA_USE_IMMERSIVE_DARK_MODE), or the
++ * window's own (DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR); dwmapi.dll keeps them */
++static void get_colors( HWND hwnd, HDC hdc, BOOL active, struct colors *colors )
++{
++    static const WCHAR darkW[] = {'_','_','w','i','n','e','_','d','w','m','_','d','a','r','k',0};
++    static const WCHAR captionW[] = {'_','_','w','i','n','e','_','d','w','m','_','c','a','p','t','i','o','n',0};
++    static const WCHAR textW[] = {'_','_','w','i','n','e','_','d','w','m','_','t','e','x','t',0};
++    BOOL palette = !!(NtGdiGetDeviceCaps( hdc, RASTERCAPS ) & RC_PALETTE), dark = !!NtUserGetProp( hwnd, darkW );
++    COLORREF contrast;
++    UINT color;
++
++    /* no light grey of its own among a 256-colour display's */
++    colors->back = palette ? RGB(255, 255, 255) : dark ? RGB(32, 32, 32) : RGB(243, 243, 243);
++    if ((color = HandleToUlong( NtUserGetProp( hwnd, captionW )))) colors->back = color & 0xffffff;
++    contrast = GetRValue(colors->back) * 299 + GetGValue(colors->back) * 587 + GetBValue(colors->back) * 114 > 128000 ?
++               RGB(0, 0, 0) : RGB(255, 255, 255);
++    colors->text = contrast;
++    if ((color = HandleToUlong( NtUserGetProp( hwnd, textW )))) colors->text = color & 0xffffff;
++    if (!active) colors->text = palette ? RGB(128, 128, 128) : mix( colors->text, colors->back, 50 );
++    colors->disabled = palette ? RGB(192, 192, 192) : mix( colors->text, colors->back, 75 );
++    colors->hot = palette ? RGB(192, 192, 192) : mix( colors->back, contrast, 12 );
++    colors->pressed = palette ? RGB(160, 160, 164) : mix( colors->back, contrast, 22 );
++    colors->line = palette ? RGB(128, 128, 128) : mix( colors->back, contrast, 26 );
++}
++
++static void fill_color( HDC hdc, int left, int top, int right, int bottom, COLORREF color )
++{
++    RECT rect = { left, top, right, bottom };
++    HBRUSH brush;
++
++    if (left >= right || top >= bottom) return;
++    brush = NtGdiCreateSolidBrush( color, NULL );
++    fill_rect( hdc, &rect, brush );
++    NtGdiDeleteObjectApp( brush );
++}
++
++/* lines as rectangles: the same on every kind of display, and as thick as the scale asks */
++static void draw_glyph( HDC hdc, int button, BOOL restore, int cx, int cy, int size, int line, COLORREF color )
++{
++    int i;
++
++    switch (button)
++    {
++    case BAR_MENU:
++        for (i = -1; i <= 1; i++)
++            fill_color( hdc, cx - size, cy + i * (size - 1), cx + size + 1, cy + i * (size - 1) + line, color );
++        break;
++    case BAR_MINIMIZE:
++        fill_color( hdc, cx - size, cy, cx + size + 1, cy + line, color );
++        break;
++    case BAR_MAXIMIZE:
++    {
++        int left = cx - size, top = cy - size, right = cx + size + 1, bottom = cy + size + 1;
++
++        if (restore)   /* the one behind, up and to the right */
++        {
++            int off = max( size * 2 / 5, 2 );
++
++            fill_color( hdc, left + off, top, right, top + line, color );
++            fill_color( hdc, right - line, top, right, bottom - off, color );
++            top += off;
++            right -= off;
++        }
++        fill_color( hdc, left, top, right, top + line, color );
++        fill_color( hdc, left, bottom - line, right, bottom, color );
++        fill_color( hdc, left, top, left + line, bottom, color );
++        fill_color( hdc, right - line, top, right, bottom, color );
++        break;
++    }
++    case BAR_CLOSE:
++        for (i = -size; i <= size; i++)
++        {
++            fill_color( hdc, cx + i, cy + i, cx + i + line, cy + i + 1, color );
++            fill_color( hdc, cx + i, cy - i, cx + i + line, cy - i + 1, color );
++        }
++        break;
++    }
++}
++
++/* the bar's own picture, as wide as the window, copied in one go so that it doesn't flicker */
++static void draw_bar( HWND hwnd, HDC hdc, const struct bar *bar, int width, BOOL active, const struct colors *colors )
++{
++    static const WCHAR segoeW[] = {'S','e','g','o','e',' ','U','I',0};
++    int height = bar->rect.bottom, middle = (bar->rect.top + bar->rect.bottom) / 2;
++    int bar_height = bar->rect.bottom - bar->rect.top, i, x, icon_size, size, line;
++    UINT dpi = get_dpi_for_window( hwnd ), layout = 0;
++    HBITMAP bitmap, old_bitmap;
++    HFONT font, old_font;
++    LOGFONTW lf = {0};
++    WCHAR title[256];
++    HICON icon;
++    RECT rect;
++    HDC mem;
++
++    if (!(mem = NtGdiCreateCompatibleDC( hdc ))) return;
++    if (!(bitmap = NtGdiCreateCompatibleBitmap( hdc, width, height )))
++    {
++        NtGdiDeleteObjectApp( mem );
++        return;
++    }
++    old_bitmap = NtGdiSelectBitmap( mem, bitmap );
++    if (NtGdiGetDCDword( hdc, NtGdiGetLayout, &layout ) && layout) NtGdiSetLayout( mem, -1, layout );
++    fill_color( mem, 0, 0, width, height, colors->back );
++
++    /* the icon and the title */
++    x = bar->rect.left + muldiv( 8, dpi, 96 );
++    if (bar->icon && (icon = get_nc_icon_for_window( hwnd )))
++    {
++        icon_size = min( get_system_metrics( SM_CXSMICON ), bar_height );
++        NtUserDrawIconEx( mem, x, middle - icon_size / 2, icon, icon_size, icon_size, 0, 0, DI_NORMAL );
++        x += icon_size + muldiv( 8, dpi, 96 );
++    }
++    if (get_window_text( hwnd, title, ARRAY_SIZE(title) ))
++    {
++        lf.lfHeight = -min( muldiv( 12, dpi, 96 ), bar_height * 3 / 4 );
++        lf.lfWeight = FW_NORMAL;
++        lf.lfCharSet = DEFAULT_CHARSET;
++        lf.lfQuality = CLEARTYPE_QUALITY;
++        lf.lfPitchAndFamily = DEFAULT_PITCH | FF_SWISS;
++        memcpy( lf.lfFaceName, segoeW, sizeof(segoeW) );
++        font = NtGdiHfontCreate( &lf, sizeof(lf), 0, 0, NULL );
++        old_font = NtGdiSelectFont( mem, font );
++        NtGdiGetAndSetDCDword( mem, NtGdiSetTextColor, colors->text, NULL );
++        NtGdiGetAndSetDCDword( mem, NtGdiSetBkMode, TRANSPARENT, NULL );
++        SetRect( &rect, x, bar->rect.top, bar->buttons_left - muldiv( 8, dpi, 96 ), bar->rect.bottom );
++        if (rect.right > rect.left)
++            DrawTextW( mem, title, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_LEFT | DT_END_ELLIPSIS );
++        NtGdiSelectFont( mem, old_font );
++        NtGdiDeleteObjectApp( font );
++    }
++
++    size = max( min( muldiv( 5, dpi, 96 ), bar_height / 4 ), 3 );
++    line = max( dpi / 96, 1 );
++    for (i = 0; i < BAR_COUNT; i++)
++    {
++        COLORREF glyph = colors->text;
++
++        if (bar->left[i] < 0) continue;
++        if (bar->disabled & (1 << i)) glyph = colors->disabled;
++        else if (hot_hwnd == hwnd && hot_button == i)
++        {
++            BOOL pressed = pressed_button == i;
++            COLORREF fill = pressed ? colors->pressed : colors->hot;
++
++            if (i == BAR_CLOSE)   /* red, whatever the window's colours */
++            {
++                fill = pressed ? RGB(200, 80, 70) : RGB(196, 43, 28);
++                glyph = RGB(255, 255, 255);
++            }
++            fill_color( mem, bar->left[i], 0, bar->left[i] + bar->button_width, height, fill );
++        }
++        draw_glyph( mem, i, bar->restore, bar->left[i] + bar->button_width / 2, middle, size, line, glyph );
++    }
++
++    NtGdiBitBlt( hdc, 0, 0, width, height, mem, 0, 0, SRCCOPY, 0, 0 );
++    NtGdiSelectBitmap( mem, old_bitmap );
++    NtGdiDeleteObjectApp( bitmap );
++    NtGdiDeleteObjectApp( mem );
++}
++
++/***********************************************************************
++ *           draw_title_bar
++ *
++ * Draws the caption and the frame of a window with our bar, and leaves in rect what is inside them.
++ */
++void draw_title_bar( HWND hwnd, HDC hdc, RECT *rect, BOOL active )
++{
++    int width = rect->right - rect->left, height = rect->bottom - rect->top;
++    struct colors colors;
++    struct bar bar;
++    RECT inside;
++
++    get_bar( hwnd, &bar );
++    get_colors( hwnd, hdc, active, &colors );
++    draw_bar( hwnd, hdc, &bar, width, active, &colors );
++
++    inside = bar.rect;
++    inside.bottom = height - bar.rect.top;
++    fill_color( hdc, 0, bar.rect.bottom, inside.left, height, colors.back );
++    fill_color( hdc, inside.right, bar.rect.bottom, width, height, colors.back );
++    fill_color( hdc, inside.left, inside.bottom, inside.right, height, colors.back );
++    /* a thin line around it, as Windows 11's */
++    fill_color( hdc, 0, 0, width, 1, colors.line );
++    fill_color( hdc, 0, height - 1, width, height, colors.line );
++    fill_color( hdc, 0, 0, 1, height, colors.line );
++    fill_color( hdc, width - 1, 0, width, height, colors.line );
++
++    *rect = inside;
++    rect->top = bar.rect.bottom;
++}
++
++/* draws only the bar again: a button's look has changed */
++static void redraw_bar( HWND hwnd )
++{
++    struct colors colors;
++    struct bar bar;
++    RECT window;
++    BOOL active;
++    WND *win;
++    HDC hdc;
++
++    if (!has_title_bar( hwnd ) || !(win = get_win_ptr( hwnd )) || win == WND_OTHER_PROCESS || win == WND_DESKTOP) return;
++    active = !!(win->flags & WIN_NCACTIVATED);
++    release_win_ptr( win );
++    if (!(hdc = NtUserGetWindowDC( hwnd ))) return;
++    get_window_rect( hwnd, &window, get_thread_dpi() );
++    get_bar( hwnd, &bar );
++    get_colors( hwnd, hdc, active, &colors );
++    draw_bar( hwnd, hdc, &bar, window.right - window.left, active, &colors );
++    fill_color( hdc, 0, 0, window.right - window.left, 1, colors.line );
++    fill_color( hdc, 0, 0, 1, bar.rect.bottom, colors.line );
++    fill_color( hdc, window.right - window.left - 1, 0, window.right - window.left, bar.rect.bottom, colors.line );
++    NtUserReleaseDC( hwnd, hdc );
++}
++
++static void set_hot_button( HWND hwnd, int button )
++{
++    if (hot_button == button && (hot_hwnd == hwnd || button == BAR_NONE)) return;
++    hot_hwnd = hwnd;
++    hot_button = button;
++    redraw_bar( hwnd );
++}
++
++/***********************************************************************
++ *           title_bar_mouse_move
++ */
++void title_bar_mouse_move( HWND hwnd, WPARAM hittest )
++{
++    int button = BAR_NONE;
++
++    switch (hittest)
++    {
++    case HTHELP:      button = BAR_MENU; break;
++    case HTMINBUTTON: button = BAR_MINIMIZE; break;
++    case HTMAXBUTTON: button = BAR_MAXIMIZE; break;
++    case HTCLOSE:     button = BAR_CLOSE; break;
++    }
++    if (button == BAR_NONE && (hot_button == BAR_NONE || hot_hwnd != hwnd)) return;
++    if (!has_title_bar( hwnd )) return;
++    if (button != BAR_NONE)
++    {
++        TRACKMOUSEEVENT track = { sizeof(track), TME_LEAVE | TME_NONCLIENT, hwnd };
++        NtUserTrackMouseEvent( &track );
++    }
++    set_hot_button( hwnd, button );
++}
++
++/***********************************************************************
++ *           title_bar_mouse_leave
++ */
++void title_bar_mouse_leave( HWND hwnd )
++{
++    if (hot_hwnd == hwnd && pressed_button == BAR_NONE) set_hot_button( hwnd, BAR_NONE );
++}
++
++/***********************************************************************
++ *           title_bar_button_down
++ *
++ * One of the bar's buttons is pressed: it acts when it is let go on it.  Returns FALSE for the rest of the bar.
++ */
++BOOL title_bar_button_down( HWND hwnd, WPARAM hittest, LPARAM lparam )
++{
++    struct bar bar;
++    BOOL inside = TRUE;
++    HWND overlay;
++    int button;
++    MSG msg;
++
++    switch (hittest)
++    {
++    case HTHELP:      button = BAR_MENU; break;
++    case HTMINBUTTON: button = BAR_MINIMIZE; break;
++    case HTMAXBUTTON: button = BAR_MAXIMIZE; break;
++    case HTCLOSE:     button = BAR_CLOSE; break;
++    default: return FALSE;
++    }
++    if (!has_title_bar( hwnd )) return FALSE;
++    get_bar( hwnd, &bar );
++    if (bar.left[button] < 0 || (bar.disabled & (1 << button))) return TRUE;
++
++    msg.pt.x = (short)LOWORD( lparam );
++    msg.pt.y = (short)HIWORD( lparam );
++    pressed_button = button;
++    hot_hwnd = hwnd;
++    hot_button = button;
++    redraw_bar( hwnd );
++    NtUserSetCapture( hwnd );
++    while (get_capture() == hwnd)
++    {
++        if (!NtUserGetMessage( &msg, 0, WM_MOUSEFIRST, WM_MOUSELAST )) break;
++        if (NtUserCallMsgFilter( &msg, MSGF_MAX )) continue;
++        if (msg.message != WM_MOUSEMOVE && msg.message != WM_LBUTTONUP) continue;
++        inside = get_button_at( hwnd, msg.pt ) == button;
++        set_hot_button( hwnd, inside ? button : BAR_NONE );
++        if (msg.message == WM_LBUTTONUP) break;
++        inside = FALSE;   /* until it is let go there */
++    }
++    if (get_capture() == hwnd) NtUserReleaseCapture();
++    else inside = FALSE;
++    pressed_button = BAR_NONE;
++    set_hot_button( hwnd, BAR_NONE );
++    if (!inside) return TRUE;
++
++    lparam = MAKELONG( msg.pt.x, msg.pt.y );
++    switch (button)
++    {
++    case BAR_MENU:
++        if ((overlay = get_overlay_window())) NtUserPostMessage( overlay, WM_APP + 4, 0, 0 );   /* its WM_OVERLAY_OPEN */
++        break;
++    case BAR_MINIMIZE:
++        send_message( hwnd, WM_SYSCOMMAND, SC_MINIMIZE, lparam );
++        break;
++    case BAR_MAXIMIZE:
++        send_message( hwnd, WM_SYSCOMMAND, is_zoomed( hwnd ) ? SC_RESTORE : SC_MAXIMIZE, lparam );
++        break;
++    case BAR_CLOSE:
++        send_message( hwnd, WM_SYSCOMMAND, SC_CLOSE, lparam );
++        break;
++    }
++    return TRUE;
++}
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -74,6 +74,23 @@
+ extern void fill_rect( HDC dc, const RECT *rect, HBRUSH hbrush );
+ extern void get_sys_popup_pos( HWND hwnd, RECT *rect );
+ extern LRESULT handle_nc_hit_test( HWND hwnd, POINT pt );
++enum coords_relative;
++extern HICON get_nc_icon_for_window( HWND hwnd );
++extern void get_inside_rect( HWND hwnd, enum coords_relative relative, RECT *rect, DWORD style, DWORD ex_style );
++extern int get_window_text( HWND hwnd, WCHAR *str, int count );
++extern NTSTATUS get_window_region( HWND hwnd, BOOL surface, HRGN *region, RECT *visible );
++
++/* titlebar.c */
++extern BOOL update_title_bar( HWND hwnd, UINT swp_flags, BOOL shaped, UINT style, UINT ex_style, const struct window_rects *rects );
++extern BOOL has_title_bar( HWND hwnd );
++extern void title_bar_restore_rect( HWND hwnd, RECT *rect );
++extern void title_bar_surface_used( HWND hwnd );
++extern RECT title_bar_visible_rect( UINT style, UINT ex_style, const struct window_rects *rects, UINT dpi );
++extern LRESULT title_bar_hit_test( HWND hwnd, POINT pt );
++extern void draw_title_bar( HWND hwnd, HDC hdc, RECT *rect, BOOL active );
++extern void title_bar_mouse_move( HWND hwnd, WPARAM hittest );
++extern void title_bar_mouse_leave( HWND hwnd );
++extern BOOL title_bar_button_down( HWND hwnd, WPARAM hittest, LPARAM lparam );
+ 
+ /* hook.c */
+ extern LRESULT call_current_hook( HHOOK hhook, INT code, WPARAM wparam, LPARAM lparam );
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -502,6 +502,8 @@
+ 
+ void use_window_client_surface( struct client_surface *surface, BOOL use )
+ {
++    HWND hwnd = 0;
++
+     TRACE( "surface %s, use %u\n", debugstr_client_surface( surface ), use );
+ 
+     pthread_mutex_lock( &surfaces_lock );
+@@ -513,6 +515,7 @@
+         /* surface wasn't used, it shouldn't be in any list */
+         list_add_tail( &client_surfaces, &surface->entry );
+         client_surface_update_locked( surface );
++        hwnd = surface->hwnd;
+     }
+     else
+     {
+@@ -522,6 +525,7 @@
+     }
+ 
+     pthread_mutex_unlock( &surfaces_lock );
++    if (hwnd) title_bar_surface_used( hwnd );
+ }
+ 
+ struct client_surface *get_unused_client_surface( HWND hwnd, int format, BOOL raw )
+@@ -2106,7 +2110,7 @@
+     return TRUE;
+ }
+ 
+-static NTSTATUS get_window_region( HWND hwnd, BOOL surface, HRGN *region, RECT *visible )
++NTSTATUS get_window_region( HWND hwnd, BOOL surface, HRGN *region, RECT *visible )
+ {
+     NTSTATUS status;
+     RGNDATA *data;
+@@ -2183,7 +2187,7 @@
+ }
+ 
+ 
+-static RECT get_visible_rect( HWND hwnd, BOOL shaped, UINT style, UINT ex_style, const struct window_rects *rects )
++static RECT get_visible_rect( HWND hwnd, UINT swp_flags, BOOL shaped, UINT style, UINT ex_style, const struct window_rects *rects )
+ {
+     UINT dpi = get_dpi_for_window( hwnd );
+     UINT style_mask, ex_style_mask;
+@@ -2199,6 +2203,7 @@
+         if (EqualRect( &rects->client, &info.rcMonitor )) return rects->client;
+     }
+     if (IsRectEmpty( &rects->window ) || EqualRect( &rects->window, &rects->client ) || shaped || !decorated_mode) return rects->window;
++    if (update_title_bar( hwnd, swp_flags, shaped, style, ex_style, rects )) return title_bar_visible_rect( style, ex_style, rects, dpi );
+     if (!user_driver->pGetWindowStyleMasks( hwnd, style, ex_style, &style_mask, &ex_style_mask )) return rects->window;
+     if (!adjust_window_rect( &rect, style & style_mask, FALSE, ex_style & ex_style_mask, dpi )) return rects->window;
+ 
+@@ -2303,7 +2308,7 @@
+     else if (swp_flags & SWP_SHOWWINDOW) needs_surface = TRUE;
+     else needs_surface = !!(style & WS_VISIBLE);
+ 
+-    if (!is_child) rects->visible = get_visible_rect( hwnd, shaped, style, ex_style, rects );
++    if (!is_child) rects->visible = get_visible_rect( hwnd, swp_flags, shaped, style, ex_style, rects );
+     if (!get_surface_rect( &rects->visible, surface_rect )) needs_surface = FALSE;
+     if (!get_default_window_surface( hwnd, surface_rect, &new_surface )) return NULL;
+ 
+@@ -2468,6 +2473,7 @@
+         }
+ 
+         if (win->dwStyle & WS_THICKFRAME) swp_flags |= WINE_SWP_RESIZABLE;
++        if (win->flags & WIN_TITLE_BAR) swp_flags |= WINE_SWP_OWN_CAPTION;
+         if (is_child) monitor_rects = map_dpi_window_rects( *new_rects, dpi * scale.den, scale.num );
+         else if (!IsRectEmpty( &win->present_rect ))
+         {
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -939,7 +939,7 @@
+  */
+ static unsigned long get_mwm_decorations( struct x11drv_win_data *data, DWORD style, DWORD ex_style )
+ {
+-    if (EqualRect( &data->rects.window, &data->rects.visible )) return 0;
++    if (EqualRect( &data->rects.window, &data->rects.visible ) || data->own_caption) return 0;
+     if (data->scalable) style |= WS_MAXIMIZEBOX;
+     return get_mwm_decorations_for_style( style, ex_style );
+ }
+@@ -3923,6 +3923,7 @@
+     if (!(new_style & WS_MINIMIZE) || is_virtual_desktop()) data->rects = *new_rects;
+     data->is_fullscreen = fullscreen;
+     data->is_resizable = !!(swp_flags & WINE_SWP_RESIZABLE);
++    data->own_caption = !!(swp_flags & WINE_SWP_OWN_CAPTION);
+ 
+     if (swp_flags & SWP_FRAMECHANGED) data->scale_bg = HandleToUlong( NtUserGetProp( hwnd, scalable_window_prop ) );
+     data->scalable = is_scalable_style( data->scale_bg, new_style, ex_style );
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -708,6 +708,7 @@
+     UINT        parent_invalid : 1; /* is the parent host window possibly invalid */
+     UINT        reparenting : 1; /* window is being reparented, likely from a decoration change */
+     UINT        is_resizable : 1; /* window is allowed to be resized by the window manager */
++    UINT        own_caption : 1;  /* win32u draws the window's caption (its titlebar.c), no window manager frame */
+     UINT        scalable : 1;   /* fixed-size main window shown scaled when the window manager makes it larger */
+     UINT        scale_maximized : 1; /* the window manager has maximized the scalable window */
+     UINT        scale_follower : 1; /* popup, menu or dialog shown scaled like its thread's scaled main window */
+diff --git a/dlls/dwmapi/Makefile.in b/dlls/dwmapi/Makefile.in
+--- a/dlls/dwmapi/Makefile.in
++++ b/dlls/dwmapi/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = dwmapi.dll
+-IMPORTS   = user32 advapi32
++IMPORTS   = user32 advapi32 gdi32
+ IMPORTLIB = dwmapi
+ 
+ VER_FILEDESCRIPTION_STR = "Desktop Window Manager API"
+diff --git a/dlls/dwmapi/dwmapi_main.c b/dlls/dwmapi/dwmapi_main.c
+--- a/dlls/dwmapi/dwmapi_main.c
++++ b/dlls/dwmapi/dwmapi_main.c
+@@ -126,6 +126,49 @@
+ HRESULT WINAPI DwmSetWindowAttribute(HWND hwnd, DWORD attributenum, LPCVOID attribute, DWORD size)
+ {
+     static BOOL once;
++    const WCHAR *prop = NULL;
++    DWORD value = 0;
++
++    /* the colours of the title bar win32u draws (its titlebar.c) */
++    switch (attributenum)
++    {
++    case 19:   /* DWMWA_USE_IMMERSIVE_DARK_MODE before Windows 10 2004 */
++    case DWMWA_USE_IMMERSIVE_DARK_MODE:
++        prop = L"__wine_dwm_dark";
++        break;
++    case DWMWA_CAPTION_COLOR:
++        prop = L"__wine_dwm_caption";
++        break;
++    case DWMWA_TEXT_COLOR:
++        prop = L"__wine_dwm_text";
++        break;
++    }
++    if (prop)
++    {
++        HRGN frame, client;
++        RECT rect;
++
++        if (!IsWindow(hwnd)) return E_HANDLE;
++        if (!attribute || size < sizeof(value)) return E_INVALIDARG;
++        value = *(const DWORD *)attribute;
++        if (attributenum >= DWMWA_BORDER_COLOR)
++            value = value >= 0xfffffffe ? 0 : (value & 0xffffff) | 0x01000000;   /* 0: the default (DWMWA_COLOR_DEFAULT, _NONE) */
++        else value = !!value;
++        if (value == HandleToULong(GetPropW(hwnd, prop))) return S_OK;
++        if (value) SetPropW(hwnd, prop, ULongToHandle(value));
++        else RemovePropW(hwnd, prop);
++        /* the frame around the client area only: the program itself has nothing to draw */
++        GetWindowRect(hwnd, &rect);
++        MapWindowPoints(NULL, hwnd, (POINT *)&rect, 2);
++        frame = CreateRectRgnIndirect(&rect);
++        GetClientRect(hwnd, &rect);
++        client = CreateRectRgnIndirect(&rect);
++        CombineRgn(frame, frame, client, RGN_DIFF);
++        RedrawWindow(hwnd, NULL, frame, RDW_FRAME | RDW_INVALIDATE | RDW_NOCHILDREN);
++        DeleteObject(client);
++        DeleteObject(frame);
++        return S_OK;
++    }
+ 
+     if (!once++) FIXME("(%p, %lx, %p, %lx) stub\n", hwnd, attributenum, attribute, size);
+ 

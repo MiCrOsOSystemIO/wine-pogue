@@ -1,0 +1,767 @@
+Subject: twinapi.appcore, winevdm, user.exe16, pogueoverlay: The same tab at the top of the screen for every full screen game
+
+The title bar over Store and GDK games, DOS games and Windows 3.x programs slid down as soon as the pointer reached the
+top of the screen, so scrolling at the edge or aiming for something up there brought it over the game. It now comes as
+it does over other Windows programs: the pointer resting at the edge shows a small tab, and the bar slides down when the
+pointer moves onto it. Clicks on the tab go to the game. A finger at the edge still brings the bar at once.
+
+The tab's times, picture and rules are in one header, wine/edge_handle.h. A pointer that comes back to the edge while
+the tab shows gives it its full time again.
+
+The menu button of the bar over GDK games opened nothing; it opens the in-game menu.
+
+diff --git a/dlls/twinapi.appcore/core_gen.c b/dlls/twinapi.appcore/core_gen.c
+--- a/dlls/twinapi.appcore/core_gen.c
++++ b/dlls/twinapi.appcore/core_gen.c
+@@ -1,5 +1,9 @@
+ /* CoreApplication / CoreWindow scaffold. */
+ #include <stdlib.h>
++#include <stdarg.h>
++#include "windef.h"
++#include "winbase.h"
++#include "wingdi.h"   /* before winuser.h, for UpdateLayeredWindow */
+ #include "private.h"
+ #include "appmodel.h"
+ #include "windows.ui.core.h"
+@@ -11,6 +15,7 @@
+ #include "roapi.h"
+ #include "windows.foundation.h"
+ #include "wine/iid_once.h"
++#include "wine/edge_handle.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(twinapi);
+ /* what a game's loop calls every frame (GetForCurrentThread, Dispatcher, ProcessEvents): +coreloop to see it */
+@@ -3300,7 +3305,8 @@
+ #define OVERLAY_TIMER          0x7c3
+ #define PHONE_CLOCK_TIMER      0x7c5   /* phone mode: the status bar's clock */
+ static void apply_fullscreen(HWND hwnd, BOOL fullscreen);
+-static void overlay_pointer(HWND hwnd, int y);
++static void overlay_pointer(HWND hwnd, int y, BOOL pressed);
++static void overlay_show(HWND hwnd);
+ static void overlay_tick(HWND hwnd);
+ static void overlay_hide(void);
+ static void overlay_follow(HWND hwnd);
+@@ -3310,7 +3316,7 @@
+ static void remember_windowed_rect(HWND hwnd);
+ static void save_window_rect(HWND hwnd);
+ #define RESIZE_BORDER 6      /* the borderless window is resized by dragging this much of its edges and corners */
+-#define TITLE_BAR_ZONE 8     /* the pointer this close to the top brings the title bar down: into the app, past its edge */
++#define TITLE_BAR_ZONE 8     /* the pointer this close to the top is at the edge of a window: into the app, past its edge */
+ #define WM_CORE_TITLE_BAR      (WM_APP + 0x7cb)   /* title_bar_changed, on the window's thread */
+ #define WM_CORE_PLACE_STAGE    (WM_APP + 0x7cd)
+ #define WM_CORE_MENU_SUSPEND   (WM_APP + 0x7ce)   /* the in-game menu opened: raise Suspending (menu_pause) */   /* a phone app's stage window turned (stage_place); 0x7cc is core_input_gen.c's WM_CORE_RAISE_VISIBLE */
+@@ -3337,8 +3343,8 @@
+ }
+ 
+ /* The window's title bar is always ours, never the desktop's (unless WINE_CORE_WINDOWED=system):
+- * - full screen: none, but one slides down when the pointer reaches the top. Windows shows its own there; it is how
+- *   a game with no exit button of its own is closed;
++ * - full screen: none, but one slides down from the tab that shows when the pointer rests at the top
++ *   (wine/edge_handle.h). Windows shows its own there; it is how a game with no exit button of its own is closed;
+  * - windowed: above the view, as on Windows: app name, then minimise, full screen and close (a window the desktop
+  *   maximised gets restore instead);
+  * - windowed, the view extended into the title bar (CoreApplicationViewTitleBar.ExtendViewIntoTitleBar): the view
+@@ -3870,9 +3876,9 @@
+         else application_view_bounds_changed();
+         break;
+     case WM_MOUSEMOVE: case WM_LBUTTONDOWN:
+-        /* the pointer (or a swipe from the edge) reaching the top of the window brings the title bar down, but not
++        /* the pointer resting at the top of the window (or a swipe from the edge) can bring the title bar down, but not
+          * the hidden pointer of mouse look, held in the window */
+-        if (cursor_clipped != hwnd) overlay_pointer(hwnd, (short)HIWORD(lparam));
++        if (cursor_clipped != hwnd) overlay_pointer(hwnd, (short)HIWORD(lparam), msg == WM_LBUTTONDOWN);
+         break;
+     }
+     /* with a stage, the pointer (or a finger) over the black round it isn't the app's */
+@@ -4306,10 +4312,10 @@
+         ValidateRect(hwnd, NULL);
+         return 0;
+     case WM_MOUSEMOVE: case WM_LBUTTONDOWN:
+-        /* the pointer reaching the top of the screen brings the title bar down, as over the window */
++        /* the pointer at the top of the screen can bring the title bar down, as over the window */
+         GetWindowRect(hwnd, &rect);
+         MapWindowPoints(HWND_DESKTOP, created_hwnd, (POINT *)&rect, 2);
+-        if (cursor_clipped != created_hwnd) overlay_pointer(created_hwnd, (short)HIWORD(lparam) + rect.top);
++        if (cursor_clipped != created_hwnd) overlay_pointer(created_hwnd, (short)HIWORD(lparam) + rect.top, msg == WM_LBUTTONDOWN);
+         break;
+     }
+     /* the app's pointer (mouse, touch, pen) and keys: as the window's (core_window_proc) */
+@@ -4414,7 +4420,7 @@
+     return fullscreen_wanted;
+ }
+ 
+-/* ---- the title bar that slides down when the pointer reaches the top of a full screen window ----
++/* ---- the title bar that slides down at the top of a full screen window ----
+  * Store apps get one from Windows (app name, then minimise, full screen and close), which is how a game with no
+  * exit button of its own is closed. It is a separate popup window owned by the app's window (so it stays with it: not over other windows or desktops),
+  * and the app's window is untouched. It is used
+@@ -4423,6 +4429,7 @@
+ #define OVERLAY_HIDE_STEP 16    /* and as it slides away: twice as fast */
+ #define OVERLAY_LINGER 750      /* how long the bar stays after the pointer leaves it */
+ static HWND overlay_owner;
++static struct edge_handle overlay_handle;   /* the tab that brings it */
+ static BOOL overlay_moving;              /* the window is being dragged: the bar stays away */
+ /* overlay_height: how much of the bar has slid into view; overlay_open: sliding down, or shown */
+ static int overlay_hot = BAR_NONE, overlay_pressed = BAR_NONE;
+@@ -4763,7 +4770,7 @@
+     overlay_moving = FALSE;
+ 
+     /* the bar shows again where the button was released, as it was before the drag */
+-    if (!IsIconic(owner)) overlay_pointer(owner, 0);
++    if (!IsIconic(owner)) overlay_show(owner);
+ }
+ 
+ /* The title of a full screen window was dragged: leave full screen for a window of the windowed size under the
+@@ -4939,6 +4946,7 @@
+ static void overlay_hide(void)
+ {
+     title_bar_changed(0);
++    edge_handle_hide(&overlay_handle);
+     overlay_open = FALSE;
+     overlay_height = 0;
+     overlay_hot = overlay_pressed = BAR_NONE;
+@@ -4946,13 +4954,31 @@
+     if (overlay_owner) KillTimer(overlay_owner, OVERLAY_TIMER);
+ }
+ 
+-/* The pointer is at y in the window's client area: at the very top it brings the bar down. */
+-static void overlay_pointer(HWND hwnd, int y)
++/* how much of the window's top is its edge: there is more to a window's than to the screen's, which stops the pointer */
++static int overlay_edge(void)
++{
++    return fullscreen_wanted ? 1 : TITLE_BAR_ZONE;
++}
++
++/* The pointer is at y in the window's client area: at the very top the tab may show, and a finger there brings the bar. */
++static void overlay_pointer(HWND hwnd, int y, BOOL pressed)
++{
++    if (bar_mode() != BAR_MODE_DROPDOWN || y >= TITLE_BAR_ZONE || IsIconic(hwnd) || overlay_moving) return;
++    if (overlay_open) overlay_active_time = GetTickCount64();
++    else if (pressed && (GetMessageExtraInfo() & 0xffffff00) == 0xff515700) overlay_show(hwnd);
++    else if (y < overlay_edge() && !overlay_height)
++    {
++        overlay_owner = hwnd;
++        SetTimer(hwnd, OVERLAY_TIMER, 15, NULL);
++    }
++}
++
++static void overlay_show(HWND hwnd)
+ {
+     static const WCHAR class_name[] = L"WineCoreTitleBar";
+ 
+-    if (bar_mode() != BAR_MODE_DROPDOWN || y >= TITLE_BAR_ZONE || IsIconic(hwnd)) return;
+-    if (overlay_moving) return;
++    if (bar_mode() != BAR_MODE_DROPDOWN || IsIconic(hwnd) || overlay_moving) return;
++    edge_handle_hide(&overlay_handle);
+     overlay_active_time = GetTickCount64();
+     if (overlay_open) return;
+     if (!overlay_hwnd)
+@@ -4981,7 +5007,22 @@
+     POINT pt;
+     RECT rect;
+ 
+-    if (!overlay_hwnd || hwnd != overlay_owner) return;
++    if (hwnd != overlay_owner) return;
++    if (!overlay_open && !overlay_height)
++    {
++        if (bar_mode() != BAR_MODE_DROPDOWN || GetForegroundWindow() != hwnd || cursor_clipped == hwnd)
++        {
++            overlay_hide();
++            return;
++        }
++        GetCursorPos(&pt);
++        GetClientRect(hwnd, &rect);
++        MapWindowPoints(hwnd, 0, (POINT *)&rect, 2);
++        if (edge_handle_poll(&overlay_handle, hwnd, &rect, overlay_edge(), pt)) overlay_show(hwnd);
++        else if (edge_handle_idle(&overlay_handle)) KillTimer(hwnd, OVERLAY_TIMER);
++        return;
++    }
++    if (!overlay_hwnd) return;
+     /* the bar is an unmanaged X11 window, which the window manager shows on every desktop and above the others, so
+      * it goes as soon as the app is no longer the one in front */
+     if (overlay_open && GetForegroundWindow() != hwnd && GetActiveWindow() != hwnd)
+@@ -5008,12 +5049,13 @@
+ /* ---- the title bar of a desktop game's window ----
+  * GDK games are desktop programs with a window of their own: windowed, the desktop's frame moves and closes it, but
+  * full screen nothing does, and a game with no exit of its own (or one that is stuck) can't be closed. Give such a
+- * window the same slide-down bar as a Store app's full screen view: the pointer at the top of the screen brings it
+- * down (minimise, leave full screen, close). The bar is a window of a thread of its own, which follows the game's
++ * window the same slide-down bar as a Store app's full screen view, from the same tab at the top of the screen
++ * (minimise, leave full screen, close). The bar is a window of a thread of its own, which follows the game's
+  * main window by polling, as the game's window procedure is the game's. */
+ #define GAME_BAR_TICK 15
+ static HWND game_bar_owner, game_bar_hwnd;
+ static BOOL game_bar_open;
++static struct edge_handle game_bar_handle;
+ static int game_bar_height, game_bar_hot = BAR_NONE, game_bar_pressed = BAR_NONE;
+ static ULONGLONG game_bar_active_time;
+ /* Minecraft 1.21 creates its swap chain at its windowed size, and each time it goes full screen (as it starts, or with
+@@ -5078,6 +5120,7 @@
+ 
+ static void game_bar_hide(void)
+ {
++    edge_handle_hide(&game_bar_handle);
+     game_bar_open = FALSE;
+     game_bar_height = 0;
+     game_bar_hot = game_bar_pressed = BAR_NONE;
+@@ -5130,6 +5173,12 @@
+     game_bar_hide();
+     switch (button)
+     {
++    case BAR_MENU:
++    {
++        HWND menu = FindWindowW(L"PogueOverlay", NULL);
++        if (menu) PostMessageW(menu, WM_APP + 4, 0, 0);   /* pogueoverlay's WM_OVERLAY_OPEN */
++        break;
++    }
+     case BAR_MINIMIZE:
+         ShowWindowAsync(owner, SW_MINIMIZE);
+         break;
+@@ -5156,7 +5205,7 @@
+     if (!created_hwnd) EnumWindows(game_bar_find, (LPARAM)&owner);
+     if (owner != game_bar_owner)
+     {
+-        if (game_bar_height) game_bar_hide();
++        if (game_bar_height || game_bar_handle.until) game_bar_hide();
+         game_bar_owner = owner;
+         if (owner) TRACE("game window %p.\n", owner);
+     }
+@@ -5215,13 +5264,14 @@
+     /* only over the game, full screen and in front */
+     if (!fullscreen || GetForegroundWindow() != owner)
+     {
+-        if (game_bar_height || game_bar_open) game_bar_hide();
++        if (game_bar_height || game_bar_open || game_bar_handle.until) game_bar_hide();
+         return;
+     }
+     GetCursorPos(&pt);
+-    if (pt.x >= monitor.left && pt.x < monitor.right && pt.y >= monitor.top && pt.y < monitor.top + TITLE_BAR_ZONE)
++    if (!game_bar_open && !game_bar_height)
+     {
+-        if (!game_bar_open) TRACE("pointer at the top: the bar comes down.\n");
++        if (!edge_handle_poll(&game_bar_handle, owner, &monitor, 1, pt)) return;
++        TRACE("the bar comes down.\n");
+         game_bar_open = TRUE;
+         game_bar_active_time = GetTickCount64();
+     }
+diff --git a/dlls/user.exe16/titlebar.c b/dlls/user.exe16/titlebar.c
+--- a/dlls/user.exe16/titlebar.c
++++ b/dlls/user.exe16/titlebar.c
+@@ -24,6 +24,7 @@
+ #include "winuser.h"
+ #include "user_private.h"
+ #include "wine/debug.h"
++#include "wine/edge_handle.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(win);
+ 
+@@ -34,7 +35,8 @@
+  *
+  * A fixed-size main window, marked by mark_scalable_window, has minimise, full screen and close.  Full screen is
+  * the window manager's, with the window shown scaled up to fill the screen (winex11.drv, SCALE_FULLSCREEN) and no
+- * caption; moving the pointer to the top of the screen slides a title bar down, with minimise, restore and close.
++ * caption; a title bar slides down, with minimise, restore and close, from the tab that shows when the pointer rests
++ * at the top of the screen (wine/edge_handle.h).
+  *
+  * Other windows (resizable main windows, dialogs, message boxes; SCALE_BAR_ONLY when not a main window) have the
+  * buttons their style gives them, as on Windows: minimise, maximise (restore when maximised) and close, the ones
+@@ -60,7 +62,6 @@
+     return max( 30, min( 46, (bar_width - 72) / max( count, 1 ) ) );
+ }
+ #define DROPDOWN_HEIGHT 32
+-#define DROPDOWN_ZONE 2          /* the pointer this close to the top of the screen brings the bar down */
+ enum { BAR_MENU, BAR_MINIMIZE, BAR_MAXIMIZE, BAR_FULLSCREEN, BAR_CLOSE, BAR_NONE };
+ 
+ /* wine-pogue's in-game menu button (three lines), for a touch screen: on a game's main window, not when the game has
+@@ -606,6 +607,7 @@
+ /* full screen: the bar slides down from the top of the screen */
+ 
+ static HWND dropdown_hwnd, dropdown_owner;
++static struct edge_handle edge_handle;
+ static UINT_PTR dropdown_timer;
+ static int dropdown_hot = BAR_NONE, dropdown_pressed = BAR_NONE;
+ static int dropdown_shown;      /* how much of it has slid into view */
+@@ -623,6 +625,7 @@
+ 
+ static void dropdown_hide( void )
+ {
++    edge_handle_hide( &edge_handle );
+     dropdown_open = FALSE;
+     dropdown_shown = 0;
+     dropdown_hot = dropdown_pressed = BAR_NONE;
+@@ -725,28 +728,35 @@
+     if (dropdown_hwnd) SetPropW( dropdown_hwnd, SCALE_PROP, ULongToHandle( SCALE_UNSCALED ) );
+ }
+ 
+-/* the pointer is at the top of the screen; it is in the program's coordinates when on its scaled window */
+-static BOOL pointer_at_top( HWND owner, POINT pt )
+-{
+-    MONITORINFO info = { sizeof(info) };
+-    RECT window, client;
+-    POINT origin = { 0, 0 };
+-    int top;
+-
+-    GetMonitorInfoW( MonitorFromWindow( owner, MONITOR_DEFAULTTONEAREST ), &info );
+-    if (pt.x < info.rcMonitor.left || pt.x >= info.rcMonitor.right) return FALSE;
+-    if (pt.y < info.rcMonitor.top + DROPDOWN_ZONE) return TRUE;
+-    /* the top of the scaled picture: its menu bar's top edge */
+-    GetWindowRect( owner, &window );
+-    GetClientRect( owner, &client );
+-    ClientToScreen( owner, &origin );
+-    top = origin.y - (GetMenu( owner ) ? GetSystemMetrics( SM_CYMENU ) : 0);
+-    return pt.x >= window.left && pt.x < window.right && pt.y <= top;
++/* Where the pointer is on the screen: over the scaled window GetCursorPos has it in the program's coordinates, as
++ * winex11.drv's map_scaled_point puts it there.  Above the picture, if there is black there, it is at the top of it. */
++static POINT pointer_on_screen( HWND owner, const RECT *monitor, POINT pt )
++{
++    LONGLONG pw = monitor->right - monitor->left, ph = monitor->bottom - monitor->top, w, h;
++    RECT visible;
++    int vw, vh;
++
++    GetClientRect( owner, &visible );
++    MapWindowPoints( owner, 0, (POINT *)&visible, 2 );
++    if (GetMenu( owner )) visible.top -= GetSystemMetrics( SM_CYMENU );
++    vw = max( visible.right - visible.left, 1 );
++    vh = max( visible.bottom - visible.top, 1 );
++    if (pw * vh <= ph * vw) { w = pw; h = pw * vh / vw; }
++    else { h = ph; w = ph * vw / vh; }
++    pt.x = monitor->left + (pw - w) / 2 + (pt.x - visible.left) * w / vw;
++    pt.y = max( pt.y - visible.top, 0 ) * h / vh;
++    /* on the black: at the edge, and on the tab when that shows there */
++    if (!pt.y && ph - h >= 2 * EDGE_HANDLE_HEIGHT && edge_handle.until &&
++        pt.x >= edge_handle.rect.left && pt.x < edge_handle.rect.right) pt.y = EDGE_HANDLE_HEIGHT / 2;
++    else if (pt.y) pt.y += (ph - h) / 2;
++    pt.y += monitor->top;
++    return pt;
+ }
+ 
+ static void CALLBACK dropdown_tick( HWND hwnd, UINT msg, UINT_PTR id, DWORD time )
+ {
+     HWND owner = dropdown_owner, foreground = GetForegroundWindow();
++    MONITORINFO info = { sizeof(info) };
+     RECT rect = { 0 };
+     POINT pt;
+ 
+@@ -768,9 +778,16 @@
+     }
+     GetCursorPos( &pt );
+     if (dropdown_hwnd && IsWindowVisible( dropdown_hwnd )) GetWindowRect( dropdown_hwnd, &rect );
+-    if (!dropdown_open && pointer_at_top( owner, pt )) dropdown_open = TRUE;
+-    else if (dropdown_open && !PtInRect( &rect, pt ) && GetCapture() != dropdown_hwnd &&
+-             !(dropdown_shown < DROPDOWN_HEIGHT && pointer_at_top( owner, pt )))
++    if (!dropdown_open && !dropdown_shown)
++    {
++        GetMonitorInfoW( MonitorFromWindow( owner, MONITOR_DEFAULTTONEAREST ), &info );
++        /* the tab too is shown 1:1 */
++        if (!edge_handle.hwnd && edge_handle_create( &edge_handle, 0 ))
++            SetPropW( edge_handle.hwnd, SCALE_PROP, ULongToHandle( SCALE_UNSCALED ) );
++        pt = pointer_on_screen( owner, &info.rcMonitor, pt );
++        dropdown_open = edge_handle_poll( &edge_handle, owner, &info.rcMonitor, 1, pt );
++    }
++    else if (dropdown_open && dropdown_shown == DROPDOWN_HEIGHT && !PtInRect( &rect, pt ) && GetCapture() != dropdown_hwnd)
+         dropdown_open = FALSE;
+ 
+     if (dropdown_open && dropdown_shown < DROPDOWN_HEIGHT)
+diff --git a/include/Makefile.in b/include/Makefile.in
+--- a/include/Makefile.in
++++ b/include/Makefile.in
+@@ -1144,6 +1144,7 @@
+ 	wine/debug.h \
+ 	wine/default_gamerpic.h \
+ 	wine/dplaysp.h \
++	wine/edge_handle.h \
+ 	wine/epm.idl \
+ 	wine/exception.h \
+ 	wine/fil_data.idl \
+diff --git a/include/wine/edge_handle.h b/include/wine/edge_handle.h
+new file mode 100644
+--- /dev/null
++++ b/include/wine/edge_handle.h
+@@ -0,0 +1,190 @@
++/*
++ * The small tab at the top of the screen that brings a title bar down
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 3 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * An attribution must be kept, under section 7(b) of the GNU General
++ * Public License 3 (see NOTICE in wine-pogue): "Based on wine-pogue by
++ * Geoff Woollams, https://github.com/geoffwoollams/wine-pogue"
++ */
++
++#ifndef __WINE_EDGE_HANDLE_H
++#define __WINE_EDGE_HANDLE_H
++
++/* When the pointer rests at the very top edge a small tab shows in the middle of it, and the title bar comes when the
++ * pointer goes down onto the tab and stays there a moment.  A strategy game scrolls while the pointer is held at the
++ * edge: that alone never brings the bar, and the tab lets every click through.  A finger can't rest anywhere: it brings
++ * the bar as it lands on the edge.  The bars of Store apps, GDK games, DOS games and Windows 3.x programs ask
++ * edge_handle_poll on a timer; pogueoverlay's, over other games, has the same tab with what gamescope needs. */
++
++#define EDGE_REST_TIME    400     /* how long the pointer rests at the top before the tab comes */
++#define EDGE_OFFER_TIME  2500     /* how long the tab waits for a pointer that stays at the edge */
++#define EDGE_REACH_TIME  1000     /* and for one that left the edge, on its way to the tab or not */
++#define EDGE_TOUCH_TIME   250     /* how long the pointer is on the tab before the bar comes */
++#define EDGE_FINGER_ZONE    8     /* a finger this near the edge is on it */
++#define EDGE_HANDLE_WIDTH  96
++#define EDGE_HANDLE_HEIGHT 18
++#define EDGE_HANDLE_TOP     5     /* nearer the edge than this the pointer may be scrolling */
++
++/* a dark tab with a light arrow, seen on any picture; outside is what goes round it */
++static inline DWORD edge_handle_pixel( int x, int y, int width, int height, int line, DWORD outside )
++{
++    int side = min( x, width - 1 - x ), corner = min( side + height - 1 - y, height );
++    int off = abs( x - width / 2 ), tip = height * 2 / 3;
++
++    if (corner < height / 3) return outside;
++    if (off < height / 2 && y <= tip - off / 2 && y > tip - off / 2 - line) return 0xffffffff;
++    if (corner < height / 3 + 1 || !side || y == height - 1) return 0xff808080;
++    return 0xff202020;
++}
++
++#ifndef EDGE_HANDLE_PICTURE_ONLY
++
++struct edge_handle
++{
++    HWND      hwnd;
++    RECT      rect;             /* where the tab is, while it shows */
++    ULONGLONG until;            /* it shows until then (0: it doesn't) */
++    ULONGLONG rest_since;       /* the pointer is at the edge since then (0: it isn't) */
++    ULONGLONG touched_since;    /* and on the tab */
++    BOOL      done;             /* it has been offered: not again until the pointer leaves the edge */
++    BOOL      was_at_edge;
++    BOOL      known;            /* last and was_down are set */
++    BOOL      was_down;
++    POINT     last;
++};
++
++static inline BOOL edge_handle_create( struct edge_handle *handle, HWND owner )
++{
++    if (!handle->hwnd)
++        handle->hwnd = CreateWindowExW( WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
++                                        L"Static", L"", WS_POPUP, 0, 0, 1, 1, owner, NULL, NULL, NULL );
++    return handle->hwnd != 0;
++}
++
++static inline void edge_handle_draw( struct edge_handle *handle )
++{
++    BITMAPINFO info = { { sizeof(info.bmiHeader), EDGE_HANDLE_WIDTH, -EDGE_HANDLE_HEIGHT, 1, 32, BI_RGB } };
++    BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
++    POINT pos = { handle->rect.left, handle->rect.top }, origin = { 0, 0 };
++    SIZE size = { EDGE_HANDLE_WIDTH, EDGE_HANDLE_HEIGHT };
++    HDC hdc = CreateCompatibleDC( NULL );
++    HBITMAP bitmap;
++    HGDIOBJ old;
++    DWORD *bits;
++    int x, y;
++
++    if ((bitmap = CreateDIBSection( hdc, &info, DIB_RGB_COLORS, (void **)&bits, NULL, 0 )))
++    {
++        old = SelectObject( hdc, bitmap );
++        for (y = 0; y < EDGE_HANDLE_HEIGHT; y++)
++            for (x = 0; x < EDGE_HANDLE_WIDTH; x++)
++                bits[y * EDGE_HANDLE_WIDTH + x] = edge_handle_pixel( x, y, EDGE_HANDLE_WIDTH, EDGE_HANDLE_HEIGHT, 2, 0 );
++        UpdateLayeredWindow( handle->hwnd, NULL, &pos, &size, hdc, &origin, 0, &blend, ULW_ALPHA );
++        SelectObject( hdc, old );
++        DeleteObject( bitmap );
++    }
++    DeleteDC( hdc );
++}
++
++static inline void edge_handle_hide( struct edge_handle *handle )
++{
++    handle->rest_since = handle->touched_since = 0;
++    if (!handle->until) return;
++    handle->until = 0;
++    ShowWindow( handle->hwnd, SW_HIDE );
++}
++
++/* no timer is needed until the pointer is at the edge again */
++static inline BOOL edge_handle_idle( const struct edge_handle *handle )
++{
++    return !handle->until && !handle->rest_since && !handle->done;
++}
++
++/* The pointer is at pt over owner, which fills area (full screen, or a window's view), and there is no bar: whether it
++ * has asked for it.  zone is how much of the area's top counts as its edge: 1 at the top of a screen. */
++static inline BOOL edge_handle_poll( struct edge_handle *handle, HWND owner, const RECT *area, int zone, POINT pt )
++{
++    BOOL inside = pt.x > area->left && pt.x < area->right && pt.y >= area->top && pt.y < area->bottom;
++    BOOL at_edge = inside && pt.y < area->top + zone, back, down, landed;
++    ULONGLONG now = GetTickCount64();
++    CURSORINFO info = { sizeof(info) };
++    RECT rect;
++    int left;
++
++    down = ((GetAsyncKeyState( VK_LBUTTON ) | GetAsyncKeyState( VK_RBUTTON ) | GetAsyncKeyState( VK_MBUTTON )) & 0x8000) != 0;
++    rect = handle->rect;
++    rect.top += max( EDGE_HANDLE_TOP, zone );
++    /* a finger is there all at once, its button down; a mouse gets there first */
++    landed = handle->known && down && !handle->was_down && inside &&
++             ((pt.y < area->top + EDGE_FINGER_ZONE && handle->last.y >= area->top + 2 * EDGE_FINGER_ZONE) ||
++              (handle->until && PtInRect( &rect, pt ) && !PtInRect( &handle->rect, handle->last )));
++    back = at_edge && !handle->was_at_edge;
++    handle->was_at_edge = at_edge;
++    handle->known = TRUE;
++    handle->was_down = down;
++    handle->last = pt;
++
++    if (!at_edge)
++    {
++        handle->rest_since = 0;
++        handle->done = FALSE;
++    }
++    /* the game holds the pointer, to look around with it */
++    if (GetPropW( owner, L"__wine_cursor_confined" )) landed = FALSE, down = TRUE;
++    if (landed)
++    {
++        edge_handle_hide( handle );
++        return TRUE;
++    }
++    if (handle->until)
++    {
++        /* a click is the game's, and tells that the player is playing */
++        if (now >= handle->until || down)
++        {
++            edge_handle_hide( handle );
++            return FALSE;
++        }
++        if (PtInRect( &rect, pt ))
++        {
++            if (!handle->touched_since) handle->touched_since = now;
++            handle->until = now + EDGE_REACH_TIME;
++            if (now - handle->touched_since < EDGE_TOUCH_TIME) return FALSE;
++            edge_handle_hide( handle );
++            return TRUE;
++        }
++        handle->touched_since = 0;
++        if (!at_edge) handle->until = min( handle->until, now + EDGE_REACH_TIME );
++        else if (back) handle->until = now + EDGE_OFFER_TIME;
++        return FALSE;
++    }
++    if (!at_edge || handle->done || down)
++    {
++        handle->rest_since = 0;
++        return FALSE;
++    }
++    if (!handle->rest_since) handle->rest_since = now;
++    if (now - handle->rest_since < EDGE_REST_TIME || !edge_handle_create( handle, owner )) return FALSE;
++
++    /* in the middle, or where the pointer is when it can't be seen */
++    left = (area->left + area->right - EDGE_HANDLE_WIDTH) / 2;
++    if (GetCursorInfo( &info ) && (!(info.flags & CURSOR_SHOWING) || !info.hCursor))
++        left = max( area->left, min( pt.x - EDGE_HANDLE_WIDTH / 2, area->right - EDGE_HANDLE_WIDTH ) );
++    SetRect( &handle->rect, left, area->top, left + EDGE_HANDLE_WIDTH, area->top + EDGE_HANDLE_HEIGHT );
++    handle->done = TRUE;
++    handle->until = now + EDGE_OFFER_TIME;
++    edge_handle_draw( handle );
++    SetWindowPos( handle->hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW );
++    return FALSE;
++}
++
++#endif /* EDGE_HANDLE_PICTURE_ONLY */
++#endif /* __WINE_EDGE_HANDLE_H */
+diff --git a/programs/pogueoverlay/titlebar.c b/programs/pogueoverlay/titlebar.c
+--- a/programs/pogueoverlay/titlebar.c
++++ b/programs/pogueoverlay/titlebar.c
+@@ -42,6 +42,8 @@
+ #include "winuser.h"
+ #include "winreg.h"
+ #include "wine/debug.h"
++#define EDGE_HANDLE_PICTURE_ONLY
++#include "wine/edge_handle.h"
+ #include "pogueoverlay.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(pogueoverlay);
+@@ -51,13 +53,6 @@
+ #define TICK_AWAY    250     /* no full screen game in front */
+ #define TICK_WATCH    50
+ #define TICK_SLIDE    15
+-#define REST_TIME    400     /* how long the pointer rests at the top before the handle comes */
+-#define OFFER_TIME  2500     /* how long the handle waits for a pointer that stays at the edge */
+-#define REACH_TIME  1000     /* and for one that left the edge, on its way to the handle or not */
+-#define TOUCH_TIME   250     /* how long the pointer is on the handle before the bar comes */
+-#define HANDLE_WIDTH  96
+-#define HANDLE_HEIGHT 18
+-#define HANDLE_TOP     5     /* nearer the edge than this the pointer may be scrolling */
+ #define LINGER_TIME  750     /* how long the bar stays after the pointer leaves it (not in gamescope) */
+ #define SLIDE_STEPS    4
+ 
+@@ -67,6 +62,7 @@
+ static HWND handle_hwnd;
+ static ULONGLONG handle_until;        /* the handle shows until then (0: it doesn't) */
+ static ULONGLONG touched_since;       /* the pointer is on the handle since then (0: it isn't) */
++static BOOL was_at_edge;
+ static BOOL edge_done;                /* the handle has been offered: not again until the pointer leaves the edge */
+ static RECT bar_monitor;
+ static DWORD bar_tick, bar_seen;      /* the timer's interval; when the pointer was last over the bar */
+@@ -371,24 +367,12 @@
+ 
+ static RECT get_handle_rect(void)
+ {
+-    int width = scaled( HANDLE_WIDTH ), left = (bar_monitor.left + bar_monitor.right - width) / 2;
+-    RECT rect = { left, bar_monitor.top, left + width, bar_monitor.top + scaled( HANDLE_HEIGHT ) };
++    int width = scaled( EDGE_HANDLE_WIDTH ), left = (bar_monitor.left + bar_monitor.right - width) / 2;
++    RECT rect = { left, bar_monitor.top, left + width, bar_monitor.top + scaled( EDGE_HANDLE_HEIGHT ) };
+ 
+     return rect;
+ }
+ 
+-/* a dark tab with a light arrow, seen on any picture.  The rest of the window is cut out, but in gamescope */
+-static DWORD handle_pixel( int x, int y, int width, int height )
+-{
+-    int corner = min( min( x, width - 1 - x ) + height - 1 - y, height ), line = max( scaled( 2 ), 2 );
+-    int off = abs( x - width / 2 ), tip = height * 2 / 3;
+-
+-    if (corner < height / 3) return bar_overlay ? 0x01000000 : 0;
+-    if (off < height / 2 && y <= tip - off / 2 && y > tip - off / 2 - line) return 0xffffffff;
+-    if (corner < height / 3 + 1 || !x || x == width - 1 || y == height - 1) return 0xff808080;
+-    return 0xff202020;
+-}
+-
+ static void draw_handle( BYTE opacity )
+ {
+     RECT rect = get_handle_rect(), window = bar_overlay ? bar_monitor : rect;
+@@ -409,7 +393,8 @@
+         for (x = 0; x < width * height; x++) bits[x] = 0x01000000;
+         for (y = rect.top; y < rect.bottom; y++)
+             for (x = rect.left; x < rect.right; x++)
+-                bits[y * width + x] = handle_pixel( x - rect.left, y - rect.top, rect.right - rect.left, rect.bottom - rect.top );
++                bits[y * width + x] = edge_handle_pixel( x - rect.left, y - rect.top, rect.right - rect.left, rect.bottom - rect.top,
++                                                         max( scaled( 2 ), 2 ), bar_overlay ? 0x01000000 : 0 );
+         UpdateLayeredWindow( handle_hwnd, NULL, &pos, &size, hdc, &origin, 0, &blend, ULW_ALPHA );
+         SelectObject( hdc, old );
+         DeleteObject( bitmap );
+@@ -436,11 +421,13 @@
+ static BOOL watch_pointer( HWND game, POINT pt )
+ {
+     ULONGLONG now = GetTickCount64();
+-    BOOL at_edge = pt.y == bar_monitor.top && pt.x >= bar_monitor.left && pt.x < bar_monitor.right;
++    BOOL at_edge = pt.y == bar_monitor.top && pt.x >= bar_monitor.left && pt.x < bar_monitor.right, back;
+     RECT rect;
+ 
+     /* gamescope puts the pointer into the corner when the window that has it changes, as after the menu */
+     if (bar_overlay && pt.x == bar_monitor.left) at_edge = FALSE;
++    back = at_edge && !was_at_edge;
++    was_at_edge = at_edge;
+ 
+     if (!at_edge)
+     {
+@@ -452,7 +439,7 @@
+     if (handle_until)
+     {
+         rect = get_handle_rect();
+-        rect.top += scaled( HANDLE_TOP );
++        rect.top += scaled( EDGE_HANDLE_TOP );
+         /* a click is the game's, and tells that the player is playing */
+         if (now >= handle_until || !is_pointer_free( game ))
+         {
+@@ -462,11 +449,12 @@
+         if (PtInRect( &rect, pt ))
+         {
+             if (!touched_since) touched_since = now;
+-            handle_until = now + REACH_TIME;
+-            return now - touched_since >= TOUCH_TIME;
++            handle_until = now + EDGE_REACH_TIME;
++            return now - touched_since >= EDGE_TOUCH_TIME;
+         }
+         touched_since = 0;
+-        if (!at_edge) handle_until = min( handle_until, now + REACH_TIME );
++        if (!at_edge) handle_until = min( handle_until, now + EDGE_REACH_TIME );
++        else if (back) handle_until = now + EDGE_OFFER_TIME;
+         return FALSE;
+     }
+     if (!at_edge || edge_done || !pointer_away || game == refused_game || !is_pointer_free( game ))
+@@ -475,7 +463,7 @@
+         return FALSE;
+     }
+     if (!rest_since) rest_since = now;
+-    if (now - rest_since < REST_TIME) return FALSE;
++    if (now - rest_since < EDGE_REST_TIME) return FALSE;
+     if (!prepare_bar( game ))
+     {
+         TRACE( "no title bar over %p\n", game );
+@@ -484,7 +472,7 @@
+     }
+     TRACE( "handle over %p, pointer at %s\n", game, wine_dbgstr_point( &pt ) );
+     edge_done = TRUE;
+-    handle_until = now + OFFER_TIME;
++    handle_until = now + EDGE_OFFER_TIME;
+     show_handle();
+     return FALSE;
+ }
+diff --git a/programs/winevdm/dosbox_window.c b/programs/winevdm/dosbox_window.c
+--- a/programs/winevdm/dosbox_window.c
++++ b/programs/winevdm/dosbox_window.c
+@@ -30,14 +30,15 @@
+ #include "wingdi.h"
+ #include "winuser.h"
+ #include "wine/debug.h"
++#include "wine/edge_handle.h"
+ #include "dosbox_window.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(winevdm);
+ 
+ /* wine-pogue's DOSBox-X (patches/dosbox-x/0001) draws inside another program's window: winevdm makes one with the
+  * title bar Windows 3.x programs get (user.exe16's titlebar.c): the game's name, then minimise, full screen and
+- * close, on a light bar, and a thin frame to resize it by.  Full screen fills the screen with the game, and moving
+- * the pointer to the top of the screen slides the bar down.  DOSBox-X is told where to draw in a file it reads
++ * close, on a light bar, and a thin frame to resize it by.  Full screen fills the screen with the game, and the bar
++ * slides down from the tab that shows when the pointer rests at the top of the screen (wine/edge_handle.h).  DOSBox-X is told where to draw in a file it reads
+  * (SDL_POGUE_EMBED_RECT: "x y w h" in the window, or "quit"), and asks for full screen (Alt+Enter) in another
+  * (SDL_POGUE_EMBED_REQUEST), which winevdm takes as a toggle: the bar's button changes it without DOSBox-X knowing.
+  * The same file asks for the in-game menu ("menu": Shift+Esc while DOSBox-X holds the keyboard, which the menu's own
+@@ -48,7 +49,6 @@
+ #define BAR_HEIGHT 32
+ #define FRAME 4                  /* the frame around the picture, which resizes the window */
+ #define BUTTON_WIDTH 46
+-#define DROPDOWN_ZONE 2          /* the pointer this close to the top of the screen brings the bar down */
+ enum { BAR_MENU, BAR_MINIMIZE, BAR_FULLSCREEN, BAR_CLOSE, BAR_NONE };
+ /* the in-game menu's button (three lines) comes first, for a touch screen; not when the game has no menu
+  * (WINE_OVERLAY=0) */
+@@ -56,6 +56,7 @@
+ #define BAR_BUTTONS (BAR_NONE - first_button)
+ 
+ static HWND host, dropdown;
++static struct edge_handle edge_handle;
+ static WCHAR rect_file[MAX_PATH], request_file[MAX_PATH], state_file[MAX_PATH];
+ /* DOSBox-X holds the mouse (and keyboard): SDL_POGUE_EMBED_STATE */
+ static BOOL mouse_held;
+@@ -258,6 +259,7 @@
+ 
+ static void dropdown_hide(void)
+ {
++    edge_handle_hide( &edge_handle );
+     drop_open = FALSE;
+     drop_shown = 0;
+     drop_hot = drop_pressed = BAR_NONE;
+@@ -479,19 +481,17 @@
+     HWND foreground = GetForegroundWindow();
+     RECT rect = { 0 };
+     POINT pt;
+-    BOOL at_top;
+ 
+     if (!fullscreen || IsIconic( host ) || (foreground && foreground != host && foreground != dropdown) || mouse_held)
+     {
+-        if (drop_shown) dropdown_hide();
++        if (drop_shown || edge_handle.until) dropdown_hide();
+         return;
+     }
+     GetCursorPos( &pt );
+     GetMonitorInfoW( MonitorFromWindow( host, MONITOR_DEFAULTTONEAREST ), &info );
+-    at_top = pt.x >= info.rcMonitor.left && pt.x < info.rcMonitor.right && pt.y < info.rcMonitor.top + DROPDOWN_ZONE;
+     if (dropdown && IsWindowVisible( dropdown )) GetWindowRect( dropdown, &rect );
+-    if (!drop_open && at_top) drop_open = TRUE;
+-    else if (drop_open && !PtInRect( &rect, pt ) && GetCapture() != dropdown && !(drop_shown < BAR_HEIGHT && at_top))
++    if (!drop_open && !drop_shown) drop_open = edge_handle_poll( &edge_handle, host, &info.rcMonitor, 1, pt );
++    else if (drop_open && drop_shown == BAR_HEIGHT && !PtInRect( &rect, pt ) && GetCapture() != dropdown)
+         drop_open = FALSE;
+ 
+     if (drop_open && drop_shown < BAR_HEIGHT) drop_shown = min( BAR_HEIGHT, drop_shown + BAR_HEIGHT / 4 );
