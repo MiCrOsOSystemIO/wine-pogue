@@ -439,6 +439,18 @@ static void check_members(void)
     transitions = (void *)1;
     IUIElement_get_Transitions(ui, &transitions);
     check(!transitions, "unless null was set");
+    {
+        IInspectable *grid = xaml_load(L"<Grid" NS L"/>", &hr);
+        IPanel *panel;
+
+        transitions = NULL;
+        IInspectable_QueryInterface(grid, &IID_IPanel, (void **)&panel);
+        IPanel_get_ChildrenTransitions(panel, &transitions);
+        check(transitions != NULL, "a Panel's ChildrenTransitions too");
+        if (transitions) IVector_Transition_Release(transitions);
+        IPanel_Release(panel);
+        IInspectable_Release(grid);
+    }
     IFrameworkElement_get_Triggers(fe, &triggers);
     if (triggers) IVector_TriggerBase_get_Size(triggers, &size);
     check(size == 1, "Triggers has the markup's EventTrigger, %u", size);

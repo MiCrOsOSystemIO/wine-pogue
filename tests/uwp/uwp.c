@@ -1777,7 +1777,8 @@ static void test_theme_transitions(void)
 
     panel = activate( L"Windows.UI.Xaml.Controls.Grid", &IID_IPanel );
     OK( IPanel_get_ChildrenTransitions( panel, &got ) );
-    CHECK( got == NULL );
+    CHECK( got != NULL && got != collection );   /* one to add to */
+    if (got) __FIVector_1_Windows__CUI__CXaml__CMedia__CAnimation__CTransition_Release( got );
     OK( IPanel_put_ChildrenTransitions( panel, collection ) );
     OK( IPanel_get_ChildrenTransitions( panel, &got ) );
     CHECK( got == collection );
