@@ -4,8 +4,8 @@
 # Run it with Wine: wine atomics.exe
 set -e
 NAME="${1:-atomics}"
-REPO=$(cd "$(dirname "$0")/../.." && pwd); mkdir -p "$REPO/build/armcpu"
-docker run --rm -u "$(id -u):$(id -g)" -v "$REPO/build:/build" -v "$REPO/tests/armcpu:/t:ro" wine-pogue-build \
+REPO=$(cd "$(dirname "$0")/../.." && pwd); BUILD="${UWP_BUILD_DIR:-$REPO/build}"; mkdir -p "$BUILD/armcpu"
+docker run --rm -u "$(id -u):$(id -g)" -v "$BUILD:/build" -v "$REPO/tests/armcpu:/t:ro" wine-pogue-build \
     clang -target armv7-windows-gnu -fuse-ld=lld --no-default-config -O2 -mfpu=neon-fp16 -nostdlib \
     -I/build/obj/wine/include -I/build/src/wine/include -I/build/src/wine/include/msvcrt -D_UCRT -D__WINESRC__ -Wl,-e,start -Wl,--subsystem,console \
     -o /build/armcpu/$NAME.exe /t/$NAME.c \
