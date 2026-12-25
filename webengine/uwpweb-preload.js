@@ -146,7 +146,7 @@ function world(bridge, start) {
       if (arguments.length < 2) throw new TypeError(`Failed to execute 'postMessageWithAdditionalObjects': 2 arguments required, but only ${arguments.length} present.`);
       const list = Array.from(objects), j = JSON.stringify(m);
       if (list.some(o => !(o instanceof File))) throw new DOMException("Failed to execute 'postMessageWithAdditionalObjects': an object is of a type that can't be sent.", 'DataCloneError');
-      bridge.tell('message', j === undefined ? 'null' : j, typeof m === 'string' ? m : null, list.map(f => bridge.pathOf(f)));
+      bridge.post(j === undefined ? 'null' : j, typeof m === 'string' ? m : null, list);
     },
     addEventListener(type, f, o) { target.addEventListener(type, f, o); },
     removeEventListener(type, f, o) { target.removeEventListener(type, f, o); },
@@ -257,7 +257,10 @@ function world(bridge, start) {
   };
 }
 
-const page = contextBridge.executeInMainWorld({ func: world, args: [{ sync, tell, ask, pathOf: f => webUtils.getPathForFile(f) }, start] });
+/* a message with files: their paths are found out here, where the page can't make any up */
+const post = (json, string, files) => tell('message', json, string, Array.from(files, f => webUtils.getPathForFile(f)));
+
+const page = contextBridge.executeInMainWorld({ func: world, args: [{ sync, tell, ask, post }, start] });
 
 /* the app's scripts for every new document, before the page's own */
 for (const script of start.scripts) webFrame.executeJavaScript(script, false, () => {}).catch(() => {});

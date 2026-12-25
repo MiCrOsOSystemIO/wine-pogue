@@ -142,9 +142,10 @@ let ending = false;
 async function end() {
   if (ending) return;
   ending = true;
+  const { sessions, copied } = require('./sessions.js');
+  await copied();       // a finished download on its way to where the app wants it
   setTimeout(() => process.kill(process.pid, 'SIGKILL'), 700).unref();
   for (const id of [...pages.keys()]) closePage(id);
-  const { sessions } = require('./sessions.js');
   for (const s of sessions) { try { s.flushStorageData(); await s.cookies.flushStore(); } catch (e) {} }
   await new Promise(done => setTimeout(done, 100));
   process.kill(process.pid, 'SIGKILL');   // app.exit() waits for services that aren't there

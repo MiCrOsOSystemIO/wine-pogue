@@ -138,6 +138,53 @@ function isRemote(url) {
   return true;
 }
 
+/* the web addresses that are the app itself: those its manifest lets use Windows' own objects (ApplicationContentUriRules
+ * with a WindowsRuntimeAccess) and its start page. Only their hosts count: "https://*.example.com/a/*" is all of example.com */
+let hosted = { folder: '', hosts: [] };
+function isHosted(url) {
+  if (hosted.folder !== app.package) {
+    hosted = { folder: app.package, hosts: [] };
+    let manifest = '';
+    try { manifest = fs.readFileSync(findFile(app.package, 'AppxManifest.xml'), 'utf8').replace(/<!--[^]*?-->/g, ''); } catch (e) {}
+    const add = match => hosted.hosts.push((/^[a-z*]+:\/\/(?:\*\.)?([^/:?#]*)/i.exec(match) || ['', '*'])[1].toLowerCase());
+    for (const [rule] of manifest.matchAll(/<(?:\w+:)?Rule\b[^>]*>/g)) {
+      const value = name => (new RegExp(`\\b${name}\\s*=\\s*["']([^"']*)`).exec(rule) || [])[1] || '';
+      if (/^include$/i.test(value('Type')) && !/^(?:none)?$/i.test(value('WindowsRuntimeAccess'))) add(value('Match'));
+    }
+    for (const [, page] of manifest.matchAll(/\bStartPage\s*=\s*["'](https?:[^"']*)/gi)) add(page);
+  }
+  const m = /^(?:blob:|filesystem:)?[a-z]+:\/\/([^/:?#]*)/i.exec(url), host = m ? m[1].toLowerCase() : '';
+  for (const p of pages.values()) if (p.maps && p.maps.has(host)) return true;     // a folder of the app's
+  return hosted.hosts.some(h => h.includes('*') || host === h || host.endsWith('.' + h));
+}
+
+/* whether a request comes from a page of the web, which gets no look at the app's data folders: the frame or one it
+ * is in is such a page (an empty or data: frame is as its parent); a navigation is judged by the frame around it */
+const isWeb = url => /^(?:blob:|filesystem:)?(?:https?|wss?|ftp):/i.test(url) && !isHosted(url);
+const ofWeb = frame => isWeb(frame.origin) || isWeb(frame.url);
+function fromWeb(details, ses) {
+  try {
+    let frame = details.resourceType === 'subFrame' ? details.frame && details.frame.parent : details.frame;
+    /* a worker's request says nothing of where it is from: refused when it can't be from a page of the app's own */
+    if (!frame) return isWeb(details.referrer || '') || ![...pages.values()].some(p => p.session === ses && p.contents && !ofWeb(p.contents.mainFrame));
+    for (; frame; frame = frame.parent) {
+      if (ofWeb(frame)) return true;
+      if (/^(?:ms-appx|ms-appdata|uwpweb-string|file)/i.test(frame.url)) return false;
+    }
+    return false;
+  } catch (e) { return true; }      // the frame is gone
+}
+
+/* copies still being written: the helper waits for them before it ends (main.js) */
+const copies = new Set();
+function copyFile(from, to) {
+  const copy = fs.promises.copyFile(from, to), done = () => copies.delete(copy);
+  copies.add(copy);
+  copy.then(done, done);
+  return copy;
+}
+const copied = () => Promise.allSettled([...copies]);
+
 function setup(ses) {
   if (sessions.has(ses)) return ses;
   sessions.add(ses);
@@ -176,6 +223,8 @@ function setup(ses) {
   ses.webRequest.onBeforeRequest((details, callback) => {
     if (wire.config.offline && isRemote(details.url)) { callback({ cancel: true }); return; }
     if (isBlocked(details.url)) { wire.log(0, `refused ${details.url}`); callback({ cancel: true }); return; }
+    /* a whole page is left alone: nothing of the old one stays to read it */
+    if (/^ms-appdata:/i.test(details.url) && details.resourceType !== 'mainFrame' && fromWeb(details, ses)) { wire.log(1, `refused to a web page: ${details.url}`); callback({ cancel: true }); return; }
     const page = pages.get(details.webContentsId);
     if (page && page.request) { page.request(details, callback); return; }
     callback({});
@@ -206,4 +255,4 @@ function setup(ses) {
 const open = folder => setup(folder ? session.fromPath(folder) : session.defaultSession);
 const openPrivate = name => setup(session.fromPartition(`private-${name}`));
 
-module.exports = { registerSchemes, ownSchemes, addString, findFile, fileAnswer, typeOf, sessions, pages, app, open, openPrivate, isBlocked, net };
+module.exports = { registerSchemes, ownSchemes, addString, findFile, fileAnswer, typeOf, sessions, pages, app, open, openPrivate, isBlocked, net, copyFile, copied };

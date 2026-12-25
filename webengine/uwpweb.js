@@ -358,18 +358,21 @@ class Page {
   pump() {
     if (!this.image || this.inflight >= 2 || this.channel.shared === -1) return;
     const { width, height } = this.image.getSize(), stride = width * 4;
-    const bitmap = this.image.toBitmap();
+    const image = this.image;
     let { x, y, width: dw, height: dh } = this.dirty;
     this.image = this.dirty = null;
-    if (bitmap.length < stride * height || !width || !height) return;
+    if (!width || !height) return;
     /* a picture of another size is drawn whole */
     if (width !== this.lastWidth || height !== this.lastHeight) { x = y = 0; dw = width; dh = height; this.lastWidth = width; this.lastHeight = height; }
     x = Math.max(0, x); y = Math.max(0, y);
     dw = Math.min(dw, width - x); dh = Math.min(dh, height - y);
     if (dw <= 0 || dh <= 0) return;
+    /* only the rows that changed are copied out of Chromium's picture */
+    const bitmap = (dh < height ? image.crop({ x: 0, y, width, height: dh }) : image).toBitmap();
+    if (bitmap.length !== stride * dh) return;
     const offset = this.slot * stride * height;
     if (offset + stride * height > (this.sharedSize || 0)) { this.sharedSize = 2 * stride * height; fs.ftruncateSync(this.channel.shared, this.sharedSize); }
-    for (let at = y * stride, end = (y + dh) * stride; at < end;) at += fs.writeSync(this.channel.shared, bitmap, at, end - at, offset + at);
+    for (let at = 0; at < bitmap.length;) at += fs.writeSync(this.channel.shared, bitmap, at, bitmap.length - at, offset + y * stride + at);
     this.slot ^= 1;
     this.inflight++;
     this.channel.post(E.FRAME, w => w.u32(offset).u32(width).u32(height).u32(x).u32(y).u32(dw).u32(dh));
@@ -600,7 +603,7 @@ class Page {
     item.pause();
     const id = ++this.lastDownload || (this.lastDownload = 1);
     /* where to is known only when the app has said so: it is written to a temporary place meanwhile */
-    const temp = path.join(require('electron').app.getPath('temp'), `pogueweb-${process.pid}-${id}`);
+    const temp = path.join(require('electron').app.getPath('temp'), `pogueweb-${process.pid}-${this.channel.id}-${id}`);
     item.setSavePath(temp);
     /* a small one may be here before the app has answered */
     const ended = new Promise(done => item.once('done', (e, how) => done(how)));
@@ -616,9 +619,11 @@ class Page {
       item.on('updated', () => state(0, target));
       if (item.getState() === 'progressing') item.resume();
       let how = await ended;
-      if (how === 'completed') { try { fs.copyFileSync(temp, target); } catch (err) { this.channel.log(2, err.message); how = 'interrupted'; } }
+      /* asked now: the item may be gone by the time a large file is copied */
+      const got = item.getReceivedBytes(), total = item.getTotalBytes();
+      if (how === 'completed') { try { await sessions.copyFile(temp, target); } catch (err) { this.channel.log(2, err.message); how = 'interrupted'; } }
       fs.rmSync(temp, { force: true });
-      state(how === 'completed' ? 1 : 2, target);
+      this.channel.post(E.DOWNLOAD_STATE, w => w.u32(id).f64(got).f64(total).u32(how === 'completed' ? 1 : 2).str(target));
     });
   }
 
