@@ -1,0 +1,60 @@
+Subject: windows.applicationmodel: Long texts in a manifest are cut with their end in place.
+
+A name, path or description longer than its buffer was left without an end, and what followed was read as part of it.
+
+diff --git a/dlls/windows.applicationmodel/package.c b/dlls/windows.applicationmodel/package.c
+--- a/dlls/windows.applicationmodel/package.c
++++ b/dlls/windows.applicationmodel/package.c
+@@ -742,7 +742,8 @@
+         p += strlen( open_tag );
+         *e = 0;
+         /* TODO: XML entities and ms-resource: references (resources.pri) */
+-        if (strncmp( p, "ms-resource:", 12 )) MultiByteToWideChar( CP_UTF8, 0, p, -1, buffer, ARRAY_SIZE(buffer) );
++        if (strncmp( p, "ms-resource:", 12 ) && !MultiByteToWideChar( CP_UTF8, 0, p, -1, buffer, ARRAY_SIZE(buffer) ))
++            buffer[ARRAY_SIZE(buffer) - 1] = 0;   /* too long: cut */
+     }
+     free( data );
+     return WindowsCreateString( buffer, wcslen( buffer ), value );
+@@ -771,7 +772,8 @@
+             {
+                 len = end - a;
+                 *end = 0;
+-                if (len) MultiByteToWideChar( CP_UTF8, 0, a, -1, buffer, ARRAY_SIZE(buffer) );
++                if (len && !MultiByteToWideChar( CP_UTF8, 0, a, -1, buffer, ARRAY_SIZE(buffer) ))
++                    buffer[ARRAY_SIZE(buffer) - 1] = 0;
+             }
+         }
+     }
+@@ -887,7 +889,8 @@
+         *e = 0;
+         wcscpy( exe, path );
+         wcscat( exe, L"\\" );
+-        MultiByteToWideChar( CP_UTF8, 0, p + 12, -1, exe + wcslen( exe ), MAX_PATH - wcslen( exe ) );
++        if (!MultiByteToWideChar( CP_UTF8, 0, p + 12, -1, exe + wcslen( exe ), MAX_PATH - wcslen( exe ) ))
++            exe[ARRAY_SIZE(exe) - 1] = 0;
+         intact = GetFileAttributesW( exe ) != INVALID_FILE_ATTRIBUTES;
+     }
+     free( data );
+@@ -942,7 +945,8 @@
+         if ((p = strstr( data, "<Logo>" )) && (e = strstr( p, "</Logo>" )))
+         {
+             *e = 0;
+-            MultiByteToWideChar( CP_UTF8, 0, p + 6, -1, buffer, ARRAY_SIZE(buffer) );
++            if (!MultiByteToWideChar( CP_UTF8, 0, p + 6, -1, buffer, ARRAY_SIZE(buffer) ))
++                buffer[ARRAY_SIZE(buffer) - 1] = 0;
+         }
+         free( data );
+     }
+@@ -1152,7 +1156,11 @@
+         *e = 0;
+         wcscat( path, L"\\" );
+         len = wcslen( path );
+-        MultiByteToWideChar( CP_UTF8, 0, p + 6, -1, path + len, size - len );
++        if (!MultiByteToWideChar( CP_UTF8, 0, p + 6, -1, path + len, size - len ))
++        {
++            free( data );
++            return FALSE;
++        }
+         for (slash = path; *slash; slash++) if (*slash == '/') *slash = '\\';
+         if (GetFileAttributesW( path ) != INVALID_FILE_ATTRIBUTES) found = TRUE;
+         else if ((dot = wcsrchr( path, '.' )) && wcslen( path ) + 9 < ARRAY_SIZE(pattern))

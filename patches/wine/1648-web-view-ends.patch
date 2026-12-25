@@ -1,0 +1,234 @@
+Subject: uwpweb: Frames, values and the end of a web view are checked.
+
+A frame is only copied into a picture of its own size, also when there was no memory for a new one, and its position
+is checked without overflow. Lists of values from a page have a limit to their depth, and a property isn't set without
+a value. The objects an app gave to a page are released when the view is closed, not when the page's last function is
+gone, which could be never.
+
+An app started again at once waits a moment for its browser profile, which its last run may still hold, before it takes
+an empty one. HTML on the clipboard needn't end in a zero, and answers are read into buffers that double.
+
+diff --git a/dlls/uwpweb/engine.c b/dlls/uwpweb/engine.c
+--- a/dlls/uwpweb/engine.c
++++ b/dlls/uwpweb/engine.c
+@@ -453,7 +453,9 @@
+     VariantClear( &v );
+ }
+ 
+-static void get_variant( struct uwpweb *web, struct webengine_reader *r, VARIANT *v )
++#define MAX_LIST_DEPTH 256
++
++static void get_variant( struct uwpweb *web, struct webengine_reader *r, VARIANT *v, UINT32 depth )
+ {
+     struct js_object *js;
+     ULARGE_INTEGER t;
+@@ -503,13 +505,18 @@
+     case V_LIST:
+         count = webengine_get_u32( r );
+         if (count > (UINT32)(r->end - r->p)) break;
++        if (depth >= MAX_LIST_DEPTH)
++        {
++            r->p = r->end;   /* lists in lists without end: nothing more is read */
++            break;
++        }
+         V_VT(v) = VT_ARRAY | VT_VARIANT;
+         V_ARRAY(v) = SafeArrayCreateVector( VT_VARIANT, 0, count );
+         for (i = 0; i < count; i++)
+         {
+             LONG index = i;
+             VARIANT item;
+-            get_variant( web, r, &item );
++            get_variant( web, r, &item, depth + 1 );
+             if (V_ARRAY(v)) SafeArrayPutElement( V_ARRAY(v), &index, &item );
+             VariantClear( &item );
+         }
+@@ -549,7 +556,7 @@
+     for (i = 0; i < count; i++) put_variant( js->web, &w, &params->rgvarg[count - 1 - i] );
+     if (op == OP_RELEASE) return post( js->web, M_JS_OBJECT, &w );
+     hr = call( js->web, M_JS_OBJECT, &w, CALL_TIMEOUT, &data, &r );
+-    if (hr == S_OK && result) get_variant( js->web, &r, result );
++    if (hr == S_OK && result) get_variant( js->web, &r, result, 0 );
+     else if (hr == E_FAIL) hr = DISP_E_EXCEPTION;
+     webengine_free( data );
+     return hr;
+@@ -662,7 +669,7 @@
+     IDispatch_AddRef( object );
+     if (count && count < 256 && (args = calloc( count, sizeof(*args) )))
+     {
+-        for (i = 0; i < count; i++) get_variant( web, r, &args[count - 1 - i] );
++        for (i = 0; i < count; i++) get_variant( web, r, &args[count - 1 - i], 0 );
+         params.rgvarg = args;
+         params.cArgs = count;
+     }
+@@ -682,7 +689,8 @@
+     {
+         params.rgdispidNamedArgs = &put_id;
+         params.cNamedArgs = 1;
+-        hr = IDispatch_Invoke( object, dispid, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYPUT, &params, NULL, &excep, NULL );
++        if (!params.cArgs) hr = DISP_E_BADPARAMCOUNT;
++        else hr = IDispatch_Invoke( object, dispid, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYPUT, &params, NULL, &excep, NULL );
+     }
+     else hr = IDispatch_Invoke( object, dispid, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD, &params, &result, &excep, NULL );
+     TRACE( "%u %s: %#lx.\n", op, debugstr_w(name), hr );
+@@ -734,16 +742,29 @@
+     BYTE body[1];
+ };
+ 
++/* room for 64 KB more after size bytes; it doubles, so that a large file isn't copied for each 64 KB */
++static BOOL make_room( BYTE **data, UINT32 *capacity, UINT32 size )
++{
++    UINT32 grown = *capacity ? *capacity * 2 : 65536;
++    BYTE *p;
++
++    if (*capacity - size >= 65536) return TRUE;
++    if (grown <= *capacity || !(p = realloc( *data, grown ))) return FALSE;
++    *data = p;
++    *capacity = grown;
++    return TRUE;
++}
++
+ static BYTE *read_response( HINTERNET request, DWORD *size )
+ {
+-    BYTE *data = NULL, *p;
++    BYTE *data = NULL;
++    UINT32 capacity = 0;
+     DWORD read;
+ 
+     *size = 0;
+     for (;;)
+     {
+-        if (!(p = realloc( data, *size + 65536 ))) break;
+-        data = p;
++        if (!make_room( &data, &capacity, *size )) break;
+         if (!WinHttpReadData( request, data + *size, 65536, &read ) || !read) break;
+         *size += read;
+     }
+@@ -845,7 +866,8 @@
+     }
+     if (hr == S_OK)
+     {
+-        BYTE *data = NULL, *p;
++        BYTE *data = NULL;
++        UINT32 capacity = 0;
+         ULONG total = 0, read;
+         LARGE_INTEGER zero = { { 0 } };
+ 
+@@ -854,8 +876,7 @@
+             IStream_Seek( req.stream, zero, STREAM_SEEK_SET, NULL );
+             for (;;)
+             {
+-                if (!(p = realloc( data, total + 65536 ))) break;
+-                data = p;
++                if (!make_room( &data, &capacity, total )) break;
+                 read = 0;
+                 if (FAILED(IStream_Read( req.stream, data + total, 65536, &read )) || !read) break;
+                 total += read;
+@@ -1118,7 +1139,7 @@
+ {
+     WCHAR *text = NULL, *html = NULL, *data;
+     HANDLE handle;
+-    char *p, *start, *end;
++    char *p, *copy = NULL, *start, *end;
+     int len, i;
+ 
+     for (i = 0; i < 5 && !OpenClipboard( NULL ); i++) Sleep( 10 );
+@@ -1131,12 +1152,19 @@
+         }
+         if ((handle = GetClipboardData( RegisterClipboardFormatW( L"HTML Format" ) )) && (p = GlobalLock( handle )))
+         {
+-            if ((start = strstr( p, "<!--StartFragment-->" )) && (end = strstr( start, "<!--EndFragment-->" )))
++            /* another program's: it may have no 0 at its end */
++            if ((copy = malloc( GlobalSize( handle ) + 1 )))
++            {
++                memcpy( copy, p, GlobalSize( handle ) );
++                copy[GlobalSize( handle )] = 0;
++            }
++            if (copy && (start = strstr( copy, "<!--StartFragment-->" )) && (end = strstr( start, "<!--EndFragment-->" )))
+             {
+                 start += 20;
+                 len = MultiByteToWideChar( CP_UTF8, 0, start, end - start, NULL, 0 );
+                 if ((html = calloc( len + 1, sizeof(WCHAR) ))) MultiByteToWideChar( CP_UTF8, 0, start, end - start, html, len );
+             }
++            free( copy );
+             GlobalUnlock( handle );
+         }
+         CloseClipboard();
+@@ -1504,7 +1532,8 @@
+     UINT32 x = webengine_get_u32( r ), y = webengine_get_u32( r ), w = webengine_get_u32( r ), h = webengine_get_u32( r );
+     RECT rect = { x, y, x + w, y + h };
+ 
+-    if (!width || !height || width > 16384 || height > 16384 || x + w > width || y + h > height)
++    if (!width || !height || width > 16384 || height > 16384 ||
++        x > width || w > width - x || y > height || h > height - y)
+     {
+         ERR( "%u,%u %ux%u of %ux%u.\n", x, y, w, h, width, height );
+         post( web, M_FRAME_DONE, NULL );
+@@ -1530,7 +1559,8 @@
+             web->height = height;
+         }
+     }
+-    if (web->bits && web->page)
++    /* no memory for a picture of this size: the old one stays */
++    if (web->bits && web->page && width == web->width && height == web->height)
+     {
+         GdiFlush();
+         webengine_read_shared( web->page, offset + (UINT64)y * width * 4, web->bits + (SIZE_T)y * width * 4, h * width * 4 );
+@@ -2665,6 +2695,9 @@
+ void WINAPI uwpweb_destroy( struct uwpweb *web )
+ {
+     struct webengine_page *page;
++    struct host_name *host, *host2;
++    struct host_ref *ref, *ref2;
++    struct list hosts, refs;
+ 
+     if (!web || web->destroyed) return;
+     web->destroyed = TRUE;
+@@ -2675,6 +2708,20 @@
+     web->page = NULL;
+     LeaveCriticalSection( &web->cs );
+     webengine_close( page );
++    /* the app's objects go now: one may hold a function of the page, which holds this view */
++    list_init( &hosts );
++    list_init( &refs );
++    EnterCriticalSection( &web->cs );
++    list_move_tail( &hosts, &web->hosts );
++    list_move_tail( &refs, &web->refs );
++    LeaveCriticalSection( &web->cs );
++    LIST_FOR_EACH_ENTRY_SAFE( host, host2, &hosts, struct host_name, entry )
++    {
++        IDispatch_Release( host->object );
++        free( host->name );
++        free( host );
++    }
++    LIST_FOR_EACH_ENTRY_SAFE( ref, ref2, &refs, struct host_ref, entry ) { IDispatch_Release( ref->object ); free( ref ); }
+     if (web->hwnd) ShowWindowAsync( web->hwnd, SW_HIDE );
+     PostMessageW( window_host, WM_WEB_DESTROY, 0, (LPARAM)web );   /* its reference goes with it */
+ }
+diff --git a/dlls/pogueweb/unixlib.c b/dlls/pogueweb/unixlib.c
+--- a/dlls/pogueweb/unixlib.c
++++ b/dlls/pogueweb/unixlib.c
+@@ -338,7 +338,7 @@
+ static int lock_profile( const char *wanted, char *profile, size_t size )
+ {
+     char path[1200];
+-    int i, fd;
++    int i, fd, tries;
+ 
+     for (i = 1; i < 10; i++)
+     {
+@@ -347,7 +347,14 @@
+         mkdir( profile, 0700 );
+         snprintf( path, sizeof(path), "%s/.lock", profile );
+         if ((fd = open( path, O_RDWR | O_CREAT | O_CLOEXEC, 0600 )) == -1) continue;
+-        if (!flock( fd, LOCK_EX | LOCK_NB )) return fd;
++        /* an app started again at once finds the engine of its last run still ending: it is given a moment, as the
++         * next folder is empty */
++        for (tries = i == 1 ? 30 : 0; ; tries--)
++        {
++            if (!flock( fd, LOCK_EX | LOCK_NB )) return fd;
++            if (tries <= 0 || errno != EWOULDBLOCK) break;
++            usleep( 50000 );
++        }
+         close( fd );
+     }
+     return -1;

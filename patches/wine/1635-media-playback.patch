@@ -1,0 +1,1220 @@
+Subject: windows.media: Subtitles, recorders and audio graphs.
+
+Boxes larger than what holds them, or inside each other without end, are left alone, and a sample table lists no more
+than the file can hold. A recorder that takes long to finish its file is freed after that, not while it writes. An audio
+graph sleeps until there is room for its next part, where it looked every 2 ms, and one started again as it stops plays
+on. Leftover counters for live streams, which read pictures back from the graphics card, are gone.
+
+diff --git a/dlls/windows.media.playback.mediaplayer/timedtext.c b/dlls/windows.media.playback.mediaplayer/timedtext.c
+--- a/dlls/windows.media.playback.mediaplayer/timedtext.c
++++ b/dlls/windows.media.playback.mediaplayer/timedtext.c
+@@ -1958,7 +1958,7 @@
+     LARGE_INTEGER pos;
+     DWORD done;
+ 
+-    if (offset + size > r->size) return FALSE;
++    if (offset > r->size || size > r->size - offset) return FALSE;
+     if (size > sizeof(r->cache) / 2)
+     {
+         pos.QuadPart = offset;
+@@ -2078,13 +2078,17 @@
+     BOOL co64;
+ };
+ 
++/* how deep boxes and EBML elements are followed: real files stay well below */
++#define MAX_BOX_DEPTH 16
++
+ static void mp4_walk( struct reader *r, UINT64 start, UINT64 end, struct mp4_track *track,
+-                      void (*found)( struct reader *, struct mp4_track *, void * ), void *context )
++                      UINT32 depth, void (*found)( struct reader *, struct mp4_track *, void * ), void *context )
+ {
+     BYTE header[16], data[32];
+     UINT64 pos = start, size, body;
+     UINT32 type;
+ 
++    if (depth > MAX_BOX_DEPTH) return;
+     while (pos + 8 <= end && read_at( r, pos, header, 8 ))
+     {
+         size = be32( header );
+@@ -2097,7 +2101,7 @@
+             body += 8;
+         }
+         else if (!size) size = end - pos;
+-        if (size < body - pos || pos + size > end) break;
++        if (size < body - pos || size > end - pos) break;
+ 
+         switch (type)
+         {
+@@ -2105,12 +2109,12 @@
+         case 0x6d646961: /* mdia */
+         case 0x6d696e66: /* minf */
+         case 0x7374626c: /* stbl */
+-            mp4_walk( r, body, pos + size, track, found, context );
++            mp4_walk( r, body, pos + size, track, depth + 1, found, context );
+             break;
+         case 0x7472616b: /* trak */
+         {
+             struct mp4_track t = {0};
+-            mp4_walk( r, body, pos + size, &t, found, context );
++            mp4_walk( r, body, pos + size, &t, depth + 1, found, context );
+             if (t.text && t.timescale && t.stts && t.stsc && t.stsz && t.stco) found( r, &t, context );
+             break;
+         }
+@@ -2165,7 +2169,8 @@
+     if (!stts || !stsc || !stsz || !stco || t->stsz_size < 12 || t->stco_size < 8 || t->stsc_size < 8 || t->stts_size < 8)
+         goto done;
+     fixed = be32( stsz + 4 );
+-    samples = min( be32( stsz + 8 ), fixed ? ~0u : (t->stsz_size - 12) / 4 );
++    /* no more samples than the table lists, or, all being one size, than the file holds */
++    samples = min( be32( stsz + 8 ), fixed ? r->size / fixed : (t->stsz_size - 12) / 4 );
+     chunks = min( be32( stco + 4 ), (t->stco_size - 8) / (t->co64 ? 8 : 4) );
+     sc_entries = min( be32( stsc + 4 ), (t->stsc_size - 8) / 12 );
+     tt_entries = min( be32( stts + 4 ), (t->stts_size - 8) / 8 );
+@@ -2297,6 +2302,7 @@
+ {
+     UINT64 id, size, body;
+ 
++    if (depth > MAX_BOX_DEPTH) return;
+     while (pos < end && ebml_vint( m->r, &pos, &id, TRUE ) && ebml_vint( m->r, &pos, &size, FALSE ))
+     {
+         body = pos;
+@@ -2379,7 +2385,7 @@
+     if (read_at( r, 0, magic, 8 ))
+     {
+         if (!memcmp( magic + 4, "ftyp", 4 ) || !memcmp( magic + 4, "moov", 4 ))
+-            mp4_walk( r, 0, r->size, NULL, mp4_found, &list );
++            mp4_walk( r, 0, r->size, NULL, 0, mp4_found, &list );
+         else if (be32( magic ) == 0x1a45dfa3)
+         {
+             struct mkv *m = calloc( 1, sizeof(*m) );
+diff --git a/dlls/windows.media.playback.mediaplayer/video.c b/dlls/windows.media.playback.mediaplayer/video.c
+--- a/dlls/windows.media.playback.mediaplayer/video.c
++++ b/dlls/windows.media.playback.mediaplayer/video.c
+@@ -121,10 +121,17 @@
+     return FALSE;
+ }
+ 
++/* where in the source, in 16.16 fixed point, position i of a destination line or column falls */
++static UINT64 scale_position( UINT32 i, UINT32 src_size, UINT32 dst_size )
++{
++    return dst_size > 1 && src_size > 1 ? ((UINT64)i * (src_size - 1) << 16) / (dst_size - 1) : 0;
++}
++
+ /* bilinear scaling of BGRA pictures, in 16.16 fixed point */
+ static void scale_bgra( const BYTE *src, UINT32 sw, UINT32 sh, UINT32 sstride, BYTE *dst, UINT32 dw, UINT32 dh, UINT32 dstride )
+ {
+     UINT32 x, y, i;
++    UINT64 *columns;
+ 
+     if (!sw || !sh || !dw || !dh) return;
+     if (sw == dw && sh == dh)
+@@ -132,16 +139,20 @@
+         for (y = 0; y < dh; y++) memcpy( dst + y * dstride, src + y * sstride, dw * 4 );
+         return;
+     }
++    /* the columns are the same on every line */
++    if ((columns = malloc( dw * sizeof(*columns) )))
++        for (x = 0; x < dw; x++) columns[x] = scale_position( x, sw, dw );
++
+     for (y = 0; y < dh; y++)
+     {
+-        UINT64 fy = dh > 1 && sh > 1 ? ((UINT64)y * (sh - 1) << 16) / (dh - 1) : 0;
++        UINT64 fy = scale_position( y, sh, dh );
+         UINT32 y0 = fy >> 16, y1 = min( y0 + 1, sh - 1 ), wy = fy & 0xffff;
+         const BYTE *r0 = src + y0 * sstride, *r1 = src + y1 * sstride;
+         BYTE *out = dst + y * dstride;
+ 
+         for (x = 0; x < dw; x++)
+         {
+-            UINT64 fx = dw > 1 && sw > 1 ? ((UINT64)x * (sw - 1) << 16) / (dw - 1) : 0;
++            UINT64 fx = columns ? columns[x] : scale_position( x, sw, dw );
+             UINT32 x0 = fx >> 16, x1 = min( x0 + 1, sw - 1 ), wx = fx & 0xffff;
+             for (i = 0; i < 4; i++)
+             {
+@@ -151,6 +162,7 @@
+             }
+         }
+     }
++    free( columns );
+ }
+ 
+ /* copies the newest frame, scaled to width x height, or fitted inside it with black bars */
+diff --git a/dlls/windows.media.devices/audio.c b/dlls/windows.media.devices/audio.c
+--- a/dlls/windows.media.devices/audio.c
++++ b/dlls/windows.media.devices/audio.c
+@@ -2092,7 +2092,7 @@
+     struct graph *graph = arg;
+     LARGE_INTEGER frequency, start, now;
+     UINT64 done = 0, due;
+-    UINT32 padding, target;
++    UINT32 padding, target, limit;
+     BOOL playing = FALSE;
+     float *out;
+     BYTE *dst;
+@@ -2104,15 +2104,19 @@
+     QueryPerformanceCounter( &start );
+     target = graph->quantum * 4;   /* 40 ms queued ahead of the device at the default quantum */
+ 
++again:
+     while (out && graph->running)
+     {
+         if (graph->render)
+         {
+             if (!playing) playing = SUCCEEDED(IAudioClient_Start( graph->render ));
+             if (FAILED(IAudioClient_GetCurrentPadding( graph->render, &padding ))) padding = 0;
+-            if (padding + graph->quantum > min( target, graph->render_size ))
++            limit = min( target, graph->render_size );
++            if (padding + graph->quantum > limit)
+             {
+-                Sleep( 2 );
++                /* until there is room for a quantum, but with half of what is queued still to play */
++                Sleep( max( 1, min( (padding + graph->quantum - limit) * 1000 / graph->rate,
++                                    padding * 500 / graph->rate ) ) );
+                 continue;
+             }
+             graph_quantum( graph, out );
+@@ -2140,10 +2144,16 @@
+         done++;
+     }
+     if (playing) IAudioClient_Stop( graph->render );
+-    free( out );
++    playing = FALSE;
+     EnterCriticalSection( &audio_cs );
++    if (out && graph->running)   /* started again while the thread was leaving */
++    {
++        LeaveCriticalSection( &audio_cs );
++        goto again;
++    }
+     graph->thread_active = FALSE;
+     LeaveCriticalSection( &audio_cs );
++    free( out );
+     CoUninitialize();
+     graph_release( graph );
+     return 0;
+diff --git a/dlls/windows.media.devices/controller.c b/dlls/windows.media.devices/controller.c
+--- a/dlls/windows.media.devices/controller.c
++++ b/dlls/windows.media.devices/controller.c
+@@ -1991,7 +1991,6 @@
+ static HRESULT WINAPI lowlag_GetHighestConcurrentFrameRate( ILowLagPhotoControl *iface, IMediaEncodingProperties *captureProperties, IMediaRatio **value )
+ {
+     TRACE( "iface %p\n", iface );
+-    memset( captureProperties, 0, sizeof(*captureProperties) );
+     FIXME( "iface %p stub!\n", iface );
+     *value = NULL;
+     return E_NOTIMPL;
+@@ -2124,7 +2123,6 @@
+ static HRESULT WINAPI lowlagseq_GetHighestConcurrentFrameRate( ILowLagPhotoSequenceControl *iface, IMediaEncodingProperties *captureProperties, IMediaRatio **value )
+ {
+     TRACE( "iface %p\n", iface );
+-    memset( captureProperties, 0, sizeof(*captureProperties) );
+     FIXME( "iface %p stub!\n", iface );
+     *value = NULL;
+     return E_NOTIMPL;
+diff --git a/dlls/windows.media.devices/recording.c b/dlls/windows.media.devices/recording.c
+--- a/dlls/windows.media.devices/recording.c
++++ b/dlls/windows.media.devices/recording.c
+@@ -92,7 +92,7 @@
+     return E_NOINTERFACE;
+ }
+ 
+-/* the recorder lives until recorder_stop() returns, which waits for the callback */
++/* the recorder is not freed before the callback has been called, so it is not counted */
+ static ULONG WINAPI finalize_callback_AddRef( IMFAsyncCallback *iface ) { return 2; }
+ static ULONG WINAPI finalize_callback_Release( IMFAsyncCallback *iface ) { return 1; }
+ 
+@@ -727,10 +727,21 @@
+     LeaveCriticalSection( &impl->cs );
+ }
+ 
++/* a recorder whose file is still being finished is freed once that is done */
++static DWORD WINAPI recorder_free_finalized( void *arg )
++{
++    struct recorder *impl = arg;
++
++    WaitForSingleObject( impl->finalized, INFINITE );
++    recorder_free( impl );
++    return 0;
++}
++
+ /* the last frames are encoded and the file finished; the recorder is freed */
+ HRESULT recorder_stop( struct recorder *impl )
+ {
+     IMFFinalizableMediaSink *finalizable;
++    BOOL pending = FALSE;
+     HRESULT hr;
+ 
+     EnterCriticalSection( &impl->cs );
+@@ -765,13 +776,16 @@
+     {
+         if (SUCCEEDED(hr = IMFFinalizableMediaSink_BeginFinalize( finalizable, &impl->IMFAsyncCallback_iface, NULL )))
+         {
+-            if (WaitForSingleObject( impl->finalized, 10000 )) hr = HRESULT_FROM_WIN32( ERROR_TIMEOUT );
++            if ((pending = WaitForSingleObject( impl->finalized, 10000 ) != WAIT_OBJECT_0))
++                hr = HRESULT_FROM_WIN32( ERROR_TIMEOUT );
+             else hr = IMFFinalizableMediaSink_EndFinalize( finalizable, impl->finalize_result );
+         }
+         IMFFinalizableMediaSink_Release( finalizable );
+     }
+     TRACE( "%I64u frames, %I64u sound samples, hr %#lx.\n", impl->frames, impl->audio_samples, hr );
+-    recorder_free( impl );
++    /* the sink still holds the recorder's callback; if nothing can wait for it, the recorder is left be */
++    if (!pending) recorder_free( impl );
++    else QueueUserWorkItem( recorder_free_finalized, impl, WT_EXECUTELONGFUNCTION );
+     return hr;
+ }
+ 
+@@ -1262,6 +1276,7 @@
+     {
+         struct recorder *rec = tc.rec;
+ 
++        MFStartup( MF_VERSION, MFSTARTUP_FULL );   /* recorder_free shuts it down */
+         rec->IMFAsyncCallback_iface.lpVtbl = &finalize_callback_vtbl;
+         InitializeCriticalSectionEx( &rec->cs, 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO );
+         rec->cs.DebugInfo->Spare[0] = (DWORD_PTR)(__FILE__ ": recorder.cs");
+diff --git a/dlls/mfmediaengine/main.c b/dlls/mfmediaengine/main.c
+--- a/dlls/mfmediaengine/main.c
++++ b/dlls/mfmediaengine/main.c
+@@ -499,7 +499,6 @@
+     struct range *ranges;
+     size_t count;
+     size_t capacity;
+-    BOOL trace_live_buffered;
+ };
+ 
+ static struct time_range *impl_from_IMFMediaTimeRange(IMFMediaTimeRange *iface)
+@@ -673,26 +672,9 @@
+ static DWORD WINAPI time_range_GetLength(IMFMediaTimeRange *iface)
+ {
+     struct time_range *range = impl_from_IMFMediaTimeRange(iface);
+-    static LONG live_buffered_length_count;
+ 
+     TRACE("%p.\n", iface);
+ 
+-    if (range->trace_live_buffered)
+-    {
+-        LONG count = InterlockedIncrement(&live_buffered_length_count);
+-        double start = 0.0, end = 0.0;
+-
+-        if (range->count)
+-        {
+-            start = range->ranges[0].start;
+-            end = range->ranges[0].end;
+-        }
+-
+-        if (count <= 32 || !range->count)
+-            WARN("Live buffered length call %ld: range %p, length %Iu, first %.6f-%.6f.\n",
+-                    count, iface, range->count, start, end);
+-    }
+-
+     return range->count;
+ }
+ 
+@@ -1842,10 +1824,6 @@
+ static HRESULT WINAPI media_engine_GetError(IMFMediaEngineEx *iface, IMFMediaError **error)
+ {
+     struct media_engine *engine = impl_from_IMFMediaEngineEx(iface);
+-    static LONG live_get_error_count;
+-    MF_MEDIA_ENGINE_ERR error_code;
+-    HRESULT extended_code;
+-    double duration;
+     HRESULT hr = S_OK;
+ 
+     TRACE("%p, %p.\n", iface, error);
+@@ -1863,20 +1841,8 @@
+             IMFMediaError_SetExtendedErrorCode(*error, engine->extended_code);
+         }
+     }
+-    error_code = engine->error_code;
+-    extended_code = engine->extended_code;
+-    duration = engine->duration;
+     LeaveCriticalSection(&engine->cs);
+ 
+-    if (isinf(duration))
+-    {
+-        LONG count = InterlockedIncrement(&live_get_error_count);
+-
+-        if (count <= 16 || error_code || FAILED(hr))
+-            WARN("Live GetError call %ld: hr %#lx, error %u, extended %#lx, object %p.\n",
+-                    count, hr, error_code, extended_code, *error);
+-    }
+-
+     return hr;
+ }
+ 
+@@ -2040,25 +2006,14 @@
+ static USHORT WINAPI media_engine_GetNetworkState(IMFMediaEngineEx *iface)
+ {
+     struct media_engine *engine = impl_from_IMFMediaEngineEx(iface);
+-    static LONG live_network_count;
+     MF_MEDIA_ENGINE_NETWORK state;
+-    double duration;
+     unsigned int flags;
+ 
+     EnterCriticalSection(&engine->cs);
+     state = engine->network_state;
+-    duration = engine->duration;
+     flags = engine->flags;
+     LeaveCriticalSection(&engine->cs);
+ 
+-    if (isinf(duration))
+-    {
+-        LONG count = InterlockedIncrement(&live_network_count);
+-
+-        if (count <= 16 || !(count % 120))
+-            WARN("Live network-state call %ld: %u, flags %#x.\n", count, state, flags);
+-    }
+-
+     TRACE("%p returning %u flags %#x.\n", iface, state, flags);
+ 
+     return state;
+@@ -2094,9 +2049,7 @@
+ static HRESULT WINAPI media_engine_GetBuffered(IMFMediaEngineEx *iface, IMFMediaTimeRange **range)
+ {
+     struct media_engine *engine = impl_from_IMFMediaEngineEx(iface);
+-    static LONG live_buffered_count;
+-    unsigned int flags;
+-    double duration, client_duration;
++    double client_duration;
+     HRESULT hr;
+ 
+     TRACE("%p, %p.\n", iface, range);
+@@ -2106,28 +2059,14 @@
+ 
+     EnterCriticalSection(&engine->cs);
+ 
+-    duration = engine->duration;
+     client_duration = media_engine_get_client_duration(engine);
+     if (engine->flags & FLAGS_ENGINE_SHUT_DOWN)
+         hr = MF_E_SHUTDOWN;
+     else if (!isnan(client_duration))
+         hr = IMFMediaTimeRange_AddRange(*range, 0.0, client_duration);
+ 
+-    flags = engine->flags;
+-    if (isinf(duration))
+-        impl_from_IMFMediaTimeRange(*range)->trace_live_buffered = TRUE;
+-
+     LeaveCriticalSection(&engine->cs);
+ 
+-    if (isinf(duration))
+-    {
+-        LONG count = InterlockedIncrement(&live_buffered_count);
+-
+-        if (count <= 16 || !(count % 120) || FAILED(hr))
+-            WARN("Live buffered call %ld: hr %#lx, range %p, duration %.6f, flags %#x.\n",
+-                    count, hr, *range, duration, flags);
+-    }
+-
+     return hr;
+ }
+ 
+@@ -2241,19 +2180,10 @@
+ static USHORT WINAPI media_engine_GetReadyState(IMFMediaEngineEx *iface)
+ {
+     struct media_engine *engine = impl_from_IMFMediaEngineEx(iface);
+-    static LONG live_ready_count;
+     unsigned short state;
+ 
+     EnterCriticalSection(&engine->cs);
+     state = engine->ready_state;
+-    if (isinf(engine->duration))
+-    {
+-        LONG count = InterlockedIncrement(&live_ready_count);
+-
+-        if (count <= 16 || !(count % 120))
+-            WARN("Live ready-state call %ld: %u, flags %#x, network %u.\n",
+-                    count, state, engine->flags, engine->network_state);
+-    }
+     TRACE("%p returning %u flags %#x.\n", iface, state, engine->flags);
+     LeaveCriticalSection(&engine->cs);
+ 
+@@ -2263,19 +2193,10 @@
+ static BOOL WINAPI media_engine_IsSeeking(IMFMediaEngineEx *iface)
+ {
+     struct media_engine *engine = impl_from_IMFMediaEngineEx(iface);
+-    static LONG live_seeking_count;
+     BOOL value;
+ 
+     EnterCriticalSection(&engine->cs);
+     value = !!(engine->flags & (FLAGS_ENGINE_SEEKING | FLAGS_ENGINE_DEFERRED_SEEK));
+-    if (isinf(engine->duration))
+-    {
+-        LONG count = InterlockedIncrement(&live_seeking_count);
+-
+-        if (count <= 16 || !(count % 120) || value)
+-            WARN("Live seeking call %ld: %u, flags %#x, ready %u, network %u.\n",
+-                    count, value, engine->flags, engine->ready_state, engine->network_state);
+-    }
+     TRACE("%p returning %d flags %#x.\n", iface, value, engine->flags);
+     LeaveCriticalSection(&engine->cs);
+ 
+@@ -2286,7 +2207,6 @@
+ {
+     struct media_engine *engine = impl_from_IMFMediaEngineEx(iface);
+     double ret = 0.0;
+-    static LONG live_call_count;
+     MFTIME clocktime;
+ 
+     EnterCriticalSection(&engine->cs);
+@@ -2337,14 +2257,6 @@
+             engine->presentation.start_position.vt,
+             wine_dbgstr_longlong(engine->presentation.start_position.vt == VT_I8
+                     ? engine->presentation.start_position.hVal.QuadPart : 0));
+-    if (isinf(engine->duration))
+-    {
+-        LONG count = InterlockedIncrement(&live_call_count);
+-
+-        if (count <= 16 || !(count % 120))
+-            WARN("Live current time call %ld: %.6f, flags %#x, ready %u, network %u.\n",
+-                    count, ret, engine->flags, engine->ready_state, engine->network_state);
+-    }
+     LeaveCriticalSection(&engine->cs);
+ 
+     return ret;
+@@ -2529,53 +2441,29 @@
+ static double WINAPI media_engine_GetDuration(IMFMediaEngineEx *iface)
+ {
+     struct media_engine *engine = impl_from_IMFMediaEngineEx(iface);
+-    static LONG live_duration_count;
+-    unsigned int flags;
+-    double duration, value;
++    double value;
+ 
+     TRACE("%p.\n", iface);
+ 
+     EnterCriticalSection(&engine->cs);
+-    duration = engine->duration;
+     value = media_engine_get_client_duration(engine);
+-    flags = engine->flags;
+     LeaveCriticalSection(&engine->cs);
+ 
+-    if (isinf(duration))
+-    {
+-        LONG count = InterlockedIncrement(&live_duration_count);
+-
+-        if (count <= 16 || !(count % 120))
+-            WARN("Live duration call %ld: internal %.6f, client %.6f, flags %#x.\n",
+-                    count, duration, value, flags);
+-    }
+-
+     return value;
+ }
+ 
+ static BOOL WINAPI media_engine_IsPaused(IMFMediaEngineEx *iface)
+ {
+     struct media_engine *engine = impl_from_IMFMediaEngineEx(iface);
+-    static LONG live_paused_count;
+-    double duration;
+     unsigned int flags;
+     BOOL value;
+ 
+     EnterCriticalSection(&engine->cs);
+     value = !!(engine->flags & FLAGS_ENGINE_PAUSED);
+-    duration = engine->duration;
+     flags = engine->flags;
+     TRACE("%p returning %d flags %#x.\n", iface, value, flags);
+     LeaveCriticalSection(&engine->cs);
+ 
+-    if (isinf(duration))
+-    {
+-        LONG count = InterlockedIncrement(&live_paused_count);
+-
+-        if (count <= 16 || !(count % 120) || value)
+-            WARN("Live paused call %ld: %u, flags %#x.\n", count, value, flags);
+-    }
+-
+     return value;
+ }
+ 
+@@ -2650,9 +2538,6 @@
+ static HRESULT WINAPI media_engine_GetPlayed(IMFMediaEngineEx *iface, IMFMediaTimeRange **played)
+ {
+     struct media_engine *engine = impl_from_IMFMediaEngineEx(iface);
+-    static LONG live_played_count;
+-    unsigned int flags;
+-    double duration;
+     HRESULT hr = E_NOTIMPL;
+ 
+     FIXME("(%p, %p): stub.\n", iface, played);
+@@ -2662,30 +2547,15 @@
+     if (engine->flags & FLAGS_ENGINE_SHUT_DOWN)
+         hr = MF_E_SHUTDOWN;
+ 
+-    duration = engine->duration;
+-    flags = engine->flags;
+-
+     LeaveCriticalSection(&engine->cs);
+ 
+-    if (isinf(duration))
+-    {
+-        LONG count = InterlockedIncrement(&live_played_count);
+-
+-        if (count <= 16 || !(count % 120))
+-            WARN("Live played call %ld: hr %#lx, output %p, flags %#x.\n",
+-                    count, hr, played, flags);
+-    }
+-
+     return hr;
+ }
+ 
+ static HRESULT WINAPI media_engine_GetSeekable(IMFMediaEngineEx *iface, IMFMediaTimeRange **seekable)
+ {
+     struct media_engine *engine = impl_from_IMFMediaEngineEx(iface);
+-    static LONG live_seekable_count;
+     IMFMediaTimeRange *time_range = NULL;
+-    unsigned int engine_flags;
+-    double duration;
+     DWORD flags;
+     HRESULT hr;
+ 
+@@ -2693,9 +2563,6 @@
+ 
+     EnterCriticalSection(&engine->cs);
+ 
+-    duration = engine->duration;
+-    engine_flags = engine->flags;
+-
+     if (engine->flags & FLAGS_ENGINE_SHUT_DOWN)
+         hr = MF_E_SHUTDOWN;
+     else
+@@ -2719,15 +2586,6 @@
+     }
+     *seekable = time_range;
+ 
+-    if (isinf(duration))
+-    {
+-        LONG count = InterlockedIncrement(&live_seekable_count);
+-
+-        if (count <= 16 || !(count % 120) || FAILED(hr))
+-            WARN("Live seekable call %ld: hr %#lx, range %p, flags %#x.\n",
+-                    count, hr, time_range, engine_flags);
+-    }
+-
+     return hr;
+ }
+ 
+@@ -2964,20 +2822,12 @@
+ static BOOL WINAPI media_engine_HasVideo(IMFMediaEngineEx *iface)
+ {
+     struct media_engine *engine = impl_from_IMFMediaEngineEx(iface);
+-    static LONG live_has_video_count;
+     BOOL value;
+ 
+     TRACE("%p.\n", iface);
+ 
+     EnterCriticalSection(&engine->cs);
+     value = !!(engine->flags & FLAGS_ENGINE_HAS_VIDEO);
+-    if (isinf(engine->duration))
+-    {
+-        LONG count = InterlockedIncrement(&live_has_video_count);
+-
+-        if (count <= 8 || !(count % 120))
+-            WARN("Live HasVideo call %ld: %u, flags %#x.\n", count, value, engine->flags);
+-    }
+     LeaveCriticalSection(&engine->cs);
+ 
+     return value;
+@@ -2986,20 +2836,12 @@
+ static BOOL WINAPI media_engine_HasAudio(IMFMediaEngineEx *iface)
+ {
+     struct media_engine *engine = impl_from_IMFMediaEngineEx(iface);
+-    static LONG live_has_audio_count;
+     BOOL value;
+ 
+     TRACE("%p.\n", iface);
+ 
+     EnterCriticalSection(&engine->cs);
+     value = !!(engine->flags & FLAGS_ENGINE_HAS_AUDIO);
+-    if (isinf(engine->duration))
+-    {
+-        LONG count = InterlockedIncrement(&live_has_audio_count);
+-
+-        if (count <= 8 || !(count % 120))
+-            WARN("Live HasAudio call %ld: %u, flags %#x.\n", count, value, engine->flags);
+-    }
+     LeaveCriticalSection(&engine->cs);
+ 
+     return value;
+@@ -3008,10 +2850,7 @@
+ static HRESULT WINAPI media_engine_GetNativeVideoSize(IMFMediaEngineEx *iface, DWORD *cx, DWORD *cy)
+ {
+     struct media_engine *engine = impl_from_IMFMediaEngineEx(iface);
+-    static LONG live_native_size_count;
+-    unsigned int flags;
+     DWORD width = 0, height = 0;
+-    double duration;
+     HRESULT hr = S_OK;
+ 
+     TRACE("%p, %p, %p.\n", iface, cx, cy);
+@@ -3033,30 +2872,15 @@
+         if (cy) *cy = height;
+     }
+ 
+-    duration = engine->duration;
+-    flags = engine->flags;
+-
+     LeaveCriticalSection(&engine->cs);
+ 
+-    if (isinf(duration))
+-    {
+-        LONG count = InterlockedIncrement(&live_native_size_count);
+-
+-        if (count <= 16 || !(count % 120) || FAILED(hr))
+-            WARN("Live native-size call %ld: hr %#lx, %lux%lu, flags %#x.\n",
+-                    count, hr, width, height, flags);
+-    }
+-
+     return hr;
+ }
+ 
+ static HRESULT WINAPI media_engine_GetVideoAspectRatio(IMFMediaEngineEx *iface, DWORD *cx, DWORD *cy)
+ {
+     struct media_engine *engine = impl_from_IMFMediaEngineEx(iface);
+-    static LONG live_aspect_ratio_count;
+-    unsigned int flags;
+     DWORD width = 0, height = 0;
+-    double duration;
+     HRESULT hr = S_OK;
+ 
+     TRACE("%p, %p, %p.\n", iface, cx, cy);
+@@ -3078,20 +2902,8 @@
+         if (cy) *cy = height;
+     }
+ 
+-    duration = engine->duration;
+-    flags = engine->flags;
+-
+     LeaveCriticalSection(&engine->cs);
+ 
+-    if (isinf(duration))
+-    {
+-        LONG count = InterlockedIncrement(&live_aspect_ratio_count);
+-
+-        if (count <= 16 || !(count % 120) || FAILED(hr))
+-            WARN("Live aspect-ratio call %ld: hr %#lx, %lu:%lu, flags %#x.\n",
+-                    count, hr, width, height, flags);
+-    }
+-
+     return hr;
+ }
+ 
+@@ -3188,7 +3000,6 @@
+ 
+ static void media_engine_update_d3d11_frame_surface(ID3D11DeviceContext *context, struct media_engine *engine)
+ {
+-    static LONG live_render_upload_count;
+     D3D11_TEXTURE2D_DESC surface_desc;
+     D3D11_TEXTURE2D_DESC src_desc;
+     IMFMediaBuffer *media_buffer;
+@@ -3196,7 +3007,6 @@
+     ID3D11Device *device;
+     IMFSample *sample;
+     UINT subresource;
+-    LONG diagnostic_id = 0;
+     HRESULT hr;
+ 
+     if (!video_frame_sink_get_sample(engine->presentation.frame_sink, &sample))
+@@ -3237,41 +3047,8 @@
+         BYTE *buffer;
+         DWORD buffer_size;
+ 
+-        if (isinf(engine->duration))
+-            diagnostic_id = InterlockedIncrement(&live_render_upload_count);
+         if (SUCCEEDED(IMFMediaBuffer_Lock(media_buffer, &buffer, NULL, &buffer_size)))
+         {
+-            if (diagnostic_id && diagnostic_id <= 4)
+-            {
+-                UINT64 expected_size = (UINT64)surface_desc.Width * surface_desc.Height;
+-                ULONGLONG rgb_sum = 0, alpha_sum = 0;
+-                DWORD nonblack = 0, pixel_count = 0;
+-                UINT x, y;
+-
+-                if (buffer_size >= expected_size)
+-                {
+-                    for (y = 0; y < surface_desc.Height; y += 32)
+-                    {
+-                        const BYTE *row = buffer + y * surface_desc.Width;
+-
+-                        for (x = 0; x < surface_desc.Width; x += 32 * 4)
+-                        {
+-                            const BYTE *pixel = row + x;
+-                            DWORD rgb = pixel[0] + pixel[1] + pixel[2];
+-
+-                            rgb_sum += rgb;
+-                            alpha_sum += pixel[3];
+-                            nonblack += !!rgb;
+-                            ++pixel_count;
+-                        }
+-                    }
+-                }
+-                WARN("Live render upload %ld: buffer %lu, expected %s, row pitch %u, "
+-                        "RGB sum %s, alpha sum %s, nonblack %lu/%lu.\n", diagnostic_id,
+-                        buffer_size, wine_dbgstr_longlong(expected_size), surface_desc.Width,
+-                        wine_dbgstr_longlong(rgb_sum), wine_dbgstr_longlong(alpha_sum),
+-                        nonblack, pixel_count);
+-            }
+             if (buffer_size == surface_desc.Width * surface_desc.Height)
+             {
+                 ID3D11DeviceContext_UpdateSubresource(context, (ID3D11Resource *)engine->video_frame.d3d11.source,
+@@ -3304,7 +3081,7 @@
+ 
+ static HRESULT media_engine_transfer_d3d11_cross_device(IMFSample *sample, ID3D11Texture2D *dst_texture,
+         const D3D11_TEXTURE2D_DESC *src_desc, const D3D11_TEXTURE2D_DESC *dst_desc,
+-        const D3D11_BOX *src_box, const RECT *dst_rect, LONG diagnostic_id)
++        const D3D11_BOX *src_box, const RECT *dst_rect)
+ {
+     ID3D11DeviceContext *dst_context = NULL;
+     ID3D11Device *dst_device = NULL;
+@@ -3347,32 +3124,6 @@
+         goto done;
+     }
+ 
+-    if (diagnostic_id && diagnostic_id <= 4)
+-    {
+-        ULONGLONG rgb_sum = 0, alpha_sum = 0;
+-        DWORD nonblack = 0, pixel_count = 0;
+-        UINT x, y;
+-
+-        for (y = src_box->top; y < src_box->bottom; y += 64)
+-        {
+-            const BYTE *row = scanline + y * pitch;
+-
+-            for (x = src_box->left; x < src_box->right; x += 64)
+-            {
+-                const BYTE *pixel = row + x * format_size;
+-                DWORD rgb = pixel[0] + pixel[1] + pixel[2];
+-
+-                rgb_sum += rgb;
+-                alpha_sum += pixel[3];
+-                nonblack += !!rgb;
+-                ++pixel_count;
+-            }
+-        }
+-        WARN("Live DXGI transfer %ld cross-device source: pitch %ld, buffer %lu, RGB sum %s, "
+-                "alpha sum %s, nonblack %lu/%lu.\n", diagnostic_id, pitch, buffer_length,
+-                wine_dbgstr_longlong(rgb_sum), wine_dbgstr_longlong(alpha_sum), nonblack, pixel_count);
+-    }
+-
+     src_data = scanline + src_box->top * pitch + src_box->left * format_size;
+     dst_box.left = dst_rect->left;
+     dst_box.top = dst_rect->top;
+@@ -3389,12 +3140,10 @@
+     /* The destination may be shared with another API; submit the upload now. */
+     ID3D11DeviceContext_Flush(dst_context);
+     hr = S_OK;
+-    if (diagnostic_id && diagnostic_id <= 4)
+-        WARN("Live DXGI transfer %ld queued the cross-device upload.\n", diagnostic_id);
+ 
+ done:
+-    if (diagnostic_id && diagnostic_id <= 4 && FAILED(hr))
+-        WARN("Live DXGI transfer %ld failed at %s, hr %#lx.\n", diagnostic_id, stage, hr);
++    if (FAILED(hr))
++        WARN("Cross-device transfer failed at %s, hr %#lx.\n", stage, hr);
+     if (dst_context)
+         ID3D11DeviceContext_Release(dst_context);
+     if (dst_device)
+@@ -3492,104 +3241,20 @@
+     return hr;
+ }
+ 
+-static void media_engine_diagnose_live_texture_pixels(ID3D11Device *device,
+-        ID3D11DeviceContext *context, ID3D11Texture2D *texture, UINT subresource,
+-        const D3D11_TEXTURE2D_DESC *desc, const D3D11_BOX *box,
+-        LONG diagnostic_id, const char *name)
+-{
+-    D3D11_TEXTURE2D_DESC staging_desc = {0};
+-    D3D11_MAPPED_SUBRESOURCE mapped = {0};
+-    ID3D11Texture2D *staging = NULL;
+-    ULONGLONG rgb_sum = 0, alpha_sum = 0;
+-    DWORD nonblack = 0, pixel_count = 0;
+-    UINT format_size, width, height;
+-    BOOL mapped_texture = FALSE;
+-    UINT x, y;
+-    HRESULT hr = S_OK;
+-
+-    width = box->right - box->left;
+-    height = box->bottom - box->top;
+-    if (!(format_size = media_engine_get_d3d11_format_size(desc->Format))
+-            || desc->SampleDesc.Count != 1 || !width || !height)
+-    {
+-        hr = MF_E_INVALIDMEDIATYPE;
+-        goto done;
+-    }
+-
+-    staging_desc.Width = width;
+-    staging_desc.Height = height;
+-    staging_desc.MipLevels = 1;
+-    staging_desc.ArraySize = 1;
+-    staging_desc.Format = desc->Format;
+-    staging_desc.SampleDesc.Count = 1;
+-    staging_desc.Usage = D3D11_USAGE_STAGING;
+-    staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+-
+-    if (FAILED(hr = ID3D11Device_CreateTexture2D(device, &staging_desc, NULL, &staging)))
+-        goto done;
+-
+-    ID3D11DeviceContext_CopySubresourceRegion(context, (ID3D11Resource *)staging, 0,
+-            0, 0, 0, (ID3D11Resource *)texture, subresource, box);
+-    if (FAILED(hr = ID3D11DeviceContext_Map(context, (ID3D11Resource *)staging,
+-            0, D3D11_MAP_READ, 0, &mapped)))
+-        goto done;
+-    mapped_texture = TRUE;
+-
+-    if (mapped.RowPitch < width * format_size)
+-    {
+-        hr = MF_E_UNEXPECTED;
+-        goto done;
+-    }
+-
+-    for (y = 0; y < height; y += 32)
+-    {
+-        const BYTE *row = (const BYTE *)mapped.pData + y * mapped.RowPitch;
+-
+-        for (x = 0; x < width; x += 32)
+-        {
+-            const BYTE *pixel = row + x * format_size;
+-            DWORD rgb = pixel[0] + pixel[1] + pixel[2];
+-
+-            rgb_sum += rgb;
+-            alpha_sum += pixel[3];
+-            nonblack += !!rgb;
+-            ++pixel_count;
+-        }
+-    }
+-
+-done:
+-    if (SUCCEEDED(hr))
+-        WARN("Live DXGI transfer %ld %s pixels: RGB sum %s, alpha sum %s, "
+-                "nonblack %lu/%lu, row pitch %u.\n", diagnostic_id, name,
+-                wine_dbgstr_longlong(rgb_sum), wine_dbgstr_longlong(alpha_sum),
+-                nonblack, pixel_count, mapped.RowPitch);
+-    else
+-        WARN("Live DXGI transfer %ld could not read back %s pixels, hr %#lx.\n",
+-                diagnostic_id, name, hr);
+-
+-    if (mapped_texture)
+-        ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)staging, 0);
+-    if (staging)
+-        ID3D11Texture2D_Release(staging);
+-}
+-
+ static HRESULT media_engine_transfer_d3d11(struct media_engine *engine, ID3D11Texture2D *dst_texture,
+         const MFVideoNormalizedRect *src_rect, const RECT *dst_rect, const MFARGB *color)
+ {
+-    static LONG live_dxgi_transfer_count;
+     MFVideoNormalizedRect src_rect_default = {0.0, 0.0, 1.0, 1.0};
+     MFARGB color_default = {0, 0, 0, 0};
+     D3D11_TEXTURE2D_DESC src_desc, dst_desc;
+     ID3D11DeviceContext *context;
+     ID3D11Texture2D *src_texture;
+     RECT dst_rect_default = {0};
+-    D3D11_BOX dst_box = {0};
+     D3D11_BOX src_box = {0};
+     ID3D11Device *device, *src_device, *dst_device;
+     BOOL device_mismatch;
+     IMFSample *sample;
+     UINT subresource;
+-    LONG diagnostic_id = 0;
+     HRESULT hr;
+ 
+     if (!src_rect)
+@@ -3612,19 +3277,6 @@
+ 
+     ID3D11Texture2D_GetDesc(src_texture, &src_desc);
+     ID3D11Texture2D_GetDesc(dst_texture, &dst_desc);
+-    if (isinf(engine->duration))
+-        diagnostic_id = InterlockedIncrement(&live_dxgi_transfer_count);
+-    if (diagnostic_id && diagnostic_id <= 4)
+-        WARN("Live DXGI transfer %ld: source %ux%u format %#x, usage %u, bind %#x, cpu %#x, misc %#x, "
+-                "mips %u, array %u, samples %u/%u, subresource %u; destination %ux%u format %#x, "
+-                "usage %u, bind %#x, cpu %#x, misc %#x, mips %u, array %u, samples %u/%u.\n",
+-                diagnostic_id, src_desc.Width, src_desc.Height, src_desc.Format, src_desc.Usage,
+-                src_desc.BindFlags, src_desc.CPUAccessFlags, src_desc.MiscFlags, src_desc.MipLevels,
+-                src_desc.ArraySize, src_desc.SampleDesc.Count, src_desc.SampleDesc.Quality, subresource,
+-                dst_desc.Width, dst_desc.Height, dst_desc.Format, dst_desc.Usage, dst_desc.BindFlags,
+-                dst_desc.CPUAccessFlags, dst_desc.MiscFlags, dst_desc.MipLevels, dst_desc.ArraySize,
+-                dst_desc.SampleDesc.Count, dst_desc.SampleDesc.Quality);
+-
+     src_box.left = src_rect->left * src_desc.Width;
+     src_box.top = src_rect->top * src_desc.Height;
+     src_box.front = 0;
+@@ -3635,11 +3287,6 @@
+     if (dst_rect->left + src_box.right - src_box.left > dst_desc.Width ||
+             dst_rect->top + src_box.bottom - src_box.top > dst_desc.Height)
+     {
+-        if (diagnostic_id && diagnostic_id <= 4)
+-            WARN("Live DXGI transfer %ld rejected by geometry: source (%u,%u)-(%u,%u), "
+-                    "destination origin (%ld,%ld), size %ux%u.\n", diagnostic_id,
+-                    src_box.left, src_box.top, src_box.right, src_box.bottom,
+-                    dst_rect->left, dst_rect->top, dst_desc.Width, dst_desc.Height);
+         IMFSample_Release(sample);
+         ID3D11Texture2D_Release(src_texture);
+         return MF_E_UNEXPECTED;
+@@ -3648,9 +3295,6 @@
+     ID3D11Texture2D_GetDevice(src_texture, &src_device);
+     ID3D11Texture2D_GetDevice(dst_texture, &dst_device);
+     device_mismatch = src_device != dst_device;
+-    if (diagnostic_id && diagnostic_id <= 4)
+-        WARN("Live DXGI transfer %ld uses source device %p and destination device %p; path %s.\n",
+-                diagnostic_id, src_device, dst_device, device_mismatch ? "cross-device" : "same-device");
+     ID3D11Device_Release(dst_device);
+     ID3D11Device_Release(src_device);
+ 
+@@ -3659,7 +3303,7 @@
+         TRACE("Bridging a cross-device video frame, format %#x, size %ux%u.\n",
+                 src_desc.Format, src_box.right - src_box.left, src_box.bottom - src_box.top);
+         hr = media_engine_transfer_d3d11_cross_device(sample, dst_texture,
+-                &src_desc, &dst_desc, &src_box, dst_rect, diagnostic_id);
++                &src_desc, &dst_desc, &src_box, dst_rect);
+         IMFSample_Release(sample);
+         ID3D11Texture2D_Release(src_texture);
+         return hr;
+@@ -3667,31 +3311,14 @@
+ 
+     if (FAILED(hr = media_engine_lock_d3d_device(engine, &device)))
+     {
+-        if (diagnostic_id && diagnostic_id <= 4)
+-            WARN("Live DXGI transfer %ld could not lock the same-device path, hr %#lx.\n", diagnostic_id, hr);
+         IMFSample_Release(sample);
+         ID3D11Texture2D_Release(src_texture);
+         return hr;
+     }
+ 
+     ID3D11Device_GetImmediateContext(device, &context);
+-    if (diagnostic_id && diagnostic_id <= 4)
+-        media_engine_diagnose_live_texture_pixels(device, context, src_texture, subresource,
+-                &src_desc, &src_box, diagnostic_id, "source");
+     ID3D11DeviceContext_CopySubresourceRegion(context, (ID3D11Resource *)dst_texture, 0,
+             dst_rect->left, dst_rect->top, 0, (ID3D11Resource *)src_texture, subresource, &src_box);
+-    if (diagnostic_id && diagnostic_id <= 4)
+-    {
+-        dst_box.left = dst_rect->left;
+-        dst_box.top = dst_rect->top;
+-        dst_box.front = 0;
+-        dst_box.right = dst_rect->left + src_box.right - src_box.left;
+-        dst_box.bottom = dst_rect->top + src_box.bottom - src_box.top;
+-        dst_box.back = 1;
+-        media_engine_diagnose_live_texture_pixels(device, context, dst_texture, 0,
+-                &dst_desc, &dst_box, diagnostic_id, "destination");
+-        WARN("Live DXGI transfer %ld queued the same-device copy through device %p.\n", diagnostic_id, device);
+-    }
+     ID3D11DeviceContext_Flush(context);
+     ID3D11DeviceContext_Release(context);
+ 
+@@ -3705,19 +3332,16 @@
+         const MFVideoNormalizedRect *src_rect, const RECT *dst_rect, const MFARGB *color)
+ {
+     static const float black[] = {0.0f, 0.0f, 0.0f, 0.0f};
+-    static LONG live_render_transfer_count;
+     ID3D11Device *device, *dst_device;
+     ID3D11DeviceContext *context;
+     ID3D11RenderTargetView *rtv;
+     unsigned int stride, offset;
+     D3D11_TEXTURE2D_DESC desc;
+-    D3D11_BOX diagnostic_box = {0};
+     BOOL device_mismatch;
+     struct vec3 quad[4];
+     D3D11_VIEWPORT vp;
+     struct rect src, dst;
+     struct color backcolor;
+-    LONG diagnostic_id = 0;
+     HRESULT hr;
+     RECT rect;
+ 
+@@ -3742,8 +3366,6 @@
+     }
+ 
+     ID3D11Texture2D_GetDesc(texture, &desc);
+-    if (isinf(engine->duration))
+-        diagnostic_id = InterlockedIncrement(&live_render_transfer_count);
+ 
+     if (FAILED(hr = ID3D11Device_CreateRenderTargetView(device, (ID3D11Resource *)texture, NULL, &rtv)))
+     {
+@@ -3847,15 +3469,6 @@
+ 
+     ID3D11DeviceContext_Draw(context, 4, 0);
+ 
+-    if (diagnostic_id && diagnostic_id <= 4)
+-    {
+-        diagnostic_box.right = desc.Width;
+-        diagnostic_box.bottom = desc.Height;
+-        diagnostic_box.back = 1;
+-        media_engine_diagnose_live_texture_pixels(device, context, texture, 0,
+-                &desc, &diagnostic_box, diagnostic_id, "render destination");
+-    }
+-
+     ID3D11RenderTargetView_Release(rtv);
+     ID3D11DeviceContext_Release(context);
+ 
+@@ -3983,10 +3596,6 @@
+         const MFVideoNormalizedRect *src_rect, const RECT *dst_rect, const MFARGB *color)
+ {
+     struct media_engine *engine = impl_from_IMFMediaEngineEx(iface);
+-    static LONG finite_client_texture_count;
+-    static LONG live_client_texture_count;
+-    static LONG live_transfer_count;
+-    D3D11_TEXTURE2D_DESC desc;
+     ID3D11Texture2D *texture;
+     HRESULT hr = E_NOINTERFACE;
+     IWICBitmap *bitmap;
+@@ -3999,32 +3608,6 @@
+ 
+     if (SUCCEEDED(IUnknown_QueryInterface(surface, &IID_ID3D11Texture2D, (void **)&texture)))
+     {
+-        LONG count;
+-
+-        ID3D11Texture2D_GetDesc(texture, &desc);
+-        if (isinf(engine->duration))
+-            count = InterlockedIncrement(&live_client_texture_count);
+-        else
+-            count = InterlockedIncrement(&finite_client_texture_count);
+-
+-        if (count <= 8)
+-        {
+-            ID3D11Device *device;
+-
+-            ID3D11Texture2D_GetDevice(texture, &device);
+-            WARN("%s client texture %ld: engine %p, source %s, texture %p, device %p, "
+-                    "%ux%u format %#x, usage %u, bind %#x, cpu %#x, misc %#x, "
+-                    "mips %u, array %u, samples %u/%u, frame %ldx%ld, destination %s.\n",
+-                    isinf(engine->duration) ? "Live" : "Finite", count, engine,
+-                    debugstr_w(engine->current_source), texture, device,
+-                    desc.Width, desc.Height, desc.Format, desc.Usage, desc.BindFlags,
+-                    desc.CPUAccessFlags, desc.MiscFlags, desc.MipLevels, desc.ArraySize,
+-                    desc.SampleDesc.Count, desc.SampleDesc.Quality,
+-                    engine->video_frame.size.cx, engine->video_frame.size.cy,
+-                    wine_dbgstr_rect(dst_rect));
+-            ID3D11Device_Release(device);
+-        }
+-
+         if (!engine->device_manager
+                 || engine->video_frame.format_mismatch
+                 || FAILED(hr = media_engine_transfer_d3d11(engine, texture, src_rect, dst_rect, color)))
+@@ -4042,15 +3625,6 @@
+         FIXME("Unsupported destination type.\n");
+     }
+ 
+-    if (isinf(engine->duration))
+-    {
+-        LONG count = InterlockedIncrement(&live_transfer_count);
+-
+-        if (count <= 16 || !(count % 120) || FAILED(hr))
+-            WARN("Live frame transfer %ld: hr %#lx, pts %s, flags %#x.\n", count, hr,
+-                    wine_dbgstr_longlong(engine->video_frame.pts), engine->flags);
+-    }
+-
+     LeaveCriticalSection(&engine->cs);
+ 
+     return hr;
+@@ -4059,7 +3633,6 @@
+ static HRESULT WINAPI media_engine_OnVideoStreamTick(IMFMediaEngineEx *iface, LONGLONG *pts)
+ {
+     struct media_engine *engine = impl_from_IMFMediaEngineEx(iface);
+-    static LONG live_tick_count;
+     MFTIME clocktime = MINLONGLONG;
+     HRESULT hr;
+ 
+@@ -4125,16 +3698,6 @@
+             hr = S_FALSE;
+     }
+ 
+-    if (isinf(engine->duration))
+-    {
+-        LONG count = InterlockedIncrement(&live_tick_count);
+-
+-        if (count <= 16 || !(count % 120) || FAILED(hr))
+-            WARN("Live video tick %ld: hr %#lx, pts %s, clock %s, flags %#x.\n", count, hr,
+-                    pts && (hr == S_OK || hr == S_FALSE) ? wine_dbgstr_longlong(*pts) : "(unset)",
+-                    clocktime != MINLONGLONG ? wine_dbgstr_longlong(clocktime) : "(unset)", engine->flags);
+-    }
+-
+     LeaveCriticalSection(&engine->cs);
+ 
+     return hr;
+@@ -4163,27 +3726,8 @@
+ 
+ static HRESULT WINAPI media_engine_GetStatistics(IMFMediaEngineEx *iface, MF_MEDIA_ENGINE_STATISTIC stat_id, PROPVARIANT *stat)
+ {
+-    struct media_engine *engine = impl_from_IMFMediaEngineEx(iface);
+-    static LONG live_statistics_count;
+-    unsigned int flags;
+-    double duration;
+-
+     FIXME("%p, %x, %p stub.\n", iface, stat_id, stat);
+ 
+-    EnterCriticalSection(&engine->cs);
+-    duration = engine->duration;
+-    flags = engine->flags;
+-    LeaveCriticalSection(&engine->cs);
+-
+-    if (isinf(duration))
+-    {
+-        LONG count = InterlockedIncrement(&live_statistics_count);
+-
+-        if (count <= 32 || !(count % 120))
+-            WARN("Live statistics call %ld: id %u, hr %#lx, output %p, flags %#x.\n",
+-                    count, stat_id, E_NOTIMPL, stat, flags);
+-    }
+-
+     return E_NOTIMPL;
+ }
+ 
+@@ -4226,9 +3770,6 @@
+ static HRESULT WINAPI media_engine_GetResourceCharacteristics(IMFMediaEngineEx *iface, DWORD *flags)
+ {
+     struct media_engine *engine = impl_from_IMFMediaEngineEx(iface);
+-    static LONG live_characteristics_count;
+-    unsigned int engine_flags;
+-    double duration;
+     HRESULT hr = E_FAIL;
+ 
+     TRACE("%p, %p.\n", iface, flags);
+@@ -4246,19 +3787,8 @@
+             hr = S_OK;
+         }
+     }
+-    duration = engine->duration;
+-    engine_flags = engine->flags;
+     LeaveCriticalSection(&engine->cs);
+ 
+-    if (isinf(duration))
+-    {
+-        LONG count = InterlockedIncrement(&live_characteristics_count);
+-
+-        if (count <= 16 || !(count % 120) || FAILED(hr))
+-            WARN("Live resource-characteristics call %ld: hr %#lx, value %#lx, flags %#x.\n",
+-                    count, hr, SUCCEEDED(hr) && flags ? *flags : 0, engine_flags);
+-    }
+-
+     return hr;
+ }
+ 
+@@ -4266,9 +3796,6 @@
+         PROPVARIANT *value)
+ {
+     struct media_engine *engine = impl_from_IMFMediaEngineEx(iface);
+-    static LONG live_presentation_attribute_count;
+-    unsigned int flags;
+-    double duration;
+     HRESULT hr = E_FAIL;
+ 
+     TRACE("%p, %s, %p.\n", iface, debugstr_guid(attribute), value);
+@@ -4278,19 +3805,8 @@
+         hr = MF_E_SHUTDOWN;
+     else if (engine->presentation.pd)
+         hr = IMFPresentationDescriptor_GetItem(engine->presentation.pd, attribute, value);
+-    duration = engine->duration;
+-    flags = engine->flags;
+     LeaveCriticalSection(&engine->cs);
+ 
+-    if (isinf(duration))
+-    {
+-        LONG count = InterlockedIncrement(&live_presentation_attribute_count);
+-
+-        if (count <= 32 || !(count % 120) || FAILED(hr))
+-            WARN("Live presentation-attribute call %ld: %s, hr %#lx, vt %u, flags %#x.\n",
+-                    count, debugstr_guid(attribute), hr, SUCCEEDED(hr) && value ? value->vt : VT_EMPTY, flags);
+-    }
+-
+     return hr;
+ }
+ 

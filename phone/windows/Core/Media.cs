@@ -209,7 +209,7 @@ namespace System.Windows.Media.Imaging
             try { SoftwareRenderer.Draw(element, transform?.Mat ?? Matrix.Identity, Bitmap); }
             catch (Exception e) { Log.Write("WriteableBitmap.Render: " + e.Message); }
         }
-        public void Invalidate() => Bitmap.Version++;
+        public void Invalidate() { Bitmap.Version++; WinePogue.Phone.Layout.Redraw(); }
     }
 }
 

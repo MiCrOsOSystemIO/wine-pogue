@@ -1,0 +1,191 @@
+Subject: pogueoverlay, winevdm: Less work while nothing changes.
+
+The overlay sends only its panel when the stripes in it move, and looks for controllers four times a second while there
+is none, where it was forty. The DOS window's sliding title bar has its timer in full screen only, and a movement of the
+mouse no longer reads the controllers.
+
+diff --git a/programs/pogueoverlay/main.c b/programs/pogueoverlay/main.c
+--- a/programs/pogueoverlay/main.c
++++ b/programs/pogueoverlay/main.c
+@@ -192,6 +192,7 @@
+ static BOOL motion = TRUE;
+ static float drift;
+ static DWORD drift_last;
++static BOOL shown_in_place;   /* the window has a whole frame of the menu in its place, fully opaque */
+ 
+ /* the game behind the menu */
+ static HWND target_hwnd;
+@@ -230,6 +231,10 @@
+ 
+ /* the controller, read all the time (View and B open the menu) */
+ static DWORD (WINAPI *pXInputGetState)( DWORD, XINPUT_STATE * );
++/* the controllers are looked for often only while one is there, or the menu is open */
++#define PAD_POLL_MS      25
++#define PAD_POLL_IDLE_MS 250
++static UINT pad_poll_ms;
+ static WORD pad_last;
+ static WORD pad_armed;   /* A and B pressed while the menu is open: they act when let go */
+ static DWORD pad_repeat_at;
+@@ -902,17 +907,25 @@
+     DeleteObject( hint_font );
+ }
+ 
+-static void show_frame( BYTE opacity )
++/* dirty: the only part of the window to send, NULL for all of it */
++static void send_frame( BYTE opacity, const RECT *dirty )
+ {
+     BLENDFUNCTION blend = { AC_SRC_OVER, 0, opacity, AC_SRC_ALPHA };
+     POINT pos = { screen_x, screen_y }, origin = { 0, 0 };
+     SIZE size = { width, height };
++    UPDATELAYEREDWINDOWINFO info = { sizeof(info), NULL, &pos, &size, frame_dc, &origin, 0, &blend, ULW_ALPHA, dirty };
+ 
+     GdiFlush();
+-    if (!UpdateLayeredWindow( overlay_hwnd, NULL, &pos, &size, frame_dc, &origin, 0, &blend, ULW_ALPHA ))
++    if (!UpdateLayeredWindowIndirect( overlay_hwnd, &info ))
+         ERR( "UpdateLayeredWindow failed %lu\n", GetLastError() );
+ }
+ 
++static void show_frame( BYTE opacity )
++{
++    shown_in_place = FALSE;
++    send_frame( opacity, NULL );
++}
++
+ static void redraw(void)
+ {
+     float amount = slide_amount();
+@@ -920,6 +933,23 @@
+     draw_frame();
+     if (amount < 1.0f) slide_panel( amount );
+     show_frame( closing ? (BYTE)(255 * amount) : 255 * min( fade_step, FADE_STEPS ) / FADE_STEPS );
++    shown_in_place = !closing && amount >= 1.0f && fade_step >= FADE_STEPS;
++}
++
++/* the frame after the stripes have moved: they, and all that changes while the menu is open, are in the panel, so
++ * only its rectangle is sent */
++static void redraw_drift(void)
++{
++    RECT panel;
++
++    if (!shown_in_place || closing || slide_amount() < 1.0f)
++    {
++        redraw();
++        return;
++    }
++    draw_frame();
++    SetRect( &panel, 0, 0, min( (int)panel_edge( 0 ) + 1, width ), height );
++    send_frame( 255, &panel );
+ }
+ 
+ /* the stripes drift while the game is paused behind the menu (a game left running keeps the processor) */
+@@ -1056,6 +1086,7 @@
+     int cx, cy;
+ 
+     if (!GetMonitorInfoW( MonitorFromWindow( game, MONITOR_DEFAULTTOPRIMARY ), &info )) return FALSE;
++    shown_in_place = FALSE;
+     cx = info.rcMonitor.right - info.rcMonitor.left;
+     cy = info.rcMonitor.bottom - info.rcMonitor.top;
+     screen_x = info.rcMonitor.left;
+@@ -1434,6 +1465,11 @@
+     Sleep( 40 );   /* the game reads them before the menu is over it */
+ }
+ 
++static void set_pad_poll( UINT ms )
++{
++    if (ms != pad_poll_ms) SetTimer( overlay_hwnd, TIMER_PAD, pad_poll_ms = ms, NULL );
++}
++
+ void open_menu(void)
+ {
+     HWND game = GetForegroundWindow();
+@@ -1533,6 +1569,7 @@
+     slide_start = GetTickCount() | 1;
+     SetTimer( overlay_hwnd, TIMER_FADE, 16, NULL );
+     SetTimer( overlay_hwnd, TIMER_CLOCK, 1000, NULL );
++    set_pad_poll( PAD_POLL_MS );
+     if (!keep_game_active) pause_game();
+     set_drift();
+ }
+@@ -2678,6 +2715,7 @@
+     if (stick_x < -16000) buttons |= XINPUT_GAMEPAD_DPAD_LEFT;
+     if (connected != pads_connected) TRACE( "controllers connected %d -> %d (before %d)\n", pads_connected, connected, pads_before );
+     pads_connected = connected;
++    set_pad_poll( connected || menu_open || connected < pads_before ? PAD_POLL_MS : PAD_POLL_IDLE_MS );
+     /* Steam may type the arrows at a lighter tilt than the menu moves at */
+     pad_keys_update( buttons | (stick > 6000 ? XINPUT_GAMEPAD_DPAD_UP : 0) | (stick < -6000 ? XINPUT_GAMEPAD_DPAD_DOWN : 0) |
+                      (stick_x > 6000 ? XINPUT_GAMEPAD_DPAD_RIGHT : 0) | (stick_x < -6000 ? XINPUT_GAMEPAD_DPAD_LEFT : 0), now );
+@@ -2987,7 +3025,7 @@
+             /* 8 pixels a second at 720p */
+             drift = fmodf( drift + (now - drift_last) * 0.008f * scale, 22.0f * scale );
+             drift_last = now;
+-            if (menu_open) redraw();
++            if (menu_open) redraw_drift();
+             break;
+         }
+         case TIMER_PAD:
+@@ -3116,7 +3154,7 @@
+     toast_mask_dc = CreateCompatibleDC( NULL );
+     osk_init();
+     create_title_bar();
+-    SetTimer( overlay_hwnd, TIMER_PAD, 25, NULL );
++    set_pad_poll( PAD_POLL_MS );
+     if (open) PostMessageW( overlay_hwnd, WM_OVERLAY_OPEN, 0, 0 );
+     TRACE( "ready\n" );
+ 
+diff --git a/programs/winevdm/dosbox_window.c b/programs/winevdm/dosbox_window.c
+--- a/programs/winevdm/dosbox_window.c
++++ b/programs/winevdm/dosbox_window.c
+@@ -285,10 +285,13 @@
+                       info.rcMonitor.right - info.rcMonitor.left, info.rcMonitor.bottom - info.rcMonitor.top,
+                       SWP_FRAMECHANGED );
+         SetForegroundWindow( host );
++        /* the title bar that slides down is for full screen only */
++        SetTimer( host, 2, 30, NULL );
+     }
+     else
+     {
+         fullscreen = FALSE;
++        KillTimer( host, 2 );
+         dropdown_hide();
+         SetWindowLongW( host, GWL_STYLE, GetWindowLongW( host, GWL_STYLE ) | WS_THICKFRAME );
+         SetWindowPos( host, 0, windowed_rect.left, windowed_rect.top, windowed_rect.right - windowed_rect.left,
+@@ -1087,7 +1090,6 @@
+         return ret;
+     }
+     SetTimer( host, 1, 100, NULL );
+-    SetTimer( host, 2, 30, NULL );
+     while (GetMessageW( &msg, 0, 0, 0 ))
+     {
+         TranslateMessage( &msg );
+diff --git a/programs/winevdm/pad.c b/programs/winevdm/pad.c
+--- a/programs/winevdm/pad.c
++++ b/programs/winevdm/pad.c
+@@ -286,6 +286,7 @@
+ 
+ static DWORD (WINAPI *pXInputGetState)( DWORD, XINPUT_STATE * );
+ static BOOL pad_keys_on;    /* the controller gives this program keys */
++static BOOL right_stick_moved;   /* as of the last poll of the controllers, 10 ms apart at most while pad_keys_on */
+ static DWORD pad_seen;      /* the inputs pressed at the last poll, a bit for each pad_input */
+ static DWORD pad_changed;   /* when those last changed (GetTickCount) */
+ static KBDLLHOOKSTRUCT pad_waiting[32];   /* keys waiting to be told from Steam's (time: when they came) */
+@@ -510,9 +511,8 @@
+     if (code != HC_ACTION || (info->flags & LLMHF_INJECTED) || !steam_pad) return CallNextHookEx( 0, code, wparam, lparam );
+     if (wparam == WM_MOUSEMOVE)
+     {
+-        if (pad_keys_on && read_pads( &pad ) &&
+-            (abs( pad.sThumbRX ) > XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE || abs( pad.sThumbRY ) > XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE))
+-            return 1;
++        /* (not read here: this runs for every movement of the mouse) */
++        if (pad_keys_on && right_stick_moved) return 1;
+         return CallNextHookEx( 0, code, wparam, lparam );
+     }
+     switch (wparam)
+@@ -935,6 +935,8 @@
+         }
+         /* Steam's keys are dropped whenever the controller is used here, also while the program reads it itself */
+         pad_keys_on = in_front;
++        right_stick_moved = connected && (abs( rx ) > XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE ||
++                                          abs( ry ) > XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE);
+         if (!steam_checked || (int)(now - steam_checked) >= 2000)
+         {
+             steam_pad = find_steam_pad();

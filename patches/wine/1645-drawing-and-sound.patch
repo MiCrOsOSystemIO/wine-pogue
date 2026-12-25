@@ -1,0 +1,185 @@
+Subject: dwrite, rsx, riched20, wined3d, amstream: Locks, long texts and a property nobody set.
+
+A piece of rich edit text over 256 characters is drawn whole. The wave output of rsx is opened and cleaned up under a
+lock, as are dwrite's font collections. A swapchain asks for its window's rotation only in programs that can have set
+it, not at every present. Code in amstream that could never run is gone.
+
+diff --git a/dlls/dwrite/main.c b/dlls/dwrite/main.c
+--- a/dlls/dwrite/main.c
++++ b/dlls/dwrite/main.c
+@@ -2250,9 +2250,12 @@
+     struct dwritefactory *factory = impl_from_IDWriteFactory7(iface);
+     unsigned int i;
+ 
++    /* The collection is freed on return: not while another thread looks at the cached pointer to take a reference. */
++    EnterCriticalSection(&factory->cs);
+     for (i = 0; i < ARRAY_SIZE(factory->system_collections); ++i)
+         InterlockedCompareExchangePointer((void **)&factory->system_collections[i], NULL, collection);
+     InterlockedCompareExchangePointer((void **)&factory->eudc_collection, NULL, collection);
++    LeaveCriticalSection(&factory->cs);
+     IDWriteFactory7_Release(iface);
+ }
+ 
+diff --git a/dlls/rsx/rsx.c b/dlls/rsx/rsx.c
+--- a/dlls/rsx/rsx.c
++++ b/dlls/rsx/rsx.c
+@@ -56,6 +56,8 @@
+     HWAVEOUT wave;
+     WAVEFORMATEX *wave_format;
+     struct rsx_wave_header *wave_headers;
++    /* the wave output and its headers are used by the game's thread and the stream thread */
++    SRWLOCK wave_lock;
+     BYTE *stream_base;
+     HANDLE stream_thread;
+     HANDLE stream_stop;
+@@ -147,7 +149,7 @@
+     return CONTAINING_RECORD(iface, struct rsx_object, lpVtbl);
+ }
+ 
+-static void rsx_cleanup_done_wave_headers(struct rsx_shared *shared)
++static void rsx_cleanup_done_wave_headers_locked(struct rsx_shared *shared)
+ {
+     struct rsx_wave_header **entry = &shared->wave_headers;
+ 
+@@ -172,6 +174,13 @@
+     }
+ }
+ 
++static void rsx_cleanup_done_wave_headers(struct rsx_shared *shared)
++{
++    AcquireSRWLockExclusive(&shared->wave_lock);
++    rsx_cleanup_done_wave_headers_locked(shared);
++    ReleaseSRWLockExclusive(&shared->wave_lock);
++}
++
+ static void rsx_cleanup_wave_output(struct rsx_shared *shared)
+ {
+     struct rsx_wave_header *wave_header, *next;
+@@ -1938,7 +1947,7 @@
+     return TRUE;
+ }
+ 
+-static void rsx_queue_wave_data(struct rsx_shared *shared, const WAVEFORMATEX *format,
++static void rsx_queue_wave_data_locked(struct rsx_shared *shared, const WAVEFORMATEX *format,
+         const void *data, DWORD size, DWORD *stream_status)
+ {
+     struct rsx_wave_header *wave_header;
+@@ -1965,7 +1974,7 @@
+         }
+     }
+ 
+-    rsx_cleanup_done_wave_headers(shared);
++    rsx_cleanup_done_wave_headers_locked(shared);
+ 
+     if (!(wave_header = calloc(1, sizeof(*wave_header))))
+         return;
+@@ -2011,6 +2020,14 @@
+     shared->wave_headers = wave_header;
+ }
+ 
++static void rsx_queue_wave_data(struct rsx_shared *shared, const WAVEFORMATEX *format,
++        const void *data, DWORD size, DWORD *stream_status)
++{
++    AcquireSRWLockExclusive(&shared->wave_lock);
++    rsx_queue_wave_data_locked(shared, format, data, size, stream_status);
++    ReleaseSRWLockExclusive(&shared->wave_lock);
++}
++
+ static void rsx_queue_wave_data_from_stub(IUnknown *iface, void *size_arg, void *data)
+ {
+     struct rsx_object *object = impl_from_IUnknown(iface);
+diff --git a/dlls/riched20/paint.c b/dlls/riched20/paint.c
+--- a/dlls/riched20/paint.c
++++ b/dlls/riched20/paint.c
+@@ -1566,22 +1566,31 @@
+                     ME_Style *s = pieces[i].run->style;
+                     COLORREF color = (s->fmt.dwEffects & CFE_AUTOCOLOR) ? RGB(0, 0, 0) : s->fmt.crTextColor;
+                     const WCHAR *t = get_text( pieces[i].run, pieces[i].ofs );
+-                    int k, len = min( pieces[i].len, ARRAY_SIZE(ext) ), fit, prev = 0;
++                    int k, len, fit, prev, done, x = pieces[i].x + shift;
+                     SIZE size;
+ 
+-                    select_style( &c, s );
+-                    if (!GetTextExtentExPointW( target, t, len, INT_MAX, &fit, ext, &size )) fit = 0;
+-                    for (k = 0; k < fit; k++)
++                    /* a longer piece than the extents hold is drawn in parts */
++                    for (done = 0; done < pieces[i].len; done += len)
+                     {
+-                        int pos = MulDiv( ext[k], draw.dpi.cx, c.dpi.cx );
+-                        dx[k] = pos - prev;
+-                        prev = pos;
++                        len = min( pieces[i].len - done, ARRAY_SIZE(ext) );
++                        if (done + len < pieces[i].len && IS_HIGH_SURROGATE( t[done + len - 1] )) len--;
++
++                        select_style( &c, s );
++                        if (!GetTextExtentExPointW( target, t + done, len, INT_MAX, &fit, ext, &size ))
++                            fit = size.cx = 0;
++                        for (k = 0, prev = 0; k < fit; k++)
++                        {
++                            int pos = MulDiv( ext[k], draw.dpi.cx, c.dpi.cx );
++                            dx[k] = pos - prev;
++                            prev = pos;
++                        }
++                        select_style( &draw, s );
++                        SetTextColor( fr->hdc, color );
++                        ExtTextOutW( fr->hdc, MulDiv( x, draw.dpi.cx, c.dpi.cx ),
++                                     MulDiv( y + ascent, draw.dpi.cy, c.dpi.cy ), 0, NULL, t + done, len,
++                                     fit == len ? dx : NULL );
++                        x += size.cx;
+                     }
+-                    select_style( &draw, s );
+-                    SetTextColor( fr->hdc, color );
+-                    ExtTextOutW( fr->hdc, MulDiv( pieces[i].x + shift, draw.dpi.cx, c.dpi.cx ),
+-                                 MulDiv( y + ascent, draw.dpi.cy, c.dpi.cy ), 0, NULL, t, len,
+-                                 fit == len ? dx : NULL );
+                 }
+             }
+             y += ascent + descent;
+diff --git a/dlls/wined3d/swapchain.c b/dlls/wined3d/swapchain.c
+--- a/dlls/wined3d/swapchain.c
++++ b/dlls/wined3d/swapchain.c
+@@ -540,7 +540,9 @@
+ 
+     wined3d_texture_validate_location(texture, 0, WINED3D_LOCATION_DRAWABLE);
+     /* set by twinapi.appcore on a phone app's window that shows its portrait screen turned sideways */
+-    context->blit_rotation = (UINT_PTR)GetPropW(swapchain->win_handle, L"__wine_present_rotation") & 3;
++    /* (not looked up on every present of other programs: GetProp is a call to the server) */
++    context->blit_rotation = swapchain->may_rotate
++            ? (UINT_PTR)GetPropW(swapchain->win_handle, L"__wine_present_rotation") & 3 : 0;
+     if (context->blit_rotation) filter = WINED3D_TEXF_LINEAR;
+     device->blitter->ops->blitter_blit(device->blitter, WINED3D_BLIT_OP_COLOR_BLIT, context, texture, 0,
+             location, src_rect, texture, 0, WINED3D_LOCATION_DRAWABLE, dst_rect, NULL, filter, NULL);
+@@ -1676,6 +1678,7 @@
+     swapchain->parent_ops = parent_ops;
+     swapchain->ref = 1;
+     swapchain->win_handle = window;
++    swapchain->may_rotate = !!GetModuleHandleW(L"twinapi.appcore.dll");
+     swapchain->swap_interval = WINED3D_SWAP_INTERVAL_DEFAULT;
+     if (desc->flags & WINED3D_SWAPCHAIN_FRAME_LATENCY_WAITABLE_OBJECT)
+         swapchain->max_frame_latency = 1;
+diff --git a/dlls/wined3d/wined3d_private.h b/dlls/wined3d/wined3d_private.h
+--- a/dlls/wined3d/wined3d_private.h
++++ b/dlls/wined3d/wined3d_private.h
+@@ -4134,6 +4134,7 @@
+     struct wined3d_swapchain_state state;
+     HWND win_handle;
+     HDC dc;
++    BOOL may_rotate;   /* twinapi.appcore, which alone sets __wine_present_rotation, is in the process */
+ };
+ 
+ void wined3d_swapchain_activate(struct wined3d_swapchain *swapchain, BOOL activate);
+diff --git a/dlls/amstream/ddrawstream.c b/dlls/amstream/ddrawstream.c
+--- a/dlls/amstream/ddrawstream.c
++++ b/dlls/amstream/ddrawstream.c
+@@ -1624,11 +1624,6 @@
+         LeaveCriticalSection(&stream->cs);
+         return VFW_E_NOT_COMMITTED;
+     }
+-    if (stream->flushing)
+-    {
+-        LeaveCriticalSection(&stream->cs);
+-        return VFW_E_WRONG_STATE;
+-    }
+ 
+     sample->surface_desc.dwSize = sizeof(DDSURFACEDESC);
+     /* Don't pass the sample rect here; the upstream filter is expected to

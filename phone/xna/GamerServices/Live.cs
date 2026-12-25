@@ -233,7 +233,9 @@ namespace WinePogue.Phone
                 {
                     var sb = new StringBuilder();
                     foreach (var e in boards.Values) if (e.Rating != 0) sb.Append(e.board.Key).Append('\t').Append(e.board.GameMode).Append('\t').Append(e.Rating).Append('\n');
-                    File.WriteAllText(Path.Combine(Dir, "leaderboards.txt"), sb.ToString());
+                    var f = Path.Combine(Dir, "leaderboards.txt");
+                    File.WriteAllText(f + ".new", sb.ToString());
+                    File.Move(f + ".new", f, true);
                 }
                 catch (Exception e) { Log.Write("leaderboards not saved: " + e.Message); }
             }

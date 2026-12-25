@@ -11,14 +11,15 @@ source "$(dirname "$0")/../../scripts/common.sh"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 PREFIX="${TEST_PREFIX:-$PREFIX}"
-PKG="${PKG:-$REPO/build/tiles-test/pkg}"
+PKG="${PKG:-$BUILD/tiles-test/pkg}"
 export WINEPREFIX="$PREFIX" PATH="$WINE_ROOT/bin:$PATH" WINEDEBUG="${WINEDEBUG:--all}"
 python3 -I "$HERE/make-package.py" "$PKG" "$HERE/tiles.exe" || exit 1
 RUN_DIR="${RUN_DIR:-$PKG}"
 cp "$HERE/tiles.exe" "$RUN_DIR/" 2>/dev/null
 exec 3< <(exec python3 -I "$HERE/server.py" ${PORT:-})
+SERVER=$!
 read -r PORT <&3
-[ -z "$KEEP_SERVER" ] && trap 'kill %1 2>/dev/null; pkill -f "tests/tiles/server.py" 2>/dev/null' EXIT
+[ -z "$KEEP_SERVER" ] && trap 'kill $SERVER 2>/dev/null' EXIT
 echo "server on port $PORT"
 # a picture in the app's LocalState (ms-appdata:///local/photo.png)
 FAMILY=$(python3 -I "$REPO/scripts/uwptool.py" family "$PKG")

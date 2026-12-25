@@ -69,6 +69,7 @@
 """
 import base64
 import contextlib
+import functools
 import hashlib
 import html
 import io
@@ -217,10 +218,50 @@ def manifest_identity(manifest):
     return attrs.get("Name"), attrs.get("Version", "0"), attrs.get("ProcessorArchitecture", "neutral").lower(), framework
 
 
+def safe_folder_name(name):
+    """Can a name read from a package be a folder of its own in another one? Not with a separator or a drive in it, and
+    not "", ".", ".." or a hidden one."""
+    return bool(name) and not name.startswith(".") and not re.search(r"[/\\:\x00-\x1f]", name)
+
+
+def check_package_name(source, name):
+    if not safe_folder_name(name):
+        sys.exit("%s: %r can't be a package's name" % (source, name))
+
+
 def version_key(version):
     return tuple(int(p) if p.isdigit() else 0 for p in version.split("."))
 
 
+store_locks = set()   # the stores this process has locked
+
+
+def one_at_a_time(function):
+    """for a function (what, store) that puts something into the store: another process doing so is waited for, and what
+    it put there is found. Without locks (some network folders) it is as without this."""
+    @functools.wraps(function)
+    def locked(what, store):
+        import fcntl
+        path = os.path.join(os.path.realpath(store), ".lock")
+        if path in store_locks:
+            return function(what, store)
+        try:
+            os.makedirs(store, exist_ok=True)
+            lock = open(path, "a")
+        except OSError:
+            return function(what, store)
+        with lock:   # (closing it unlocks it)
+            with contextlib.suppress(OSError):
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            store_locks.add(path)
+            try:
+                return function(what, store)
+            finally:
+                store_locks.discard(path)
+    return locked
+
+
+@one_at_a_time
 def import_one(source, store):
     """Import one framework package (folder or .appx/.msix); returns its store folder name, or None."""
     if os.path.isdir(source):
@@ -239,6 +280,9 @@ def import_one(source, store):
         return None   # not a framework, or an ARM64 one (32-bit ARM ones serve ARM apps, which wowarmhw runs)
     name, version, arch, _ = ident
     folder = "%s_%s_%s" % (name, version, arch)
+    if not safe_folder_name(name) or not safe_folder_name(folder):
+        print("%s: %r can't be a framework package's name" % (source, folder), file=sys.stderr)
+        return None
     dest = os.path.join(store, folder)
     if os.path.exists(manifest_path(dest)):
         return folder
@@ -830,6 +874,7 @@ def clr_offers(key):
     return offers
 
 
+@one_at_a_time
 def fetch_clr(key, store):
     """the checked NuGet package of one of CLR_DOWNLOADS in the store's clr folder, downloaded when it isn't there:
     (version, path); raises when no source gives it"""
@@ -953,6 +998,7 @@ def runtime_cached(name, store):
             if os.path.exists(runtime_path(name, v, store, srcs[0][0]))]
 
 
+@one_at_a_time
 def fetch_runtime(name, store):
     """the checked file of one of runtime_table() in the store, downloaded when it isn't there: (version, path,
     downloaded); raises when no source gives it"""
@@ -1811,6 +1857,7 @@ def codec_offers(name):
     return offers
 
 
+@one_at_a_time
 def fetch_codec(name, store):
     """one of CODEC_DOWNLOADS, checked and unpacked into the store's codecs folder unless it is there already:
     (version, path, downloaded); raises when no source gives it"""
@@ -2418,6 +2465,9 @@ def link_package(package_dir, app_dir):
         if names is None or "%" not in rel:
             return None
         name = urllib.parse.unquote(rel)
+        parts = name.split("/")
+        if len(parts) != rel.count("/") + 1 or any(p in ("", ".", "..") or "\0" in p for p in parts):
+            return None   # another place than the file's own folder
         return name if name != rel and name.lower() in names else None
 
     needs = set()   # relative folders holding (at any depth) a name to decode
@@ -2536,6 +2586,8 @@ def runner_prepare(package_dir, store, drive_c):
               flush=True)
     xap_update_host(package_dir)
     name = (manifest_identity(read_manifest(manifest_path(package_dir))) or ("",))[0]
+    if name:
+        check_package_name(package_dir, name)
     if any(not folder for _, _, folder in matched_frameworks(package_dir, store)):
         redist = os.path.join(package_dir, "redist")
         if os.path.isdir(redist):
@@ -3720,11 +3772,11 @@ def open_member(path, info, scratch):
             header = f.read(30)
             start = info.header_offset + 30 + int.from_bytes(header[26:28], "little") + int.from_bytes(header[28:30], "little")
         return FileSlice(path, start, info.file_size)
+    import tempfile
     os.makedirs(scratch, exist_ok=True)
-    tmp = open(os.path.join(scratch, ".bundle-member.tmp"), "w+b")
+    tmp = tempfile.TemporaryFile(dir=scratch)   # removed when closed
     with zipfile.ZipFile(path) as z, z.open(info) as src:
         shutil.copyfileobj(src, tmp, 1 << 20)
-    os.unlink(tmp.name)   # removed when closed
     tmp.seek(0)
     return tmp
 
@@ -4535,6 +4587,7 @@ def gdk_install(source, root):
         sys.exit("%s: MicrosoftGame.config names no identity or executable" % source)
     if gdk_encrypted(source, d["executable"]):
         sys.exit(GDK_ENCRYPTED_MESSAGE % (source, d["executable"]))
+    check_package_name(source, d["name"])
     dest = os.path.join(root, d["name"])
     manifest = manifest_path(dest)
     if os.path.exists(manifest):
@@ -4652,6 +4705,7 @@ def extract_package(source, root):
     if not ident or not ident[0]:
         sys.exit("%s: no package identity in AppxManifest.xml" % source)
     name, version, arch, _ = ident
+    check_package_name(source, name)
     convert = arch in ("arm", "arm64") and arm_il_only(z)
     native_arm = arch == "arm" and not convert and arm_supported()
     if arch in ("arm", "arm64") and not convert and not native_arm:

@@ -1,0 +1,25 @@
+Subject: galaxy: A game that has just started hears of the others in time.
+
+A list of lobbies takes 700 ms, so "who is there" is answered up to four times a second.
+
+diff --git a/dlls/galaxy/glan.c b/dlls/galaxy/glan.c
+--- a/dlls/galaxy/glan.c
++++ b/dlls/galaxy/glan.c
+@@ -746,7 +746,7 @@
+     u->port = port;
+     u->last_seen = gx_now();
+     if (!u->online) u->online = TRUE;
+-    if (kind == BEACON_WHO) answer_due = TRUE;   /* by the thread, at most once a second */
++    if (kind == BEACON_WHO) answer_due = TRUE;   /* by the thread, at most four times a second */
+     if (!u->link && gx_user_id < id) link_connect(u);   /* the lower ID opens the link */
+ done:
+     HeapFree(GetProcessHeap(), 0, name);
+@@ -828,7 +828,7 @@
+                 HeapFree(GetProcessHeap(), 0, l);
+             }
+         }
+-        if (answer_due && now - last_answer >= 1000)
++        if (answer_due && now - last_answer >= 250)
+         {
+             answer_due = FALSE;
+             last_answer = now;

@@ -58,4 +58,38 @@ while time.time() < end and (not p.pic or tuple(p.pic[2][-4:-1]) != (30, 20, 10)
 check('background', tuple(p.pic[2][-4:-1]) if p.pic else None, (30, 20, 10))
 p.html('<meta http-equiv="Content-Security-Policy" content="script-src \'none\'"><title>csp</title>'); p.wait(203); check('csp eval', p.eval('document.title+1'), '"csp1"')
 st, d = p.call(118, u32(0)); check('capture', R(d).b()[:4], b'\x89PNG')
+# the app's data folders: for the app's own pages, not for the web's
+import http.server
+class Site(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b'<title>web</title>'; self.send_response(200); self.send_header('content-type', 'text/html'); self.send_header('content-length', str(len(body))); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a): pass
+site = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Site); threading.Thread(target=site.serve_forever, daemon=True).start()
+def settled(code, p=p):
+    p.eval(f'window.got=undefined;(async()=>{{try{{window.got=await ({code})}}catch(e){{window.got="refused"}}}})();0'); end = time.time() + 5
+    while (v := p.eval('window.got===undefined?null:got')) == 'null' and time.time() < end: time.sleep(.05)
+    return v
+data = 'ms-appdata://local/Www/a.js'; get = f'fetch("{data}").then(r=>r.ok?r.text():"refused")'
+def element(tag): return f'new Promise(done=>{{const e=document.createElement("{tag}");e.onload=()=>done("loaded");e.onerror=()=>done("refused");e.src="{data}";document.head.append(e)}})'
+def inside(code): return f"""new Promise(done=>{{addEventListener("message",e=>done(e.data),{{once:true}});const f=document.createElement("iframe");f.sandbox="allow-scripts";f.srcdoc='<script>{code}.then(t=>parent.postMessage(t,"*"),()=>parent.postMessage("refused","*"))<\\/script>';document.body.append(f)}})"""
+def worker(): return f"""new Promise(done=>{{const w=new Worker(URL.createObjectURL(new Blob(['fetch("{data}").then(r=>r.ok?r.text():"refused").then(postMessage,()=>postMessage("refused"))'])));w.onmessage=e=>done(e.data)}})"""
+p.nav('ms-appx-web:///www/index.html'); p.wait(203, test=lambda r: r.s().endswith('index.html'))
+check('app page reads its data', settled(get), '"window.a=1"'); check('app page runs its data', settled(element('script')), '"loaded"'); check('app page: worker', settled(worker()), '"window.a=1"')
+p.html('<body>s</body>'); p.wait(203); check('string page reads the data', settled(get), '"window.a=1"')
+p.nav('https://app.local/www/index.html'); p.wait(203, test=lambda r: r.s().startswith('https')); check('virtual host reads the data', settled(get), '"window.a=1"')
+p.nav(f'http://127.0.0.1:{site.server_port}/'); p.wait(203, test=lambda r: r.s().startswith('http'))
+check('web page: fetch', settled(get), '"refused"'); check('web page: script', settled(element('script')), '"refused"')
+check('web page: sandboxed frame', settled(inside(f'fetch("{data}").then(r=>r.text())')), '"refused"')
+check('web page: worker', settled(worker()), '"refused"')
+# an app whose own pages are on the web: its manifest names them
+def hosted(name, rules):
+    folder = f'{DIR}/{name}'; os.makedirs(folder + '/Www', exist_ok=True); open(folder + '/Www/a.js', 'w').write('window.a=1'); open(folder + '/AppxManifest.xml', 'w').write(f'<Package><Applications><Application Id="App"><uap:ApplicationContentUriRules>{rules}</uap:ApplicationContentUriRules></Application></Applications></Package>')
+    e = Engine(profile=folder + '-profile'); p = Page(e, on={200: lambda p, r: (0, b'')}, package=folder)
+    got = []
+    for host in ('127.0.0.1', 'localhost'): p.nav(f'http://{host}:{site.server_port}/'); p.wait(203, test=lambda r: r.s().startswith('http://' + host)); got += [settled(get, p), settled(worker(), p)]
+    e.end(); return got
+yes, no = '"window.a=1"', '"refused"'
+check('hosted app', hosted('hosted', '<uap:Rule Type="include" Match="http://127.0.0.1/*" WindowsRuntimeAccess="all"/>'), [yes, yes, no, no])
+check('rules without access', hosted('ruled', '<uap:Rule Type="include" Match="http://127.0.0.1/*"/><uap:Rule Type="include" Match="http://localhost/" WindowsRuntimeAccess="none"/><!--<uap:Rule Type="include" Match="http://localhost/" WindowsRuntimeAccess="all"/>-->'), [no] * 4)
+site.shutdown()
 print('navigations', nav[:6]); print('frames', p.frames); print('exit', e.end()); print(f'{ok} ok, {bad} failed, {time.time()-t:.1f}s'); sys.exit(bad > 0)

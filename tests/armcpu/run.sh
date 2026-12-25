@@ -5,11 +5,12 @@
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
-out="$repo/build/armcpu"
+build="${UWP_BUILD_DIR:-$repo/build}"
+out="$build/armcpu"
 mkdir -p "$out"
 "$repo/scripts/build-dynarmic.sh" --source-only
 docker build -q -t wine-pogue-dynarmic -f "$repo/docker/Dockerfile.dynarmic" "$repo/docker" >/dev/null
-docker run --rm -u "$(id -u):$(id -g)" -v "$repo/build:/build" -v "$here:/armcpu:ro" \
+docker run --rm -u "$(id -u):$(id -g)" -v "$build:/build" -v "$here:/armcpu:ro" \
     -v "$repo/third_party/boost:/opt/boost:ro" wine-pogue-dynarmic sh -c '
     set -e
     B=/build/armcpu/dynarmic-linux

@@ -1,0 +1,403 @@
+Subject: steamclient: Limits and lifetimes for what other computers on the network send.
+
+The numbers of players, connections, lobbies and members are limited, a connection that doesn't say who it is ends after
+ten seconds, "who is there" is answered at most once a second, and an invitation window opens once per player. A lobby's
+members are taken only as the answer to our own request or from its owner.
+
+Texts given to the game as pointers stay valid for a while after they are replaced. A message is sent at once, not when
+the thread next wakes, which it does less often while nobody is connected. A lobby search ends without the network thread
+too. A leaderboard entry keeps all of its 64 details.
+
+diff --git a/dlls/steamclient/lan.c b/dlls/steamclient/lan.c
+--- a/dlls/steamclient/lan.c
++++ b/dlls/steamclient/lan.c
+@@ -19,6 +19,9 @@
+ #define BEACON_MAGIC 0x31535057   /* "WPS1" */
+ #define MAX_FRAME (8 * 1024 * 1024)
+ #define PEER_TIMEOUT 8000
++#define HELLO_TIMEOUT 10000
++#define MAX_PEERS 1024
++#define MAX_LINKS 128
+ 
+ enum { BEACON_HELLO = 1, BEACON_BYE, BEACON_WHO, BEACON_LOBBY };   /* BEACON_SERVER (5) is in private.h */
+ 
+@@ -28,6 +31,7 @@
+     SOCKET s;
+     struct peer *peer;      /* NULL for an accepted link until its hello */
+     BOOL outgoing, connecting, dead;
++    DWORD since;            /* when it was made */
+     struct wbuf in, out;    /* in: received bytes, n used; out: waiting to be sent, n used */
+ };
+ 
+@@ -40,6 +44,8 @@
+ static BOOL started;
+ static char *my_rich[48];   /* our rich presence: key, value, ... */
+ static DWORD last_hello, start_time;
++static DWORD last_answer;   /* to a "who is there" */
++static BOOL answer_due;
+ static UINT32 my_lobby_hint;
+ 
+ /* ---- buffers ---- */
+@@ -81,6 +87,17 @@
+ }
+ 
+ DWORD lan_now(void) { return GetTickCount(); }
++BOOL lan_running(void) { return running; }
++
++/* Strings given to the game as pointers can be replaced or removed by the LAN thread while the game still reads them:
++ * the last ones are kept for a while instead of being freed at once. */
++void retire_string(char *s)
++{
++    static void *retired[1024];
++    static LONG next;
++    UINT32 i = (UINT32)InterlockedIncrement(&next) % ARRAY_SIZE(retired);
++    HeapFree(GetProcessHeap(), 0, InterlockedExchangePointer(&retired[i], s));
++}
+ BOOL lan_enabled(void)
+ {
+     WCHAR v[8];
+@@ -193,6 +210,7 @@
+     l->s = s;
+     l->peer = p;
+     l->outgoing = outgoing;
++    l->since = lan_now();
+     ioctlsocket(s, FIONBIO, &on);
+     list_add_tail(&links, &l->entry);
+     return l;
+@@ -211,6 +229,15 @@
+     w_free(&b);
+ }
+ 
++static void link_flush(struct link *l)
++{
++    int n;
++    if (l->dead || l->connecting || !l->out.n) return;
++    n = send(l->s, (char *)l->out.d, l->out.n, 0);
++    if (n > 0) { memmove(l->out.d, l->out.d + n, l->out.n - n); l->out.n -= n; }
++    else if (n < 0 && WSAGetLastError() != WSAEWOULDBLOCK) l->dead = TRUE;
++}
++
+ static void connect_peer(struct peer *p)
+ {
+     struct sockaddr_in a = { 0 };
+@@ -237,6 +264,7 @@
+     w_u32(&l->out, len + 1);
+     w_u8(&l->out, type);
+     w_bytes(&l->out, data, len);
++    link_flush(l);   /* now, not when the thread next wakes */
+     return TRUE;
+ }
+ 
+@@ -249,12 +277,18 @@
+     struct sockaddr_in a;
+     int alen = sizeof(a);
+     if (!r_str(r, name, sizeof(name)) || r->err || id == steam_id || !id) { l->dead = TRUE; return; }
++    if (!lan_find_peer(id) && list_count(&peers) >= MAX_PEERS) { l->dead = TRUE; return; }
+     p = lan_get_peer(id, TRUE);
+     if (!getpeername(l->s, (struct sockaddr *)&a, &alen) && !p->ip) p->ip = a.sin_addr.s_addr;
+     if (port) p->tcp_port = port;
+     p->appid = appid;
+     lstrcpynA(p->name, name, sizeof(p->name));
+     p->last_seen = lan_now();
++    if (l->peer && l->peer != p)   /* another player answers on it: the one before has no link to it any more */
++    {
++        if (l->peer->out == l) l->peer->out = NULL;
++        if (l->peer->in == l) l->peer->in = NULL;
++    }
+     l->peer = p;
+     if (!l->outgoing) { if (p->in && p->in != l) p->in->dead = TRUE; p->in = l; }
+     peer_online(p, TRUE);
+@@ -268,7 +302,8 @@
+         UINT32 len;
+         struct rbuf r;
+         memcpy(&len, l->in.d + pos, 4);
+-        if (!len || len > MAX_FRAME) { l->dead = TRUE; return; }
++        /* a hello is small: nothing bigger before it */
++        if (!len || len > MAX_FRAME || (!l->peer && len > 4096)) { l->dead = TRUE; return; }
+         if (l->in.n - pos - 4 < len) break;
+         r.d = l->in.d + pos + 5;
+         r.n = len - 1;
+@@ -401,14 +436,9 @@
+     {
+         if ((p = lan_find_peer(id))) peer_online(p, FALSE);
+     }
+-    else if (kind == BEACON_WHO)
+-    {
+-        send_beacon(BEACON_HELLO, NULL);
+-        lobby_announce_all();
+-        server_announce();
+-    }
++    else if (kind == BEACON_WHO) answer_due = TRUE;   /* by the thread, at most once a second */
+     else if (kind == BEACON_SERVER) server_beacon(from->sin_addr.s_addr, &r);
+-    else if (kind == BEACON_HELLO || kind == BEACON_LOBBY)
++    else if ((kind == BEACON_HELLO || kind == BEACON_LOBBY) && (lan_find_peer(id) || list_count(&peers) < MAX_PEERS))
+     {
+         p = lan_get_peer(id, TRUE);
+         p->ip = from->sin_addr.s_addr;
+@@ -435,7 +465,7 @@
+             if (!same)
+             {
+                 struct rich_update u = { p->id, appid };
+-                clear_rich(p->rich);
++                for (i = 0; p->rich[i]; i++) retire_string(p->rich[i]);
+                 memcpy(p->rich, rich, sizeof(rich));
+                 push_callback(336, &u, sizeof(u));   /* FriendRichPresenceUpdate_t */
+                 changed = TRUE;
+@@ -455,14 +485,14 @@
+ {
+     while (running)
+     {
+-        fd_set rd, wr;
++        fd_set rd, wr, ex;
+         struct link *l, *next;
+         struct timeval tv = { 0, 20000 };
+         DWORD now;
+         BYTE buf[2048];
+         int n;
+ 
+-        FD_ZERO(&rd); FD_ZERO(&wr);
++        FD_ZERO(&rd); FD_ZERO(&wr); FD_ZERO(&ex);
+         FD_SET(udp_sock, &rd);
+         FD_SET(listen_sock, &rd);
+         EnterCriticalSection(&steam_cs);
+@@ -470,9 +500,12 @@
+         {
+             FD_SET(l->s, &rd);
+             if (l->connecting || l->out.n) FD_SET(l->s, &wr);
++            if (l->connecting) FD_SET(l->s, &ex);   /* where a failed connect shows */
+         }
++        /* with no links the timers are all there is to keep, and data wakes the select anyway */
++        if (list_empty(&links)) tv.tv_usec = 100000;
+         LeaveCriticalSection(&steam_cs);
+-        select(0, &rd, &wr, NULL, &tv);
++        select(0, &rd, &wr, &ex, &tv);
+ 
+         if (FD_ISSET(udp_sock, &rd))
+             while (TRUE)
+@@ -491,7 +524,8 @@
+             while ((s = accept(listen_sock, (struct sockaddr *)&from, &flen)) != INVALID_SOCKET)
+             {
+                 EnterCriticalSection(&steam_cs);
+-                link_new(s, NULL, FALSE);
++                if (list_count(&links) < MAX_LINKS) link_new(s, NULL, FALSE);
++                else closesocket(s);
+                 LeaveCriticalSection(&steam_cs);
+                 flen = sizeof(from);
+             }
+@@ -500,13 +534,9 @@
+         EnterCriticalSection(&steam_cs);
+         LIST_FOR_EACH_ENTRY_SAFE(l, next, &links, struct link, entry)
+         {
+-            if (FD_ISSET(l->s, &wr) && l->connecting) l->connecting = FALSE;
+-            if (!l->connecting && l->out.n && FD_ISSET(l->s, &wr))
+-            {
+-                n = send(l->s, (char *)l->out.d, l->out.n, 0);
+-                if (n > 0) { memmove(l->out.d, l->out.d + n, l->out.n - n); l->out.n -= n; }
+-                else if (n < 0 && WSAGetLastError() != WSAEWOULDBLOCK) l->dead = TRUE;
+-            }
++            if (l->connecting && FD_ISSET(l->s, &ex)) l->dead = TRUE;
++            else if (l->connecting && FD_ISSET(l->s, &wr)) l->connecting = FALSE;
++            if (FD_ISSET(l->s, &wr)) link_flush(l);
+             if (FD_ISSET(l->s, &rd))
+             {
+                 LeaveCriticalSection(&steam_cs);
+@@ -515,10 +545,19 @@
+                 if (n > 0) { w_bytes(&l->in, buf, n); LeaveCriticalSection(&steam_cs); link_frames(l); EnterCriticalSection(&steam_cs); }
+                 else if (n == 0 || WSAGetLastError() != WSAEWOULDBLOCK) l->dead = TRUE;
+             }
++            if (!l->outgoing && !l->peer && lan_now() - l->since > HELLO_TIMEOUT) l->dead = TRUE;
+             if (l->dead) link_free(l);
+         }
+ 
+         now = lan_now();
++        if (answer_due && now - last_answer >= 1000)
++        {
++            answer_due = FALSE;
++            last_answer = now;
++            send_beacon(BEACON_HELLO, NULL);
++            lobby_announce_all();
++            server_announce();
++        }
+         if (now - last_hello >= 2000)
+         {
+             struct peer *p, *pn;
+@@ -756,7 +795,7 @@
+ 
+ /* ---- invitations: asked about at once, in a window of their own ---- */
+ 
+-struct invite_ask { UINT64 from; UINT64 lobby; char connect[256]; char name[64]; };
++struct invite_ask { struct peer *peer; UINT64 from; UINT64 lobby; char connect[256]; char name[64]; };
+ 
+ static DWORD WINAPI invite_dialog(void *arg)
+ {
+@@ -778,6 +817,7 @@
+             push_callback(337, &j, sizeof(j));   /* GameRichPresenceJoinRequested_t */
+         }
+     }
++    InterlockedExchange(&a->peer->asking, 0);   /* peers are never freed */
+     HeapFree(GetProcessHeap(), 0, a);
+     return 0;
+ }
+@@ -797,6 +837,7 @@
+         push_callback(503, &inv, sizeof(inv));   /* LobbyInvite_t */
+     }
+     a = xalloc(sizeof(*a));
++    a->peer = p;
+     a->from = p->id;
+     a->lobby = kind == 1 ? lobby : 0;
+     lstrcpynA(a->connect, connect, sizeof(a->connect));
+@@ -808,7 +849,17 @@
+         HeapFree(GetProcessHeap(), 0, a);
+         return;
+     }
+-    CloseHandle(CreateThread(NULL, 0, invite_dialog, a, 0, NULL));
++    if (InterlockedCompareExchange(&p->asking, 1, 0)) HeapFree(GetProcessHeap(), 0, a);   /* one window at a time */
++    else
++    {
++        HANDLE t = CreateThread(NULL, 0, invite_dialog, a, 0, NULL);
++        if (t) CloseHandle(t);
++        else
++        {
++            InterlockedExchange(&p->asking, 0);
++            HeapFree(GetProcessHeap(), 0, a);
++        }
++    }
+ }
+ 
+ #define K(c, n, f) { #c, #n, f }
+diff --git a/dlls/steamclient/lobby.c b/dlls/steamclient/lobby.c
+--- a/dlls/steamclient/lobby.c
++++ b/dlls/steamclient/lobby.c
+@@ -78,7 +78,7 @@
+         if (!strcmp(kv->k[i], k))
+         {
+             if (v && !strcmp(kv->v[i], v)) return FALSE;
+-            HeapFree(GetProcessHeap(), 0, kv->v[i]);
++            retire_string(kv->v[i]);
+             if (v) { kv->v[i] = dup_str(v); return TRUE; }
+             HeapFree(GetProcessHeap(), 0, kv->k[i]);
+             memmove(kv->k + i, kv->k + i + 1, (kv->n - i - 1) * sizeof(char *));
+@@ -135,6 +135,9 @@
+     return l;
+ }
+ 
++#define MAX_LOBBIES 512
++#define MAX_MEMBERS 1024
++
+ static void drop_lobby(struct lobby *l)
+ {
+     int i;
+@@ -280,18 +283,14 @@
+     w_u8(&w, l->joinable);
+     w_u32(&w, l->nmembers);
+     {
+-        struct kv small = { 0 };
+-        int i, size = 0;
+-        for (i = 0; i < l->data.n; i++)
++        int i, n, size = 0;   /* the data that fits in a beacon, written as w_kv does */
++        for (n = 0; n < l->data.n && n < 255; n++)
+         {
+-            size += strlen(l->data.k[i]) + strlen(l->data.v[i]) + 4;
++            size += strlen(l->data.k[n]) + strlen(l->data.v[n]) + 4;
+             if (size > 900) break;
+-            kv_set(&small, l->data.k[i], l->data.v[i]);
+         }
+-        w_kv(&w, &small);
+-        kv_clear(&small);
+-        HeapFree(GetProcessHeap(), 0, small.k);
+-        HeapFree(GetProcessHeap(), 0, small.v);
++        w_u8(&w, n);
++        for (i = 0; i < n; i++) { w_str(&w, l->data.k[i]); w_str(&w, l->data.v[i]); }
+     }
+     lan_broadcast(w.d, w.n);
+     w_free(&w);
+@@ -315,6 +314,14 @@
+     if (what != 1 || r->err || !id) return;
+     nm = r_u32(r);
+     if (find_lobby(id) && find_lobby(id)->joined) return;
++    if (!find_lobby(id) && list_count(&lobbies) >= MAX_LOBBIES)   /* the one heard of longest ago makes room */
++    {
++        struct lobby *old = NULL;
++        LIST_FOR_EACH_ENTRY(l, &lobbies, struct lobby, entry)
++            if (!l->joined && (!old || (int)(l->seen - old->seen) < 0)) old = l;
++        if (!old) return;
++        drop_lobby(old);
++    }
+     l = get_lobby(id);
+     l->owner = owner; l->type = type; l->max = max; l->joinable = joinable;
+     l->announced_members = nm;
+@@ -419,7 +426,8 @@
+     else
+     {
+         list_wait.call = call; list_wait.start = lan_now(); list_wait.active = TRUE;
+-        lan_ask_who();
++        if (lan_running()) lan_ask_who();
++        else finish_list();   /* there is no thread to end the wait: what there is now */
+     }
+     LeaveCriticalSection(&steam_cs);
+     return call;
+@@ -896,6 +904,10 @@
+     {
+         struct pending_join *pj, *next;
+         UINT32 n, i;
++        BOOL asked = l && l->joined && p->id == l->owner;
++        LIST_FOR_EACH_ENTRY(pj, &joins, struct pending_join, entry)
++            if (pj->lobby == id) asked = TRUE;
++        if (!asked) break;   /* only the answer to our request, or from the owner */
+         r_u8(r); r_u64(r);   /* the meta's kind and id */
+         if (!l) l = get_lobby(id);
+         if (l->joined && l->owner == steam_id) break;
+@@ -903,7 +915,7 @@
+         r_kv(r, &l->data);
+         n = r_u32(r);
+         while (l->nmembers) del_member(l, l->members[0].id);
+-        for (i = 0; i < n && !r->err; i++)
++        for (i = 0; i < n && i < MAX_MEMBERS && !r->err; i++)
+         {
+             UINT64 mid = r_u64(r);
+             char name[64];
+diff --git a/dlls/steamclient/private.h b/dlls/steamclient/private.h
+--- a/dlls/steamclient/private.h
++++ b/dlls/steamclient/private.h
+@@ -57,12 +57,15 @@
+     /* ISteamNetworking sessions */
+     BOOL p2p_open, p2p_requested;
+     BOOL msg_open, msg_requested;
++    LONG asking;          /* an invitation window of theirs is open */
+ };
+ 
+ BOOL lan_enabled(void);
+ void lan_start(void);
+ void lan_stop(void);
+ DWORD lan_now(void);
++BOOL lan_running(void);
++void retire_string(char *s);
+ struct peer *lan_find_peer(UINT64 id);
+ struct peer *lan_get_peer(UINT64 id, BOOL create);
+ int lan_online_count(void);
+diff --git a/dlls/steamclient/stats.c b/dlls/steamclient/stats.c
+--- a/dlls/steamclient/stats.c
++++ b/dlls/steamclient/stats.c
+@@ -122,11 +122,11 @@
+     buf[got] = 0;
+     for (line = buf; line && *line; line = next)
+     {
+-        char *f[16];
++        char *f[3 + 64];   /* a leaderboard entry with all its details */
+         int n = 0;
+         next = strchr(line, '\n');
+         if (next) *next++ = 0;
+-        for (f[n++] = line; n < 16 && (line = strchr(line, '\t')); f[n++] = line) *line++ = 0;
++        for (f[n++] = line; n < ARRAY_SIZE(f) && (line = strchr(line, '\t')); f[n++] = line) *line++ = 0;
+         if (!strcmp(f[0], "S") && n >= 4)
+         {
+             struct stat_ent *s = find_stat(f[1], TRUE);
+@@ -164,7 +164,7 @@
+     struct ach_ent *a;
+     struct board *b;
+     struct wbuf w = { 0 };
+-    char line[512];
++    char line[1024];
+     HANDLE h;
+     DWORD put;
+     BOOL ok;

@@ -1,0 +1,130 @@
+Subject: xlive: Session properties from the network are numbers, and settings keep their size.
+
+A session found on the network could carry properties with pointers of the other computer in them: only numbers are taken.
+A profile setting is kept up to the 1000 bytes it may have, where it was cut at 120. The session thread sleeps until
+something comes or its next message is due.
+
+diff --git a/dlls/xlive/main.c b/dlls/xlive/main.c
+--- a/dlls/xlive/main.c
++++ b/dlls/xlive/main.c
+@@ -484,6 +484,8 @@
+ static struct list achievements = LIST_INIT(achievements);
+ static BOOL profile_loaded;
+ 
++#define MAX_SETTING 1000   /* XPROFILE_SETTING_MAX_SIZE, what the title-specific settings hold */
++
+ static void profile_path(WCHAR *path) { xlive_data_dir(path, MAX_PATH * 2, L"profile.txt"); }
+ 
+ static void profile_save(void)
+@@ -492,11 +494,11 @@
+     struct setting *s;
+     struct achievement *a;
+     size_t cap = 4096, len = 0;
+-    char *out = malloc(cap), line[512];
++    char *out = malloc(cap), line[2 * MAX_SETTING + 64];
+     if (!out) return;
+     LIST_FOR_EACH_ENTRY(s, &settings, struct setting, entry)
+     {
+-        DWORD i, n = min(s->size, 120);
++        DWORD i, n = min(s->size, MAX_SETTING);
+         int l = sprintf(line, "set %lu %u ", s->id, s->type);
+         for (i = 0; i < n; i++) l += sprintf(line + l, "%02x", s->data[i]);
+         line[l++] = '\n';
+@@ -549,14 +551,14 @@
+     for (p = (char *)data; *p; p = end)
+     {
+         unsigned int id, type, t;
+-        char hex[256];
++        char hex[2 * MAX_SETTING + 1];
+         end = strchr(p, '\n');
+         if (end) *end++ = 0; else end = p + strlen(p);
+-        if (sscanf(p, "set %u %u %255s", &id, &type, hex) >= 2)
++        if (sscanf(p, "set %u %u %2000s", &id, &type, hex) >= 2)
+         {
+-            BYTE bytes[128];
++            BYTE bytes[MAX_SETTING];
+             DWORD n = 0, i;
+-            if (sscanf(p, "set %u %u %255s", &id, &type, hex) < 3) hex[0] = 0;
++            if (sscanf(p, "set %u %u %2000s", &id, &type, hex) < 3) hex[0] = 0;
+             for (i = 0; hex[i] && hex[i + 1] && n < sizeof(bytes); i += 2) { unsigned int b; if (sscanf(hex + i, "%2x", &b) != 1) break; bytes[n++] = b; }
+             put_setting(id, type, bytes, n);
+         }
+@@ -655,8 +657,8 @@
+     for (i = 0; i < count; i++)
+     {
+         const struct user_data *d = &in[i].data;
+-        if (d->type == XUSER_DATA_TYPE_BINARY && d->u.bin.pb) put_setting(in[i].id, d->type, d->u.bin.pb, min(d->u.bin.cb, 120));
+-        else if (d->type == XUSER_DATA_TYPE_UNICODE && d->u.str.pwsz) put_setting(in[i].id, d->type, (BYTE *)d->u.str.pwsz, min(d->u.str.cch ? (d->u.str.cch - 1) * 2 : 0, 120));
++        if (d->type == XUSER_DATA_TYPE_BINARY && d->u.bin.pb) put_setting(in[i].id, d->type, d->u.bin.pb, min(d->u.bin.cb, MAX_SETTING));
++        else if (d->type == XUSER_DATA_TYPE_UNICODE && d->u.str.pwsz) put_setting(in[i].id, d->type, (BYTE *)d->u.str.pwsz, min(d->u.str.cch ? (d->u.str.cch - 1) * 2 : 0, MAX_SETTING));
+         else if (d->type != XUSER_DATA_TYPE_NULL) put_setting(in[i].id, d->type, (const BYTE *)&d->u, 8);
+     }
+     profile_save();
+diff --git a/dlls/xlive/session.c b/dlls/xlive/session.c
+--- a/dlls/xlive/session.c
++++ b/dlls/xlive/session.c
+@@ -97,6 +97,7 @@
+ static void got_beacon(const struct beacon *b)
+ {
+     struct remote *r;
++    DWORD i, n;
+     if (b->magic != BEACON_MAGIC || b->version != 2 || b->nctx > XLIVE_MAX_PROPS || b->nprops > XLIVE_MAX_PROPS || b->instance == instance_id) return;
+     EnterCriticalSection(&cs);
+     LIST_FOR_EACH_ENTRY(r, &remotes, struct remote, entry)
+@@ -105,33 +106,46 @@
+     list_add_tail(&remotes, &r->entry);
+ found:
+     r->b = *b;
++    /* numbers only: a string or binary property would carry a pointer of the sender's */
++    for (i = n = 0; i < r->b.nprops; i++)
++    {
++        BYTE type = r->b.props[i].type;
++        if (type <= 3 || type == 5 || type == 7) r->b.props[n++] = r->b.props[i];
++    }
++    r->b.nprops = n;
+     r->seen = GetTickCount();
+     LeaveCriticalSection(&cs);
+ }
+ 
+ static DWORD WINAPI lan_thread(void *arg)
+ {
+-    DWORD last = 0;
+-    while (WaitForSingleObject(stop_event, 0) == WAIT_TIMEOUT)
++    HANDLE waits[2] = { stop_event, WSACreateEvent() };
++    DWORD last = 0, wait = 0;
++
++    WSAEventSelect(sock, waits[1], FD_READ);
++    while (WaitForMultipleObjects(2, waits, FALSE, wait) != WAIT_OBJECT_0)
+     {
+-        fd_set set;
+-        struct timeval tv = { 0, 200000 };
+-        DWORD now = GetTickCount();
++        DWORD now = GetTickCount(), i;
+         struct remote *r, *next;
++        struct beacon b;
++        int n;
+ 
+         if (now - last >= 1000) { last = now; send_beacons(); }
+-        FD_ZERO(&set); FD_SET(sock, &set);
+-        if (select(0, &set, NULL, NULL, &tv) > 0)
++        WSAResetEvent(waits[1]);
++        for (i = 0; i < 64; i++)
+         {
+-            struct beacon b;
+-            int n = recv(sock, (char *)&b, sizeof(b), 0);
++            n = recv(sock, (char *)&b, sizeof(b), 0);
+             if (n == sizeof(b)) got_beacon(&b);
++            else if (n == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK) break;
+         }
++        /* until the next beacon of our own; less when more datagrams may be waiting */
++        wait = i == 64 ? 0 : 1000 - min(GetTickCount() - last, 1000);
+         EnterCriticalSection(&cs);
+         LIST_FOR_EACH_ENTRY_SAFE(r, next, &remotes, struct remote, entry)
+-            if (now - r->seen > 5000) { list_remove(&r->entry); free(r); }
++            if ((int)(now - r->seen) > 5000) { list_remove(&r->entry); free(r); }
+         LeaveCriticalSection(&cs);
+     }
++    WSACloseEvent(waits[1]);
+     return 0;
+ }
+ 

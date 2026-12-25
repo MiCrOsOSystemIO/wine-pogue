@@ -1,0 +1,146 @@
+Subject: xgameruntime: A save file is whole at every moment.
+
+A file of a save container is written beside the old one and then takes its place, and a write that fails is told to the
+game. A container's name can't stand for the folder of all containers. A thread waiting in XTaskQueueDispatch is woken
+when its queue ends.
+
+diff --git a/dlls/xgameruntime/package.c b/dlls/xgameruntime/package.c
+--- a/dlls/xgameruntime/package.c
++++ b/dlls/xgameruntime/package.c
+@@ -488,6 +488,49 @@
+     return TRUE;
+ }
+ 
++/* Save files are written under a temporary name first, beside the containers' folders, so that a write cut short
++ * leaves the old file. A container's escaped name never has "%tmp" in it. */
++static void delete_temp_files( const WCHAR *root )
++{
++    WCHAR pattern[MAX_PATH], path[MAX_PATH];
++    WIN32_FIND_DATAW data;
++    HANDLE find;
++
++    swprintf( pattern, ARRAY_SIZE(pattern), L"%s\\%%tmp-*", root );
++    if ((find = FindFirstFileW( pattern, &data )) == INVALID_HANDLE_VALUE) return;
++    do
++    {
++        swprintf( path, ARRAY_SIZE(path), L"%s\\%s", root, data.cFileName );
++        DeleteFileW( path );
++    } while (FindNextFileW( find, &data ));
++    FindClose( find );
++}
++
++static HRESULT write_save_file( const WCHAR *container_path, const WCHAR *path, const void *data, DWORD size )
++{
++    WCHAR temp[MAX_PATH];
++    DWORD written, error = ERROR_SUCCESS;
++    HANDLE handle;
++
++    swprintf( temp, ARRAY_SIZE(temp), L"%.*s\\%%tmp-%04lx",
++              (int)(wcsrchr( container_path, '\\' ) - container_path), container_path, GetCurrentThreadId() );
++    handle = CreateFileW( temp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL );
++    if (handle == INVALID_HANDLE_VALUE) return HRESULT_FROM_WIN32( GetLastError() );
++    if (!WriteFile( handle, data, size, &written, NULL )) error = GetLastError();
++    else if (written != size) error = ERROR_WRITE_FAULT;
++    CloseHandle( handle );
++    if (!error && !MoveFileExW( temp, path, MOVEFILE_REPLACE_EXISTING )) error = GetLastError();
++    if (error) DeleteFileW( temp );
++    return HRESULT_FROM_WIN32( error );
++}
++
++/* "", "." and "..", which Windows also reads with more dots and spaces, would name the folder of all containers
++ * or one above it */
++static BOOL valid_container_name( const char *name )
++{
++    return name[strspn( name, ". " )] != 0;
++}
++
+ static HRESULT WINAPI save_InitializeProvider( void *iface, void *user, const char *config_id, BOOLEAN sync_on_demand, struct save_provider **out )
+ {
+     struct save_provider *provider;
+@@ -501,6 +544,7 @@
+         free( provider );
+         return E_FAIL;
+     }
++    delete_temp_files( provider->root );
+     *out = provider;
+     return S_OK;
+ }
+@@ -636,7 +680,7 @@
+     WCHAR path[MAX_PATH], file[256];
+ 
+     TRACE( "container %s.\n", debugstr_a(name) );
+-    if (!provider || !name) return E_INVALIDARG;
++    if (!provider || !name || !valid_container_name( name )) return E_INVALIDARG;
+     file_name( name, file, ARRAY_SIZE(file) );
+     swprintf( path, ARRAY_SIZE(path), L"%s\\%s", provider->root, file );
+     delete_folder( path );
+@@ -721,7 +765,8 @@
+     WCHAR file[256];
+ 
+     TRACE( "container %s.\n", debugstr_a(name) );
+-    if (!provider || provider->magic != XGAMERUNTIME_MAGIC || !name || !out) return E_INVALIDARG;
++    if (!provider || provider->magic != XGAMERUNTIME_MAGIC || !name || !valid_container_name( name ) || !out)
++        return E_INVALIDARG;
+     if (!(container = calloc( 1, sizeof(*container) ))) return E_OUTOFMEMORY;
+     container->magic = XGAMERUNTIME_MAGIC;
+     container->provider = provider;
+@@ -946,8 +991,7 @@
+ {
+     struct pending_write *write;
+     WCHAR path[MAX_PATH], file[256];
+-    HANDLE handle;
+-    DWORD written;
++    HRESULT hr;
+ 
+     if (!update || update->magic != XGAMERUNTIME_MAGIC) return E_INVALIDARG;
+     CreateDirectoryW( update->container->path, NULL );
+@@ -960,19 +1004,12 @@
+             DeleteFileW( path );
+             continue;
+         }
+-        handle = CreateFileW( path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL );
+-        if (handle == INVALID_HANDLE_VALUE) return HRESULT_FROM_WIN32( GetLastError() );
+-        WriteFile( handle, write->data, write->size, &written, NULL );
+-        CloseHandle( handle );
++        if (FAILED(hr = write_save_file( update->container->path, path, write->data, write->size ))) return hr;
+     }
+     if (update->display_name[0])
+     {
+         swprintf( path, ARRAY_SIZE(path), L"%s.name", update->container->path );
+-        if ((handle = CreateFileW( path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL )) != INVALID_HANDLE_VALUE)
+-        {
+-            WriteFile( handle, update->display_name, strlen( update->display_name ), &written, NULL );
+-            CloseHandle( handle );
+-        }
++        write_save_file( update->container->path, path, update->display_name, strlen( update->display_name ) );
+     }
+     return S_OK;
+ }
+diff --git a/dlls/xgameruntime/taskqueue.c b/dlls/xgameruntime/taskqueue.c
+--- a/dlls/xgameruntime/taskqueue.c
++++ b/dlls/xgameruntime/taskqueue.c
+@@ -191,8 +191,12 @@
+ /* called with queue_cs held: the queue's terminated callback once nothing it queued is left */
+ static void check_terminated( struct queue *queue, struct list *done )
+ {
++    unsigned int i;
++
+     if (!queue->terminated || queue->terminated_done || queue->pending) return;
+     queue->terminated_done = TRUE;
++    /* wake a thread waiting in XTaskQueueDispatch: nothing more is coming */
++    for (i = 0; i < 2; i++) if (queue->ports[i]->ready) SetEvent( queue->ports[i]->ready );
+     if (queue->on_terminated)
+     {
+         struct item *item = calloc( 1, sizeof(*item) );
+@@ -453,6 +457,11 @@
+             return TRUE;
+         }
+         if (!timeout) return FALSE;
++        if (queue->terminated_done)
++        {
++            SetEvent( port->ready );   /* for any other thread waiting here */
++            return FALSE;
++        }
+         if (timeout != INFINITE)
+         {
+             DWORD spent = GetTickCount() - start;

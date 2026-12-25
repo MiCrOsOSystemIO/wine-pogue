@@ -1,0 +1,200 @@
+Subject: msxml3: The Xbox stand-in's saves are whole at every moment.
+
+A save is written beside the old one, in all of its blocks, and then takes its place. One that can't be written is
+answered as an error. An address or method too long is cut off with its end in place, a friends list too long isn't cut
+in the middle of a name, and an aborted request's handle is closed once.
+
+diff --git a/dlls/msxml3/httprequest2.c b/dlls/msxml3/httprequest2.c
+--- a/dlls/msxml3/httprequest2.c
++++ b/dlls/msxml3/httprequest2.c
+@@ -327,6 +327,7 @@
+     DWORD status = 0, size, read, flags;
+     char *data = NULL, *new;
+     size_t len = 0, capacity = 0;
++    BOOL published = FALSE;
+     HRESULT hr = S_OK;
+     int timeout;
+ 
+@@ -363,6 +364,7 @@
+         goto done;
+     }
+     request->handle = handle;
++    published = TRUE;
+     LeaveCriticalSection( &request->cs );
+ 
+     if (request->headers && *request->headers &&
+@@ -416,7 +418,9 @@
+     hr = winhttp_error();
+ done:
+     EnterCriticalSection( &request->cs );
+-    request->handle = NULL;
++    /* a handle that is no longer the request's was closed by Abort() */
++    if (published && request->handle != handle) handle = NULL;
++    else request->handle = NULL;
+     if (request->aborted) hr = E_ABORT;
+     LeaveCriticalSection( &request->cs );
+     if (handle) WinHttpCloseHandle( handle );
+diff --git a/dlls/msxml3/lan_friends.c b/dlls/msxml3/lan_friends.c
+--- a/dlls/msxml3/lan_friends.c
++++ b/dlls/msxml3/lan_friends.c
+@@ -31,10 +31,11 @@
+ 
+ unsigned int lan_friends_list( struct lan_friend *out, unsigned int max )
+ {
+-    ULONGLONG now = GetTickCount64();
++    ULONGLONG now;
+     unsigned int i, n = 0;
+ 
+     AcquireSRWLockShared( &lock );
++    now = GetTickCount64();   /* none was seen later than this */
+     for (i = 0; i < friend_count && n < max; i++)
+         if (now - last_seen[i] < LAN_EXPIRY) out[n++] = friends[i];
+     ReleaseSRWLockShared( &lock );
+diff --git a/dlls/msxml3/mc_fake.c b/dlls/msxml3/mc_fake.c
+--- a/dlls/msxml3/mc_fake.c
++++ b/dlls/msxml3/mc_fake.c
+@@ -404,15 +404,18 @@
+ 
+ static void persona_write( const char *slot, const char *data, size_t len )
+ {
+-    char path[MAX_PATH];
+-    DWORD written;
++    char path[MAX_PATH], tmp[MAX_PATH + 8];
++    DWORD written = 0;
+     HANDLE file;
++    BOOL ok;
+ 
+     if (!persona_file( slot, path, sizeof(path) )) return;
+-    file = CreateFileA( path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL );
++    snprintf( tmp, sizeof(tmp), "%s.tmp", path );
++    file = CreateFileA( tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL );
+     if (file == INVALID_HANDLE_VALUE) return;
+-    WriteFile( file, data, len, &written, NULL );
++    ok = WriteFile( file, data, len, &written, NULL ) && written == len;
+     CloseHandle( file );
++    if (!ok || !MoveFileExA( tmp, path, MOVEFILE_REPLACE_EXISTING )) DeleteFileA( tmp );
+ }
+ 
+ /* a stored profile in the form the service answers with: slot name, look, version and the hash of the look */
+diff --git a/dlls/msxml3/xbl_fake.c b/dlls/msxml3/xbl_fake.c
+--- a/dlls/msxml3/xbl_fake.c
++++ b/dlls/msxml3/xbl_fake.c
+@@ -376,18 +376,44 @@
+     return data;
+ }
+ 
+-static BOOL write_file( const char *path, const char *data, size_t len )
++/* appends to the file (or starts it anew); on failure what was in it before stays */
++static BOOL write_block( const char *path, const char *data, size_t len, DWORD disposition )
+ {
+-    HANDLE file = CreateFileA( path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL );
++    HANDLE file = CreateFileA( path, GENERIC_WRITE, 0, NULL, disposition, 0, NULL );
++    LARGE_INTEGER zero = {{ 0 }}, end;
+     DWORD written = 0;
+     BOOL ret;
+ 
+     if (file == INVALID_HANDLE_VALUE) return FALSE;
+-    ret = !len || WriteFile( file, data, len, &written, NULL );
++    ret = SetFilePointerEx( file, zero, &end, FILE_END ) &&
++          (!len || (WriteFile( file, data, len, &written, NULL ) && written == len));
++    if (!ret && SetFilePointerEx( file, end, NULL, FILE_BEGIN )) SetEndOfFile( file );
+     CloseHandle( file );
+     return ret;
+ }
+ 
++/* puts the finished "<path>.tmp" in the place of the file, which is whole at every moment */
++static BOOL commit_file( const char *path )
++{
++    char tmp[MAX_PATH * 2 + 8];
++
++    snprintf( tmp, sizeof(tmp), "%s.tmp", path );
++    if (MoveFileExA( tmp, path, MOVEFILE_REPLACE_EXISTING )) return TRUE;
++    WARN( "couldn't write %s: %lu\n", debugstr_a(path), GetLastError() );
++    DeleteFileA( tmp );
++    return FALSE;
++}
++
++static BOOL write_file( const char *path, const char *data, size_t len )
++{
++    char tmp[MAX_PATH * 2 + 8];
++
++    snprintf( tmp, sizeof(tmp), "%s.tmp", path );
++    if (write_block( tmp, data, len, CREATE_ALWAYS )) return commit_file( path );
++    DeleteFileA( tmp );
++    return FALSE;
++}
++
+ void json_escape( struct sbuf *sb, const char *str )
+ {
+     for (; *str; str++)
+@@ -473,20 +499,27 @@
+     }
+     if (!strcmp( method, "PUT" ))   /* an upload, in one block (finalBlock=true) or the next block of one */
+     {
+-        char block[16];
++        char block[16], final[16], tmp[MAX_PATH * 2 + 8];
++        BOOL ok;
++
+         make_folders( dir );
+         query_value( url, "blockNum", block, sizeof(block) );
++        query_value( url, "finalBlock", final, sizeof(final) );
++        snprintf( tmp, sizeof(tmp), "%s.tmp", file );
++        /* the blocks are gathered beside the old save, which the last one replaces */
+         if (block[0] && atoi( block ) > 0)
+         {
+-            HANDLE out = CreateFileA( file, FILE_APPEND_DATA, 0, NULL, OPEN_ALWAYS, 0, NULL );
+-            DWORD written;
+-            if (out != INVALID_HANDLE_VALUE)
+-            {
+-                if (req_len) WriteFile( out, req, req_len, &written, NULL );
+-                CloseHandle( out );
+-            }
++            if (GetFileAttributesA( tmp ) == INVALID_FILE_ATTRIBUTES) CopyFileA( file, tmp, TRUE );
++            ok = write_block( tmp, req, req_len, OPEN_ALWAYS );
++        }
++        else if (!(ok = write_block( tmp, req, req_len, CREATE_ALWAYS ))) DeleteFileA( tmp );
++        if (ok && _stricmp( final, "false" )) ok = commit_file( file );
++        if (!ok)
++        {
++            *status = 500;
++            sb_add( sb, "{\"code\":500,\"message\":\"Not saved\"}" );
++            return TRUE;
+         }
+-        else write_file( file, req, req_len );
+         query_value( url, "displayName", display, sizeof(display) );
+         if (display[0])
+         {
+@@ -895,7 +928,7 @@
+ BOOL xbl_fake_response( const WCHAR *method_w, const WCHAR *url_w, const char *req, size_t req_len, DWORD *status,
+                         char **body, size_t *body_len )
+ {
+-    char host[128], name[64], other[64], xuid[32], issued[40], expires[40], url[1024], path[1024], method[16];
++    char host[128], name[64], other[64], xuid[32], issued[40], expires[40], url[1024] = {0}, path[1024], method[16] = {0};
+     char ids[24][64], settings[48][64];
+     struct sbuf sb = { 0 };
+     unsigned int i, n, ns;
+@@ -905,8 +938,9 @@
+     if (!fake_enabled() || !get_host( url_w, host, sizeof(host) )) return FALSE;
+     if (!is_xbox_host( host ) && !mc_fake_host( host )) return FALSE;
+ 
+-    WideCharToMultiByte( CP_UTF8, 0, url_w, -1, url, sizeof(url), NULL, NULL );
+-    WideCharToMultiByte( CP_UTF8, 0, method_w, -1, method, sizeof(method), NULL, NULL );
++    /* one that doesn't fit is cut off, and the last byte stays 0 */
++    WideCharToMultiByte( CP_UTF8, 0, url_w, -1, url, sizeof(url) - 1, NULL, NULL );
++    WideCharToMultiByte( CP_UTF8, 0, method_w, -1, method, sizeof(method) - 1, NULL, NULL );
+     for (len = 0; url[len] && len < sizeof(path) - 1; len++) path[len] = tolower( (unsigned char)url[len] );
+     path[len] = 0;
+     player_name( name, sizeof(name) );
+diff --git a/dlls/msxml3/xbl_rta.c b/dlls/msxml3/xbl_rta.c
+--- a/dlls/msxml3/xbl_rta.c
++++ b/dlls/msxml3/xbl_rta.c
+@@ -67,7 +67,8 @@
+             sprintf( xuid, "\"%s\"", list[i].xuid );
+             if (!strstr( merged, xuid )) strcat( merged, xuid );
+         }
+-        lstrcpynA( rta->friends, merged, sizeof(rta->friends) );
++        /* a XUID cut off would be told as new again and again: then only those here now are kept */
++        strcpy( rta->friends, strlen( merged ) < sizeof(rta->friends) ? merged : now );
+         return TRUE;
+     }
+     if (friends_event( rta->friends_subscription, "Removed", rta->friends, now, reply, size ))

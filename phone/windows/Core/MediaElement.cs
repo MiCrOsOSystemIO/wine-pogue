@@ -25,7 +25,26 @@ namespace System.Windows.Controls
             // the stream to a file of its own (the player reads files)
             string file = Path.Combine(Path.GetTempPath(), "pogue-media-" + Guid.NewGuid().ToString("N"));
             using (var f = File.Create(file)) stream.CopyTo(f);
-            Open(new Uri(file));
+            Open(new Uri(file));       // (closes what was open, and deletes its file)
+            temporary = file;
+            lock (temporaries) temporaries.Add(file);
+        }
+        string temporary;
+        static readonly System.Collections.Generic.HashSet<string> temporaries = new System.Collections.Generic.HashSet<string>();
+        static readonly System.Collections.Generic.List<string> finished = new System.Collections.Generic.List<string>();   // to delete
+        static MediaElement() => AppDomain.CurrentDomain.ProcessExit += (s, e) => { lock (temporaries) { finished.AddRange(temporaries); DeleteFinished(); } };
+        /* a closed player can still have its file open for a moment: what can't be deleted yet is tried again later */
+        static bool DeleteFinished()
+        {
+            lock (temporaries)
+            {
+                finished.RemoveAll(f => { try { File.Delete(f); return true; } catch { return false; } });
+                return finished.Count == 0;
+            }
+        }
+        static async void DeleteSoon()
+        {
+            for (int i = 0; i < 10 && !DeleteFinished(); i++) await System.Threading.Tasks.Task.Delay(500).ConfigureAwait(false);
         }
         public void SetSource(MediaStreamSource mediaStreamSource) { Log.Write("MediaElement: media stream sources are not played"); Fail("media stream sources are not supported"); }
         public void RequestLog() { }
@@ -60,6 +79,13 @@ namespace System.Windows.Controls
             if (player != null) { try { player.Pause(); player.Dispose(); } catch { } player = null; }
             opened = ended = false;
             frame = null;
+            VideoFrames.Release?.Invoke(this);
+            if (temporary != null)
+            {
+                lock (temporaries) { temporaries.Remove(temporary); finished.Add(temporary); }
+                temporary = null;
+                DeleteSoon();
+            }
             State(MediaElementState.Closed);
         }
 
@@ -137,7 +163,7 @@ namespace System.Windows.Controls
             if (ended) { ended = false; try { player.PlaybackSession.Position = TimeSpan.Zero; } catch { } }
             try { player.Play(); } catch (Exception e) { Fail(e.Message); return; }
             State(MediaElementState.Playing);
-            Tick();
+            if (!ticking) { ticking = true; Tick(); }
         }
         public void Pause()
         {
@@ -156,12 +182,13 @@ namespace System.Windows.Controls
             Layout.Redraw();
         }
 
-        /* while playing: the position, and a redraw for the next picture */
+        /* while playing: the position, and a video's redraw for the next picture */
+        bool ticking;
         void Tick()
         {
-            if (player == null || CurrentState != MediaElementState.Playing) return;
+            if (player == null || CurrentState != MediaElementState.Playing) { ticking = false; return; }
             try { quiet = true; SetValue(PositionProperty, player.PlaybackSession.Position); } catch { } finally { quiet = false; }
-            Layout.Redraw();
+            if (NaturalVideoWidth > 0) Layout.Redraw();
             Threading.Dispatcher.Main.BeginInvokeLater(Tick, 15);
         }
 
@@ -201,6 +228,7 @@ namespace WinePogue.Phone
     public static class VideoFrames
     {
         public static Action<object, System.Windows.Controls.MediaElement> Copy;   // (the Windows.Media.Playback.MediaPlayer, its element)
+        public static Action<System.Windows.Controls.MediaElement> Release;   // drops what Copy keeps for an element
         public static void Deliver(System.Windows.Controls.MediaElement e, Bitmap b) => System.Windows.Threading.Dispatcher.Main.BeginInvoke(() => e.Frame(b));
     }
 }

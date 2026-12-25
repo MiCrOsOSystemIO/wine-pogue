@@ -1,0 +1,36 @@
+Subject: mshtml: Line breaks at the end of a request header's value are dropped.
+
+Only one inside the value is an error.
+
+diff --git a/dlls/mshtml/nsxhr.c b/dlls/mshtml/nsxhr.c
+--- a/dlls/mshtml/nsxhr.c
++++ b/dlls/mshtml/nsxhr.c
+@@ -682,6 +682,7 @@
+     if(!len || memchr(name_str, 0, len)) return NS_ERROR_DOM_SYNTAX_ERR;
+     /* a line break in the value would add headers of its own to the request */
+     len = nsACString_GetData(value, &value_str);
++    while(len && (value_str[len - 1] == '\r' || value_str[len - 1] == '\n')) len--;   /* at the end it is only dropped */
+     for(i = 0; i < len; i++)
+         if(!value_str[i] || value_str[i] == '\r' || value_str[i] == '\n') return NS_ERROR_DOM_SYNTAX_ERR;
+     for(c = name_str; *c; c++) if(*c <= ' ' || strchr("()<>@,;:\\\"/[]?={}", *c)) return NS_ERROR_DOM_SYNTAX_ERR;
+@@ -691,15 +692,17 @@
+     LIST_FOR_EACH_ENTRY(header, &xhr->headers, struct xhr_header, entry) {
+         char *merged;
+         if(_stricmp(header->name, name_str)) continue;
+-        merged = malloc(strlen(header->value) + strlen(value_str) + 3);
+-        sprintf(merged, "%s, %s", header->value, value_str);
++        merged = malloc(strlen(header->value) + len + 3);
++        sprintf(merged, "%s, %.*s", header->value, (int)len, value_str);
+         free(header->value);
+         header->value = merged;
+         return NS_OK;
+     }
+     header = malloc(FIELD_OFFSET(struct xhr_header, name[strlen(name_str) + 1]));
+     strcpy(header->name, name_str);
+-    header->value = strdup(value_str);
++    header->value = malloc(len + 1);
++    memcpy(header->value, value_str, len);
++    header->value[len] = 0;
+     list_add_tail(&xhr->headers, &header->entry);
+     return NS_OK;
+ }

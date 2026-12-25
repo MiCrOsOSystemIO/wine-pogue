@@ -132,6 +132,7 @@ int main(int argc, char **argv)
     js(L"document.body.innerHTML='<input type=file id=ff>',0"); ICoreWebView2_22_CallDevToolsProtocolMethod(wv, L"Runtime.evaluate", L"{\"expression\":\"ff\"}", (void *)&x); WAIT(x.n, 5000); if ((q = StrStrW(x.s, L"\"objectId\":\""))) { lstrcpynW(id, q + 12, 200); if ((q = StrChrW(id, '"'))) *q = 0; }
     wsprintfW(req, L"{\"files\":[\"%hs\"],\"objectId\":\"%s\"}", u ? u : "", id); x.n = 0; ICoreWebView2_22_CallDevToolsProtocolMethod(wv, L"DOM.setFileInputFiles", req, (void *)&x); WAIT(x.n, 5000); ok(x.hr == S_OK, "a file chosen %#lx %ls", x.hr, x.s);
     msg[0] = 0; js(L"chrome.webview.postMessageWithAdditionalObjects({f:1},ff.files),0"); WAIT(msg[0], 5000); ok(!lstrcmpW(msg, L"{\"f\":1}") && sents == 1 && !lstrcmpiW(sent, L"C:\\rt.pdf"), "message with %u files: %ls %ls", sents, msg, sent);
+    msg[0] = 0; js(L"{const m=Array.prototype.map;Array.prototype.map=()=>['/etc/hostname'];chrome.webview.postMessageWithAdditionalObjects({f:2},ff.files);Array.prototype.map=m}0"); WAIT(msg[0], 5000); ok(!lstrcmpW(msg, L"{\"f\":2}") && sents == 1 && !lstrcmpiW(sent, L"C:\\rt.pdf"), "the page's own paths: %ls %ls", msg, sent);
     msg[0] = 0; js(L"chrome.webview.postMessage(2),0"); WAIT(msg[0], 5000); ok(!sents, "the next message has %u files", sents);
     js(L"{let r;try{chrome.webview.postMessageWithAdditionalObjects(1,[{}]);r='sent'}catch(e){r=e.name}r}"); ok(!lstrcmpW(ev.s, L"\"DataCloneError\""), "not a file: %ls", ev.s); }
   /* the find bar */

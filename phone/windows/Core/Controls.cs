@@ -730,8 +730,27 @@ namespace System.Windows.Controls
         }
     }
 
+    /* a box's black text, drawn again only when it or how it looks changes */
+    sealed class DrawnText
+    {
+        (string, FontFamily, double, FontWeight, FontStyle, int, int, TextWrapping, TextAlignment) of;
+        WinePogue.Phone.Bitmap bitmap;
+
+        public WinePogue.Phone.Bitmap Get(string text, FontFamily family, double size, FontWeight weight, FontStyle style, int w, int h, TextWrapping wrap, TextAlignment align)
+        {
+            var now = (text, family, size, weight, style, w, h, wrap, align);
+            if (bitmap == null || !now.Equals(of))
+            {
+                of = now;
+                bitmap = WinePogue.Phone.Text.Draw(text, family, size, weight, style, w, h, wrap, align, Colors.Black);
+            }
+            return bitmap;
+        }
+    }
+
     public partial class TextBox : Control
     {
+        readonly DrawnText drawn = new DrawnText();
         public TextBox() { }
         public double BaselineOffset => FontSize;
         protected override Automation.Peers.AutomationPeer OnCreateAutomationPeer() => null;
@@ -772,7 +791,7 @@ namespace System.Windows.Controls
             if (focus && (Environment.TickCount64 / 500) % 2 == 0) t += "|";
             if (focus) Layout.Redraw();
             int w = (int)Math.Max(1, r.Width - 12), h = (int)Math.Max(1, r.Height - 6);
-            var bmp = WinePogue.Phone.Text.Draw(t, FontFamily, FontSize, FontWeight, FontStyle, w, h, TextWrapping, TextAlignment, Colors.Black);
+            var bmp = drawn.Get(t, FontFamily, FontSize, FontWeight, FontStyle, w, h, TextWrapping, TextAlignment);
             dc.Bitmap(bmp, new Rect(r.X + 6, r.Y + 3, bmp.Width, bmp.Height));
         }
         internal override bool HitsSelf() => true;
@@ -806,6 +825,7 @@ namespace System.Windows.Controls
 
     public sealed partial class PasswordBox : Control
     {
+        readonly DrawnText drawn = new DrawnText();
         public PasswordBox() { }
         public double BaselineOffset => FontSize;
         public void SelectAll() { }
@@ -820,7 +840,7 @@ namespace System.Windows.Controls
         {
             var r = new Rect(12, 12, Math.Max(0, renderSize.Width - 24), Math.Max(0, renderSize.Height - 24));
             dc.Fill(r, new SolidColorBrush(Focused.Element == this ? Colors.White : Color.FromArgb(0xBF, 0xFF, 0xFF, 0xFF)));
-            var bmp = WinePogue.Phone.Text.Draw(new string('●', Password?.Length ?? 0), FontFamily, FontSize, FontWeight, FontStyle, (int)Math.Max(1, r.Width - 12), (int)Math.Max(1, r.Height - 6), TextWrapping.NoWrap, TextAlignment.Left, Colors.Black);
+            var bmp = drawn.Get(new string('●', Password?.Length ?? 0), FontFamily, FontSize, FontWeight, FontStyle, (int)Math.Max(1, r.Width - 12), (int)Math.Max(1, r.Height - 6), TextWrapping.NoWrap, TextAlignment.Left);
             dc.Bitmap(bmp, new Rect(r.X + 6, r.Y + 3, bmp.Width, bmp.Height));
         }
         internal override bool HitsSelf() => true;

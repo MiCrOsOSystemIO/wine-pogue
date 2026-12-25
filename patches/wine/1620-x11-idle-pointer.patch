@@ -1,0 +1,74 @@
+Subject: winex11: Less is done for pointers and scaled windows that aren't there.
+
+The timer that hides an idle pointer is woken only when the pointer is shown again. The other windows are gone through
+only when a scaled one exists, and a window is asked whether it may be scaled only when it would follow one.
+
+diff --git a/dlls/winex11.drv/mouse.c b/dlls/winex11.drv/mouse.c
+--- a/dlls/winex11.drv/mouse.c
++++ b/dlls/winex11.drv/mouse.c
+@@ -381,8 +381,9 @@
+             TRACE( "showing the pointer\n" );
+             pointer_hidden = FALSE;
+             pointer_apply();
++            /* the timer only sleeps without a deadline while the pointer is hidden */
++            pthread_cond_signal( &pointer_cond );
+         }
+-        pthread_cond_signal( &pointer_cond );
+     }
+     pthread_mutex_unlock( &pointer_mutex );
+ }
+@@ -770,7 +771,8 @@
+         dst = root_to_virtual_screen( root.x, root.y );
+         /* a scaled window's picture is mapped back to the program's coordinates, with the scale of the window
+          * the pointer is on while hwnd grabs it */
+-        HWND other = hwnd && hwnd == pointer_grab_hwnd ? pointer_on_other_window( hwnd, root ) : 0;
++        HWND other = hwnd && hwnd == pointer_grab_hwnd && has_scaled_windows() ?
++                     pointer_on_other_window( hwnd, root ) : 0;
+         if (other == (HWND)-1) scaled_window_point_from_screen( NULL, NULL );
+         else if (other) scaled_window_point_from_screen( other, &dst );
+         else if (hwnd) scaled_window_point_from_screen( hwnd, &dst );
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -156,6 +156,17 @@
+     pt->y = win->visible.top + (LONG)((LONGLONG)y * vh / ph);
+ }
+ 
++BOOL has_scaled_windows(void)
++{
++    BOOL ret = FALSE;
++    UINT i;
++
++    pthread_mutex_lock( &scaled_windows_mutex );
++    for (i = 0; i < ARRAY_SIZE(scaled_windows); i++) if (scaled_windows[i].hwnd) ret = TRUE;
++    pthread_mutex_unlock( &scaled_windows_mutex );
++    return ret;
++}
++
+ /* map a pointer position on the screen to the program's coordinates, for an event on hwnd's X window, or
+  * (hwnd 0) for a position read back from X, if the pointer was last on a scaled window; no pt: the pointer is
+  * on another window */
+@@ -438,10 +449,11 @@
+ 
+     data->scale_follower = FALSE;
+     if (data->scalable || (style & WS_CHILD) || (ex_style & WS_EX_LAYERED)) return;
+-    if (HandleToUlong( NtUserGetProp( data->hwnd, scalable_window_prop ) ) & SCALE_UNSCALED) return;
+     if (IsRectEmpty( &data->rects.visible )) return;
+     if (NtUserGetAncestor( data->hwnd, GA_PARENT ) != NtUserGetDesktopWindow()) return;
+     if (!get_thread_scaled_window( data->hwnd, &main )) return;
++    /* asked last: a call to the server, and few threads have a scaled window */
++    if (HandleToUlong( NtUserGetProp( data->hwnd, scalable_window_prop ) ) & SCALE_UNSCALED) return;
+     data->scale_follower = TRUE;
+     data->present = get_follower_present( &main, &data->rects.visible );
+ }
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -764,6 +764,7 @@
+ extern void window_clear_padding( struct x11drv_win_data *data );
+ extern HWND pointer_grab_hwnd;
+ extern BOOL scaled_window_point_from_screen( HWND hwnd, POINT *pt );
++extern BOOL has_scaled_windows(void);
+ extern BOOL scaled_window_point_to_screen( POINT *pt );
+ extern void x11drv_pad_cursor_image( const DWORD *bits, int cx, int cy, int hx, int hy );
+ extern void x11drv_pad_cursor_move( struct window_surface *surfaces[2], const POINT pos[2] );

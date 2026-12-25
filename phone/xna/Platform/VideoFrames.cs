@@ -22,11 +22,28 @@ namespace Microsoft.Xna.Framework
             public Windows.Graphics.DirectX.Direct3D11.IDirect3DSurface Surface;
             public readonly Bitmap[] Bitmaps = new Bitmap[2];
             public int Next;
+
+            // (the surface's wrapper has a finalizer of its own)
+            ~Target() { Com.SafeRelease(ref Texture); Com.SafeRelease(ref Staging); }
+            public void Free()
+            {
+                Com.SafeRelease(ref Texture);
+                Com.SafeRelease(ref Staging);
+                if (Surface != null && Marshal.IsComObject(Surface)) Marshal.ReleaseComObject(Surface);
+                Surface = null;
+                W = H = 0;
+            }
         }
         static readonly System.Runtime.CompilerServices.ConditionalWeakTable<System.Windows.Controls.MediaElement, Target> targets = new();
         static bool failed;
 
-        public static void Install() => VideoFrames.Copy = Copy;
+        public static void Install() { VideoFrames.Copy = Copy; VideoFrames.Release = Release; }
+
+        static void Release(System.Windows.Controls.MediaElement element)
+        {
+            lock (GraphicsDevice.Sync)
+                if (targets.TryGetValue(element, out var t)) { t.Free(); targets.Remove(element); }
+        }
 
         static void Copy(object o, System.Windows.Controls.MediaElement element)
         {
@@ -69,14 +86,13 @@ namespace Microsoft.Xna.Framework
 
         static void Make(GraphicsDevice device, Target t, int w, int h)
         {
-            Com.SafeRelease(ref t.Texture);
-            Com.SafeRelease(ref t.Staging);
+            t.Free();
             var desc = new D3D11_TEXTURE2D_DESC { Width = (uint)w, Height = (uint)h, MipLevels = 1, ArraySize = 1, Format = B8G8R8A8_UNORM, SampleCount = 1, Usage = USAGE_DEFAULT, BindFlags = BIND_RENDER_TARGET | BIND_SHADER_RESOURCE };
             IntPtr tex, staging;
             Com.Check(CreateTexture2D(device.Device, &desc, null, &tex), "CreateTexture2D (video)");
             desc.Usage = USAGE_STAGING; desc.BindFlags = 0; desc.CPUAccessFlags = CPU_ACCESS_READ;
             Com.Check(CreateTexture2D(device.Device, &desc, null, &staging), "CreateTexture2D (video staging)");
-            t.Texture = tex; t.Staging = staging; t.W = w; t.H = h;
+            t.Texture = tex; t.Staging = staging;
             Com.Check(Com.QueryInterface(tex, IID_IDXGISurface, out var dxgi), "IDXGISurface");
             int hr = CreateDirect3D11SurfaceFromDXGISurface(dxgi, out var insp);
             Com.Release(dxgi);
@@ -85,6 +101,7 @@ namespace Microsoft.Xna.Framework
             Marshal.Release(insp);
             t.Bitmaps[0] = new Bitmap(w, h);
             t.Bitmaps[1] = new Bitmap(w, h);
+            t.W = w; t.H = h;
             Log.Write($"video pictures {w}x{h}");
         }
     }

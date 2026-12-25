@@ -1,0 +1,970 @@
+Subject: windows.storage.applicationdata: Settings and files are whole at every moment.
+
+Settings and files written with FileIO are written beside the old ones and then take their place, so that a write cut
+short leaves what was there. Settings that say what the file already says, and that nobody else has changed since, aren't
+written again.
+
+GenerateUniqueName gives a free name when copying too. A new name can't lead out of the folder. Deleting a folder takes
+a link in it away and leaves what it points to. Files streamed by programs that have ended are cleaned up. A picture's
+size and stride are checked against its data, and a listing no longer asks for each file's attributes a second time.
+
+diff --git a/dlls/windows.storage.applicationdata/applicationdata.c b/dlls/windows.storage.applicationdata/applicationdata.c
+--- a/dlls/windows.storage.applicationdata/applicationdata.c
++++ b/dlls/windows.storage.applicationdata/applicationdata.c
+@@ -1389,7 +1389,12 @@
+         {
+             if (!wcscmp( data.cFileName, L"." ) || !wcscmp( data.cFileName, L".." )) continue;
+             if (swprintf( child, MAX_PATH, L"%s\\%s", path, data.cFileName ) < 0) continue;
+-            if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) clear_tree( child, TRUE );
++            if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
++            {
++                /* a link is never followed; a Unix symbolic link also stays, as removing it would remove its target */
++                if (!(data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) clear_tree( child, TRUE );
++                else if (data.dwReserved0 != IO_REPARSE_TAG_LX_SYMLINK) RemoveDirectoryW( child );
++            }
+             else
+             {
+                 if (data.dwFileAttributes & FILE_ATTRIBUTE_READONLY) SetFileAttributesW( child, FILE_ATTRIBUTE_NORMAL );
+diff --git a/dlls/windows.storage.applicationdata/basicprops_gen.c b/dlls/windows.storage.applicationdata/basicprops_gen.c
+--- a/dlls/windows.storage.applicationdata/basicprops_gen.c
++++ b/dlls/windows.storage.applicationdata/basicprops_gen.c
+@@ -28,14 +28,6 @@
+ static const GUID IID_bag_p_1b0d3570_0877_5ec2_8a2c_3b9539506aca = {0x1b0d3570,0x0877,0x5ec2,{0x8a,0x2c,0x3b,0x95,0x39,0x50,0x6a,0xca}};
+ static const GUID IID_bag_p_fe2f3d47_5d47_5499_8374_430c7cda0204 = {0xfe2f3d47,0x5d47,0x5499,{0x83,0x74,0x43,0x0c,0x7c,0xda,0x02,0x04}};
+ 
+-/* a new object of a class, as one of its interfaces */
+-static inline IInspectable *bag_new_as( const struct bag_class *cls, const GUID *iid )
+-{
+-    IInspectable *obj = bag_new( cls ), *ret = NULL;
+-    if (obj) { IInspectable_QueryInterface( obj, iid, (void **)&ret ); IInspectable_Release( obj ); }
+-    return ret;
+-}
+-
+ static const struct bag_class bag_class_Windows_Storage_FileProperties_BasicProperties;
+ static const struct bag_class bag_class_Windows_Storage_FileProperties_MusicProperties;
+ static const struct bag_class bag_class_Windows_Storage_FileProperties_VideoProperties;
+@@ -66,12 +58,13 @@
+     bag_Windows_Storage_FileProperties_BasicProperties_IBasicProperties_get_ItemDate,
+ };
+ 
+-extern HRESULT basic_properties_retrieve( void *key, void *names, void *operation );   /* storagefile.c */
++extern HRESULT basic_properties_retrieve( const WCHAR *path, void *names, void *operation );   /* storagefile.c */
+ static HRESULT WINAPI bag_Windows_Storage_FileProperties_BasicProperties_IStorageItemExtraProperties_RetrievePropertiesAsync( void *iface, IInspectable * propertiesToRetrieve, IInspectable * *value )
+ {
+     TRACE( "iface %p.\n", iface );
+     /* hand-written: the item's System.FreeSpace and the like (storagefile.c) */
+-    if (propertiesToRetrieve) return basic_properties_retrieve( bag_from( iface ), (void *)propertiesToRetrieve, (void *)value );
++    if (propertiesToRetrieve) return basic_properties_retrieve( WindowsGetStringRawBuffer( bag_from( iface )->values[3].str, NULL ),
++                                                                (void *)propertiesToRetrieve, (void *)value );
+     return bag_async_new( &IID_bag_p_127e39c7_07c1_58e5_b48e_3a4729839fec, BAG_RESULT_OBJECT, bag_empty_new( BAG_MAP, &IID_bag_p_1b0d3570_0877_5ec2_8a2c_3b9539506aca, &IID_bag_p_fe2f3d47_5d47_5499_8374_430c7cda0204 ), NULL, 0, (void **)value );
+ }
+ static HRESULT WINAPI bag_Windows_Storage_FileProperties_BasicProperties_IStorageItemExtraProperties_SavePropertiesAsync( void *iface, IInspectable * propertiesToSave, IInspectable * *value )
+@@ -95,10 +88,10 @@
+ 
+ static const GUID *const bag_iids_Windows_Storage_FileProperties_BasicProperties[] = { &IID_bag_Windows_Storage_FileProperties_IBasicProperties, &IID_bag_Windows_Storage_FileProperties_IStorageItemExtraProperties };
+ static const void *const *const bag_vtbls_Windows_Storage_FileProperties_BasicProperties[] = { bag_vtbl_Windows_Storage_FileProperties_BasicProperties_Windows_Storage_FileProperties_IBasicProperties, bag_vtbl_Windows_Storage_FileProperties_BasicProperties_Windows_Storage_FileProperties_IStorageItemExtraProperties };
+-static const WCHAR *const bag_names_Windows_Storage_FileProperties_BasicProperties[] = { L"Size", L"DateModified", L"ItemDate", NULL };
+-static const BYTE bag_kinds_Windows_Storage_FileProperties_BasicProperties[] = { BAG_VALUE, BAG_VALUE, BAG_VALUE };
+-static const struct bag_class *const bag_autos_Windows_Storage_FileProperties_BasicProperties[] = { NULL, NULL, NULL };
+-static const struct bag_class bag_class_Windows_Storage_FileProperties_BasicProperties = { L"Windows.Storage.FileProperties.BasicProperties", 2, bag_iids_Windows_Storage_FileProperties_BasicProperties, bag_vtbls_Windows_Storage_FileProperties_BasicProperties, 3, bag_names_Windows_Storage_FileProperties_BasicProperties, bag_kinds_Windows_Storage_FileProperties_BasicProperties, bag_autos_Windows_Storage_FileProperties_BasicProperties, FALSE, NULL, NULL, NULL };
++static const WCHAR *const bag_names_Windows_Storage_FileProperties_BasicProperties[] = { L"Size", L"DateModified", L"ItemDate", L"WinePath", NULL };
++static const BYTE bag_kinds_Windows_Storage_FileProperties_BasicProperties[] = { BAG_VALUE, BAG_VALUE, BAG_VALUE, BAG_STRING };
++static const struct bag_class *const bag_autos_Windows_Storage_FileProperties_BasicProperties[] = { NULL, NULL, NULL, NULL };
++static const struct bag_class bag_class_Windows_Storage_FileProperties_BasicProperties = { L"Windows.Storage.FileProperties.BasicProperties", 2, bag_iids_Windows_Storage_FileProperties_BasicProperties, bag_vtbls_Windows_Storage_FileProperties_BasicProperties, 4, bag_names_Windows_Storage_FileProperties_BasicProperties, bag_kinds_Windows_Storage_FileProperties_BasicProperties, bag_autos_Windows_Storage_FileProperties_BasicProperties, FALSE, NULL, NULL, NULL };
+ 
+ static HRESULT WINAPI bag_Windows_Storage_FileProperties_MusicProperties_IMusicProperties_get_Album( void *iface, HSTRING *value )
+ {
+@@ -672,28 +665,7 @@
+     NULL
+ };
+ 
+-/* the type of each property slot (winrt-bag-gen.py slot_codes) */
+-static const char *const bag_codes[] =
+-{
+-    "qxx",
+-    "ssoisixisoososoi",
+-    "ioiixoossosoiioi",
+-    "ioxiisoossio",
+-    "osos",
+-    NULL
+-};
+-
+-HRESULT file_properties_get_activation_factory( const WCHAR *name, IActivationFactory **factory )
+-{
+-    return bag_get_activation_factory( bag_classes, name, factory );
+-}
+-
+ /* for the DLL: a new object of a class by name, whether an object is one of these, and its properties by name */
+-void *file_properties_key( IInspectable *object )
+-{
+-    return bag_from( object );
+-}
+-
+ IInspectable *file_properties_create( const WCHAR *name )
+ {
+     UINT32 i;
+@@ -709,12 +681,6 @@
+     return FALSE;
+ }
+ 
+-/* an asynchronous operation (IAsyncOperation<T> of IID iid) complete at once with object (taken) */
+-HRESULT file_properties_async_object( const GUID *iid, IInspectable *object, void **out )
+-{
+-    return bag_async_new( iid, BAG_RESULT_OBJECT, object, NULL, 0, out );
+-}
+-
+ BOOL file_properties_set_value( IInspectable *object, const WCHAR *name, const void *value, size_t size )
+ {
+     int i = file_properties_is_ours( object ) ? bag_slot( bag_from( object )->cls, name ) : -1;
+@@ -738,78 +704,3 @@
+     bag_put_string( object, i, value );
+     return TRUE;
+ }
+-
+-BOOL file_properties_get_value( IInspectable *object, const WCHAR *name, void *value, size_t size )
+-{
+-    int i = file_properties_is_ours( object ) ? bag_slot( bag_from( object )->cls, name ) : -1;
+-    if (i < 0 || bag_from( object )->cls->kinds[i] != BAG_VALUE) return FALSE;
+-    bag_get_value( object, i, value, size );
+-    return TRUE;
+-}
+-
+-BOOL file_properties_get_object( IInspectable *object, const WCHAR *name, IInspectable **value )
+-{
+-    int i = file_properties_is_ours( object ) ? bag_slot( bag_from( object )->cls, name ) : -1;
+-    if (i < 0 || bag_from( object )->cls->kinds[i] != BAG_OBJECT) return FALSE;
+-    bag_get_object( object, i, (void **)value );
+-    return TRUE;
+-}
+-
+-BOOL file_properties_get_string( IInspectable *object, const WCHAR *name, HSTRING *value )
+-{
+-    int i = file_properties_is_ours( object ) ? bag_slot( bag_from( object )->cls, name ) : -1;
+-    if (i < 0 || bag_from( object )->cls->kinds[i] != BAG_STRING) return FALSE;
+-    bag_get_string( object, i, value );
+-    return TRUE;
+-}
+-
+-/* markup's value for a property: text (strings, booleans, numbers, "#AARRGGBB" colours), a number or an object */
+-BOOL file_properties_set_markup( IInspectable *object, const WCHAR *name, const WCHAR *str, const double *number,
+-                       IInspectable *value )
+-{
+-    const struct bag_class *cls;
+-    UINT32 c;
+-    double d;
+-    int i;
+-
+-    if (!file_properties_is_ours( object )) return FALSE;
+-    cls = bag_from( object )->cls;
+-    if ((i = bag_slot( cls, name )) < 0) return FALSE;
+-    for (c = 0; bag_classes[c] && bag_classes[c] != cls; c++);
+-    if (!bag_classes[c]) return FALSE;
+-    d = number ? *number : str ? wcstod( str, NULL ) : 0;
+-    switch (bag_codes[c][i])
+-    {
+-    case 's':
+-    {
+-        HSTRING h = NULL;
+-        if (!str) return FALSE;
+-        WindowsCreateString( str, wcslen( str ), &h );
+-        bag_put_string( object, i, h );
+-        WindowsDeleteString( h );
+-        return TRUE;
+-    }
+-    case 'o': if (!value && str) return FALSE; bag_put_object( object, i, value ); return TRUE;
+-    case 'b': { boolean b = str ? !wcsicmp( str, L"True" ) : d != 0; bag_put_value( object, i, &b, sizeof(b) ); return TRUE; }
+-    case 'd': if (!number && !str) return FALSE; bag_put_value( object, i, &d, sizeof(d) ); return TRUE;
+-    case 'f': { FLOAT f = d; if (!number && !str) return FALSE; bag_put_value( object, i, &f, sizeof(f) ); return TRUE; }
+-    case 'i': { INT32 n = d; if (!number && !(str && (iswdigit( *str ) || *str == '-'))) return FALSE;
+-                bag_put_value( object, i, &n, sizeof(n) ); return TRUE; }
+-    case 'q': { INT64 n = d; if (!number && !str) return FALSE; bag_put_value( object, i, &n, sizeof(n) ); return TRUE; }
+-    case 'c':
+-    {
+-        UINT32 argb;
+-        BYTE rgba[4];
+-        if (!str || *str != '#') return FALSE;
+-        argb = wcstoul( str + 1, NULL, 16 );
+-        if (wcslen( str ) == 7) argb |= 0xff000000;
+-        rgba[0] = argb >> 24; rgba[1] = argb >> 16; rgba[2] = argb >> 8; rgba[3] = argb;
+-        bag_put_value( object, i, rgba, sizeof(rgba) );
+-        return TRUE;
+-    }
+-    }
+-    return FALSE;
+-}
+-
+-/* classes to register:
+- */
+diff --git a/dlls/windows.storage.applicationdata/mediaprops.c b/dlls/windows.storage.applicationdata/mediaprops.c
+--- a/dlls/windows.storage.applicationdata/mediaprops.c
++++ b/dlls/windows.storage.applicationdata/mediaprops.c
+@@ -34,7 +34,6 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(data);
+ 
+-BOOL file_properties_set_string( IInspectable *object, const WCHAR *name, HSTRING value );   /* basicprops_gen.c */
+ BOOL file_properties_set_object( IInspectable *object, const WCHAR *name, IInspectable *value );
+ 
+ enum media_kind { MEDIA_MUSIC, MEDIA_VIDEO, MEDIA_IMAGE, MEDIA_DOCUMENT };
+@@ -345,9 +344,8 @@
+ {
+     UINT32 pos, count, i, n;
+ 
+-    if (len < 8) return;
++    if (len < 8 || le32( data ) > len - 8) return;
+     pos = 4 + le32( data );   /* vendor */
+-    if (pos + 4 > len) return;
+     count = le32( data + pos );
+     pos += 4;
+     for (i = 0; i < count && pos + 4 <= len; i++)
+@@ -555,7 +553,7 @@
+             mp4_ilst( data, size - hdr, info );
+             free( data );
+         }
+-        else if (!memcmp( header + 4, "mvhd", 4 ) && (data = file_alloc_read( f, pos + hdr, min( size - hdr, 32 ) )))
++        else if (!memcmp( header + 4, "mvhd", 4 ) && size - hdr >= 32 && (data = file_alloc_read( f, pos + hdr, 32 )))
+         {
+             UINT32 scale;
+             UINT64 duration;
+@@ -685,16 +683,17 @@
+ {
+     UINT32 count, i;
+ 
+-    if (depth > 2 || off + 2 > len) return;
++    if (len < 2 || off > len - 2) return;
+     count = le ? le16( tiff + off ) : be16( tiff + off );
+-    for (i = 0; i < count && off + 2 + i * 12 + 12 <= len; i++)
++    for (i = 0; i < count && (UINT64)off + 2 + i * 12 + 12 <= len; i++)
+     {
+         const BYTE *e = tiff + off + 2 + i * 12;
+         UINT16 tag = le ? le16( e ) : be16( e ), type = le ? le16( e + 2 ) : be16( e + 2 );
+         UINT32 n = le ? le32( e + 4 ) : be32( e + 4 ), value = le ? le32( e + 8 ) : be32( e + 8 );
+-        const BYTE *str = n > 4 ? (value + n <= len ? tiff + value : NULL) : e + 8;
++        const BYTE *str = n > 4 ? (n <= len && value <= len - n ? tiff + value : NULL) : e + 8;
+ 
+-        if (tag == 0x8769) exif_ifd( tiff, len, value, le, info, depth + 1 );   /* the Exif IFD */
++        /* the Exif IFD, only from the first one: entries naming it over and over would take for ever */
++        if (tag == 0x8769) { if (!depth) exif_ifd( tiff, len, value, le, info, depth + 1 ); }
+         else if (tag == 0x112 && type == 3) info->orientation = le ? le16( e + 8 ) : be16( e + 8 );
+         else if (type == 2 && str && (tag == 0x10f || tag == 0x110))
+             set_text( tag == 0x10f ? &info->camera_make : &info->camera_model, from_utf8( str, n ) );
+diff --git a/dlls/windows.storage.applicationdata/pickers.c b/dlls/windows.storage.applicationdata/pickers.c
+--- a/dlls/windows.storage.applicationdata/pickers.c
++++ b/dlls/windows.storage.applicationdata/pickers.c
+@@ -822,7 +822,7 @@
+         if (!(files = calloc( picked->count + 1, sizeof(*files) ))) return E_OUTOFMEMORY;
+         for (i = 0; SUCCEEDED(hr) && i < picked->count; i++)
+             hr = storage_file_create( picked->paths[i], (IStorageFile **)&files[i] );
+-        if (SUCCEEDED(hr)) hr = storage_file_vector_create( files, picked->count, result );
++        if (SUCCEEDED(hr)) hr = entry_vector_create( 1, files, picked->count, result );
+         if (FAILED(hr)) for (i = 0; i < picked->count; i++) if (files[i]) IUnknown_Release( files[i] );
+         free( files );
+         return hr;
+diff --git a/dlls/windows.storage.applicationdata/private.h b/dlls/windows.storage.applicationdata/private.h
+--- a/dlls/windows.storage.applicationdata/private.h
++++ b/dlls/windows.storage.applicationdata/private.h
+@@ -68,12 +68,12 @@
+                                     BOOL scaled_image, void **operation );   /* thumbnail.c */
+ extern const GUID IID_IStorageItemProperties2_local;
+ extern IActivationFactory *storage_library_factory;   /* library.c */
+-extern HRESULT storage_file_vector_create( IUnknown **files, UINT32 count, IUnknown **view );
+ extern HRESULT entry_vector_create( int kind, IUnknown **items, UINT32 count, IUnknown **view );   /* 0 folders, 1 files, 2 items */
+ extern HRESULT storage_value_operation_create( const GUID *iid, const void *value, UINT32 size, void **out );
+ extern HRESULT basic_properties_operation( const WCHAR *path, void **operation );   /* storagefile.c */
+-extern HRESULT basic_properties_retrieve( void *key, void *names, void *operation );   /* storagefile.c */
+-extern void *file_properties_key( IInspectable *object );   /* basicprops_gen.c */
++extern HRESULT basic_properties_retrieve( const WCHAR *path, void *names, void *operation );   /* storagefile.c */
++extern BOOL file_properties_set_string( IInspectable *object, const WCHAR *name, HSTRING value );   /* basicprops_gen.c */
++extern BOOL is_work_file( const WCHAR *name );   /* storagefile.c */
+ extern HRESULT media_properties_operation( const WCHAR *path, int kind, void **operation );   /* mediaprops.c: 0 music, 1 video, 2 image, 3 document */
+ extern BOOL media_properties_put( const WCHAR *path, const WCHAR *name, IMap_HSTRING_IInspectable *map, void **cache );
+ extern void media_properties_done( void *cache );
+diff --git a/dlls/windows.storage.applicationdata/propertyset.c b/dlls/windows.storage.applicationdata/propertyset.c
+--- a/dlls/windows.storage.applicationdata/propertyset.c
++++ b/dlls/windows.storage.applicationdata/propertyset.c
+@@ -42,6 +42,9 @@
+     BOOL missing_is_null; /* ApplicationDataContainer.Values returns null for absent keys */
+     WCHAR *path;          /* when set, the contents are persisted to this file */
+     BOOL loading;
++    char *saved;          /* what this object last wrote to path, or NULL */
++    size_t saved_len;
++    BY_HANDLE_FILE_INFORMATION saved_info;   /* the file it wrote */
+ };
+ 
+ static inline struct property_set *impl_from_IPropertySet( IPropertySet *iface )
+@@ -310,6 +313,7 @@
+             if (impl->entries[i].value) IInspectable_Release( impl->entries[i].value );
+         }
+         free( impl->entries );
++        free( impl->saved );
+         impl->cs.DebugInfo->Spare[0] = 0;
+         DeleteCriticalSection( &impl->cs );
+         free( impl );
+@@ -456,6 +460,25 @@
+     return out;
+ }
+ 
++/* whether the file at path is still the one this object wrote */
++static BOOL is_saved_file( const struct property_set *impl )
++{
++    const BY_HANDLE_FILE_INFORMATION *saved = &impl->saved_info;
++    BY_HANDLE_FILE_INFORMATION info;
++    HANDLE file;
++    BOOL ret;
++
++    file = CreateFileW( impl->path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
++                        OPEN_EXISTING, 0, NULL );
++    if (file == INVALID_HANDLE_VALUE) return FALSE;
++    ret = GetFileInformationByHandle( file, &info ) && info.nFileIndexLow == saved->nFileIndexLow &&
++          info.nFileIndexHigh == saved->nFileIndexHigh && info.dwVolumeSerialNumber == saved->dwVolumeSerialNumber &&
++          info.nFileSizeLow == saved->nFileSizeLow && info.nFileSizeHigh == saved->nFileSizeHigh &&
++          !CompareFileTime( &info.ftLastWriteTime, &saved->ftLastWriteTime );
++    CloseHandle( file );
++    return ret;
++}
++
+ /* caller holds the lock */
+ static void property_set_save( struct property_set *impl )
+ {
+@@ -464,6 +487,8 @@
+     WCHAR tmp[MAX_PATH + 8];
+     HANDLE file;
+     DWORD written;
++    BOOL ok = TRUE, have_info;
++    BY_HANDLE_FILE_INFORMATION info;
+     UINT32 i;
+ 
+     if (!impl->path || impl->loading) return;
+@@ -527,22 +552,60 @@
+             if (type == PropertyType_String) hex_encode( str_raw ? str_raw : L"", str_len, line + pos );
+             else strcpy( line + pos, value );
+             strcat( line, "\n" );
+-            if (len + strlen( line ) + 1 > cap) { cap = max( cap * 2, len + strlen( line ) + 1024 ); buf = realloc( buf, cap ); }
+-            memcpy( buf + len, line, strlen( line ) );
+-            len += strlen( line );
++            if (len + strlen( line ) + 1 > cap)
++            {
++                char *new_buf;
++                cap = max( cap * 2, len + strlen( line ) + 1024 );
++                if (!(new_buf = realloc( buf, cap ))) ok = FALSE;
++                else buf = new_buf;
++            }
++            if (ok)
++            {
++                memcpy( buf + len, line, strlen( line ) );
++                len += strlen( line );
++            }
+             free( line );
+         }
++        else ok = FALSE;
+         WindowsDeleteString( str );
+         IPropertyValue_Release( pv );
+     }
+ 
++    /* the file is never replaced by one with settings missing, nor by the same one */
++    if (!ok || (impl->saved && impl->saved_len == len && (!len || !memcmp( impl->saved, buf, len )) && is_saved_file( impl )))
++    {
++        if (!ok) WARN( "out of memory, not saving %s\n", debugstr_w( impl->path ) );
++        free( buf );
++        return;
++    }
++
+     swprintf( tmp, ARRAY_SIZE(tmp), L"%s.tmp", impl->path );
+     file = CreateFileW( tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL );
+     if (file != INVALID_HANDLE_VALUE)
+     {
+-        if (len) WriteFile( file, buf, len, &written, NULL );
++        if (len) ok = WriteFile( file, buf, len, &written, NULL ) && written == len;
++        /* asked before it has its name: from then on another process can put its own there */
++        have_info = GetFileInformationByHandle( file, &info );
+         CloseHandle( file );
+-        if (!MoveFileExW( tmp, impl->path, MOVEFILE_REPLACE_EXISTING )) WARN( "failed to replace %s: %lu\n", debugstr_w( impl->path ), GetLastError() );
++        if (!ok)
++        {
++            WARN( "failed to write %s: %lu\n", debugstr_w( tmp ), GetLastError() );
++            DeleteFileW( tmp );
++        }
++        else if (!MoveFileExW( tmp, impl->path, MOVEFILE_REPLACE_EXISTING ))
++            WARN( "failed to replace %s: %lu\n", debugstr_w( impl->path ), GetLastError() );
++        else
++        {
++            free( impl->saved );
++            impl->saved = NULL;
++            if (have_info)
++            {
++                impl->saved = buf;
++                impl->saved_len = len;
++                impl->saved_info = info;
++                return;
++            }
++        }
+     }
+     else WARN( "failed to create %s: %lu\n", debugstr_w( tmp ), GetLastError() );
+     free( buf );
+diff --git a/dlls/windows.storage.applicationdata/query.c b/dlls/windows.storage.applicationdata/query.c
+--- a/dlls/windows.storage.applicationdata/query.c
++++ b/dlls/windows.storage.applicationdata/query.c
+@@ -830,7 +830,8 @@
+     UINT32 type_count;
+ };
+ 
+-struct found { WCHAR **paths; BOOL *is_dir; UINT32 count, capacity; };
++struct found_item { WCHAR *path; BOOL is_dir; };   /* the path first: compare_found */
++struct found { struct found_item *items; UINT32 count, capacity; };
+ 
+ static BOOL type_matches( const struct query_spec *spec, const WCHAR *name )
+ {
+@@ -848,19 +849,16 @@
+ 
+ static void found_add( struct found *found, const WCHAR *path, BOOL is_dir )
+ {
+-    WCHAR **paths;
+-    BOOL *dirs;
++    struct found_item *items;
+ 
+     if (found->count == found->capacity)
+     {
+         UINT32 capacity = found->capacity ? found->capacity * 2 : 32;
+-        if (!(paths = realloc( found->paths, capacity * sizeof(*paths) ))) return;
+-        found->paths = paths;
+-        if (!(dirs = realloc( found->is_dir, capacity * sizeof(*dirs) ))) return;
+-        found->is_dir = dirs;
++        if (!(items = realloc( found->items, capacity * sizeof(*items) ))) return;
++        found->items = items;
+         found->capacity = capacity;
+     }
+-    if ((found->paths[found->count] = wcsdup( path ))) found->is_dir[found->count++] = is_dir;
++    if ((found->items[found->count].path = wcsdup( path ))) found->items[found->count++].is_dir = is_dir;
+ }
+ 
+ static void collect( const struct query_spec *spec, const WCHAR *dir, enum query_kind kind, struct found *found, UINT depth )
+@@ -884,7 +882,8 @@
+             if (kind != QUERY_FILES) found_add( found, path, TRUE );
+             if (spec->depth == FolderDepth_Deep) collect( spec, path, kind, found, depth + 1 );
+         }
+-        else if (kind != QUERY_FOLDERS && type_matches( spec, data.cFileName )) found_add( found, path, FALSE );
++        else if (kind != QUERY_FOLDERS && !is_work_file( data.cFileName ) && type_matches( spec, data.cFileName ))
++            found_add( found, path, FALSE );
+     } while (FindNextFileW( find, &data ));
+     FindClose( find );
+ }
+@@ -914,24 +913,7 @@
+     HRESULT hr = S_OK;
+ 
+     collect( spec, spec->root, kind, &found, 0 );
+-    if (found.count)
+-    {
+-        /* sort the paths, keeping each one's kind with it */
+-        WCHAR **sorted = malloc( found.count * sizeof(*sorted) );
+-        if (sorted)
+-        {
+-            for (i = 0; i < found.count; i++) found.is_dir[i] = !!found.is_dir[i];
+-            memcpy( sorted, found.paths, found.count * sizeof(*sorted) );
+-            qsort( sorted, found.count, sizeof(*sorted), compare_found );
+-            for (i = 0; i < found.count; i++)
+-            {
+-                DWORD attrs = GetFileAttributesW( sorted[i] );
+-                found.paths[i] = sorted[i];
+-                found.is_dir[i] = attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY);
+-            }
+-            free( sorted );
+-        }
+-    }
++    if (found.count) qsort( found.items, found.count, sizeof(*found.items), compare_found );
+     if (total) *total = found.count;
+     TRACE( "%s depth %d kind %d: %u found, from %u max %u.\n", debugstr_w(spec->root), spec->depth, kind, found.count, start, max );
+ 
+@@ -942,12 +924,12 @@
+         if (max && !(objects = calloc( max, sizeof(*objects) ))) hr = E_OUTOFMEMORY;
+         for (i = 0; SUCCEEDED(hr) && i < max; i++)
+         {
+-            const WCHAR *path = found.paths[start + i];
++            const WCHAR *path = found.items[start + i].path;
+             IStorageFolder *folder;
+             IStorageFile *file;
+             IUnknown *object;
+ 
+-            if (found.is_dir[start + i])
++            if (found.items[start + i].is_dir)
+             {
+                 if (FAILED(storage_folder_create( path, &folder ))) continue;
+                 object = (IUnknown *)folder;
+@@ -972,9 +954,8 @@
+         free( objects );
+         hr = storage_operation_create( operation_iids[kind], hr, view, operation );   /* takes the view's reference */
+     }
+-    for (i = 0; i < found.count; i++) free( found.paths[i] );
+-    free( found.paths );
+-    free( found.is_dir );
++    for (i = 0; i < found.count; i++) free( found.items[i].path );
++    free( found.items );
+     return hr;
+ }
+ 
+diff --git a/dlls/windows.storage.applicationdata/storagefile.c b/dlls/windows.storage.applicationdata/storagefile.c
+--- a/dlls/windows.storage.applicationdata/storagefile.c
++++ b/dlls/windows.storage.applicationdata/storagefile.c
+@@ -258,6 +258,12 @@
+     FindClose(find);
+ }
+ 
++/* the temporary names replace_file and write_beside use, which listings leave out */
++BOOL is_work_file( const WCHAR *name )
++{
++    return wcsstr( name, L".~write-" ) || wcsstr( name, L".~replaced-" );
++}
++
+ static BOOL replace_file(const WCHAR *from, const WCHAR *to, DWORD flags)
+ {
+     WCHAR aside[MAX_PATH + 32];
+@@ -1936,6 +1942,28 @@
+     return name ? name + 1 : impl->path;
+ }
+ 
++/* copies to path, or to "name (2).ext", "name (3).ext" ... beside it when that is taken; path gets the name used */
++static BOOL copy_unique(const WCHAR *from, WCHAR *path)
++{
++    WCHAR base[MAX_PATH], *leaf, *ext;
++    DWORD error;
++    int i, stem;
++
++    lstrcpynW(base, path, MAX_PATH);
++    leaf = wcsrchr(base, '\\');
++    ext = wcsrchr(leaf ? leaf : base, '.');
++    stem = ext ? ext - base : wcslen(base);
++    for (i = 2; ; i++)
++    {
++        if (CopyFileW(from, path, TRUE)) return TRUE;
++        error = GetLastError();
++        if (i == 1000 || GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES ||
++            swprintf(path, MAX_PATH, L"%.*s (%d)%s", stem, base, i, ext ? ext : L"") < 0) break;
++    }
++    SetLastError(error);
++    return FALSE;
++}
++
+ static HRESULT WINAPI storage_file_CopyOverload(IStorageFile *iface, IStorageFolder *folder, HSTRING name,
+                                                 NameCollisionOption option, IAsyncOperation_StorageFile **operation)
+ {
+@@ -1948,8 +1976,9 @@
+ 
+     if (SUCCEEDED(hr = folder_path(folder, name, file_name(impl), path)))
+     {
+-        if (option == NameCollisionOption_GenerateUniqueName) FIXME("unique names are not generated.\n");
+-        if (!CopyFileW(impl->path, path, option == NameCollisionOption_FailIfExists)) hr = last_error();
++        BOOL copied = option == NameCollisionOption_GenerateUniqueName ? copy_unique(impl->path, path) :
++                      CopyFileW(impl->path, path, option == NameCollisionOption_FailIfExists);
++        if (!copied) hr = last_error();
+         else hr = storage_file_create(path, &copy);
+     }
+     return done_create(DONE_OPERATION, &IID_IAsyncOperation_StorageFile, hr, (IUnknown *)copy, NULL, 0, (void **)operation);
+@@ -2124,19 +2153,13 @@
+     return basic_properties_operation(impl_from_IStorageItem(iface)->path, (void **)operation);
+ }
+ 
+-/* The path of each BasicProperties made lately, for its RetrievePropertiesAsync (System.FreeSpace and the like: the
+- * generated class has no place for it) */
+-static struct { void *key; WCHAR path[MAX_PATH]; } basic_paths[32];
+-static unsigned int basic_path_next;
+-
+-HRESULT basic_properties_retrieve( void *key, void *names, void *operation )
++/* a BasicProperties' RetrievePropertiesAsync (System.FreeSpace and the like), for the item at path */
++HRESULT basic_properties_retrieve( const WCHAR *path, void *names, void *operation )
+ {
+     IAsyncOperation_IMap_HSTRING_IInspectable **op = operation;
+     struct content_properties impl = { .ref = 1 };
+-    unsigned int i;
+ 
+-    for (i = 0; i < ARRAY_SIZE(basic_paths); i++) if (basic_paths[i].key == key) break;
+-    if (i < ARRAY_SIZE(basic_paths)) lstrcpynW( impl.path, basic_paths[i].path, MAX_PATH );
++    lstrcpynW( impl.path, path, MAX_PATH );
+     impl.folder = !!(GetFileAttributesW( impl.path ) & FILE_ATTRIBUTE_DIRECTORY);
+     impl.IStorageItemExtraProperties_iface.lpVtbl = &extra_vtbl;
+     return extra_RetrievePropertiesAsync( &impl.IStorageItemExtraProperties_iface, names, op );
+@@ -2147,6 +2170,7 @@
+ {
+     WIN32_FILE_ATTRIBUTE_DATA data;
+     IInspectable *props;
++    HSTRING str;
+     UINT64 size;
+     INT64 time;
+ 
+@@ -2160,9 +2184,11 @@
+     file_properties_set_value( props, L"DateModified", &time, sizeof(time) );
+     time = ((INT64)data.ftCreationTime.dwHighDateTime << 32) | data.ftCreationTime.dwLowDateTime;
+     file_properties_set_value( props, L"ItemDate", &time, sizeof(time) );
+-    basic_paths[basic_path_next].key = file_properties_key( props );
+-    lstrcpynW( basic_paths[basic_path_next].path, path, MAX_PATH );
+-    basic_path_next = (basic_path_next + 1) % ARRAY_SIZE(basic_paths);
++    if (SUCCEEDED(WindowsCreateString( path, wcslen( path ), &str )))
++    {
++        file_properties_set_string( props, L"WinePath", str );
++        WindowsDeleteString( str );
++    }
+     return storage_operation_create( &IID___FIAsyncOperation_1_Windows__CStorage__CFileProperties__CBasicProperties,
+                                      S_OK, (IUnknown *)props, operation );
+ }
+@@ -2365,18 +2391,62 @@
+     return hr;
+ }
+ 
++static HRESULT write_data(HANDLE handle, const void *data, DWORD size)
++{
++    DWORD written;
++
++    if (!size) return S_OK;
++    if (!WriteFile(handle, data, size, &written, NULL)) return last_error();
++    return written == size ? S_OK : HRESULT_FROM_WIN32(ERROR_DISK_FULL);
++}
++
++/* Writes a file's new contents beside it and then puts that in its place, so that a write which fails or is cut
++ * short leaves the old contents. S_FALSE: that can't be done here, write in place */
++static HRESULT write_beside(const WCHAR *path, const void *data, DWORD size)
++{
++    BY_HANDLE_FILE_INFORMATION info;
++    WCHAR temp[MAX_PATH];
++    HANDLE target, handle;
++    HRESULT hr;
++
++    /* open it as writing in place would, without emptying it: the same errors, and other writers stay out */
++    target = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
++                         FILE_ATTRIBUTE_NORMAL, NULL);
++    if (target == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND ? S_FALSE : last_error();
++    handle = INVALID_HANDLE_VALUE;
++    if (wcslen(path) + 32 < MAX_PATH && GetFileInformationByHandle(target, &info))
++    {
++        swprintf(temp, ARRAY_SIZE(temp), L"%s.~write-%lx-%lx", path, GetCurrentThreadId(), GetTickCount());
++        handle = CreateFileW(temp, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
++    }
++    if (handle == INVALID_HANDLE_VALUE)
++    {
++        CloseHandle(target);
++        return S_FALSE;
++    }
++    hr = write_data(handle, data, size);
++    if (SUCCEEDED(hr)) SetFileTime(handle, &info.ftCreationTime, NULL, NULL);
++    CloseHandle(handle);
++    if (SUCCEEDED(hr) && (info.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)))
++        SetFileAttributesW(temp, info.dwFileAttributes);
++    CloseHandle(target);
++    if (SUCCEEDED(hr) && !replace_file(temp, path, MOVEFILE_REPLACE_EXISTING)) hr = S_FALSE;
++    if (hr != S_OK) DeleteFileW(temp);
++    return hr;
++}
++
+ static HRESULT write_file(IStorageFile *file, const void *data, DWORD size, BOOL append)
+ {
+     WCHAR path[MAX_PATH];
+     HANDLE handle;
+-    DWORD written;
+     HRESULT hr = S_OK;
+ 
+     if (FAILED(hr = item_path(file, path))) return hr;
++    if (!append && (hr = write_beside(path, data, size)) != S_FALSE) return hr;
+     handle = CreateFileW(path, append ? FILE_APPEND_DATA : GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL,
+                          append ? OPEN_ALWAYS : CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+     if (handle == INVALID_HANDLE_VALUE) return last_error();
+-    if (size && !WriteFile(handle, data, size, &written, NULL)) hr = last_error();
++    hr = write_data(handle, data, size);
+     CloseHandle(handle);
+     return hr;
+ }
+diff --git a/dlls/windows.storage.applicationdata/storagefolder_gen.c b/dlls/windows.storage.applicationdata/storagefolder_gen.c
+--- a/dlls/windows.storage.applicationdata/storagefolder_gen.c
++++ b/dlls/windows.storage.applicationdata/storagefolder_gen.c
+@@ -254,10 +254,14 @@
+         case CreationCollisionOption_FailIfExists:
+             return folder_op_create(HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS), NULL, operation);
+         case CreationCollisionOption_GenerateUniqueName:
++        {
+             /* "name (2)", "name (3)" ... */
++            WCHAR base[MAX_PATH];
++            wcscpy(base, path);
+             for (i = 2; i < 1000 && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES; i++)
+-                swprintf(path, MAX_PATH, L"%s\\%s (%d)", impl->path, WindowsGetStringRawBuffer(name, NULL), i);
++                swprintf(path, MAX_PATH, L"%s (%d)", base, i);
+             break;
++        }
+         case CreationCollisionOption_ReplaceExisting:
+             FIXME("replacing %s keeps its contents.\n", debugstr_w(path));
+             break;
+@@ -265,8 +269,13 @@
+             break;
+         }
+     }
+-    if (!CreateDirectoryW(path, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
+-        return folder_op_create(HRESULT_FROM_WIN32(GetLastError()), NULL, operation);
++    if (!CreateDirectoryW(path, NULL))
++    {
++        DWORD error = GetLastError();
++        attrs = GetFileAttributesW(path);
++        if (error != ERROR_ALREADY_EXISTS || attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY))
++            return folder_op_create(HRESULT_FROM_WIN32(error), NULL, operation);
++    }
+     hr = storage_folder_create(path, &folder);
+     return folder_op_create(hr, folder, operation);
+ }
+@@ -298,10 +307,13 @@
+     case CreationCollisionOption_GenerateUniqueName:
+     {
+         /* "name (2).ext", "name (3).ext" ... */
+-        const WCHAR *str = WindowsGetStringRawBuffer(name, NULL), *ext = wcsrchr(str, '.');
+-        int stem = ext ? ext - str : wcslen(str);
++        WCHAR base[MAX_PATH], *ext;
++        int stem;
++        wcscpy(base, path);
++        ext = wcsrchr(wcsrchr(base, '\\'), '.');   /* a dot in the name itself, not in a folder before it */
++        stem = ext ? ext - base : wcslen(base);
+         for (i = 2; i < 1000 && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES; i++)
+-            swprintf(path, MAX_PATH, L"%s\\%.*s (%d)%s", impl->path, stem, str, i, ext ? ext : L"");
++            swprintf(path, MAX_PATH, L"%.*s (%d)%s", stem, base, i, ext ? ext : L"");
+         disposition = CREATE_NEW;
+         break;
+     }
+@@ -857,20 +869,6 @@
+     return S_OK;
+ }
+ 
+-/* an IVectorView<StorageFile> over files; their references are taken over when it succeeds */
+-HRESULT storage_file_vector_create(IUnknown **files, UINT32 count, IUnknown **view)
+-{
+-    struct entry_list *list;
+-    UINT32 i;
+-
+-    *view = NULL;
+-    if (!(list = entry_list_alloc(&entry_iids[ENTRY_FILES], count))) return E_OUTOFMEMORY;
+-    for (i = 0; i < count; i++) list->items[i] = files[i];
+-    list->count = count;
+-    *view = (IUnknown *)&list->view;
+-    return S_OK;
+-}
+-
+ /* the folders and/or files directly in impl's folder, folders first, each by name */
+ static HRESULT list_entries(struct storage_folder *impl, enum entry_kind kind, void **operation)
+ {
+@@ -892,6 +890,7 @@
+         if (!wcscmp(data.cFileName, L".") || !wcscmp(data.cFileName, L"..")) continue;
+         is_dir = !!(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
+         if ((kind == ENTRY_FOLDERS && !is_dir) || (kind == ENTRY_FILES && is_dir)) continue;
++        if (!is_dir && is_work_file(data.cFileName)) continue;
+         if (count == capacity)
+         {
+             capacity = capacity ? capacity * 2 : 16;
+@@ -1012,21 +1011,33 @@
+ {
+     struct storage_folder *impl = impl_from_storage_item(iface);
+     WCHAR target[MAX_PATH], *slash;
++    const WCHAR *str;
+     HRESULT hr = S_OK;
+ 
+     TRACE("iface %p, name %s, option %d, operation %p.\n", iface, debugstr_hstring(name), option, operation);
+     if (!operation) return E_POINTER;
+     lstrcpynW(target, impl->path, MAX_PATH);
+-    if (!(slash = wcsrchr(target, '\\')) || wcslen(slash + 1) + wcslen(WindowsGetStringRawBuffer(name, NULL)) >= MAX_PATH - wcslen(target)) hr = E_INVALIDARG;
++    str = WindowsGetStringRawBuffer(name, NULL);
++    if (!(slash = wcsrchr(target, '\\')) || !*str || !wcscmp(str, L".") || !wcscmp(str, L"..") || wcspbrk(str, L"\\/") ||
++        slash + 1 - target + wcslen(str) >= MAX_PATH) hr = E_INVALIDARG;
+     else
+     {
+-        wcscpy(slash + 1, WindowsGetStringRawBuffer(name, NULL));
++        wcscpy(slash + 1, str);
+         if (!MoveFileW(impl->path, target)) hr = HRESULT_FROM_WIN32(GetLastError());
+         else lstrcpynW(impl->path, target, MAX_PATH);
+     }
+     return storage_action_create(hr, operation);
+ }
+ 
++/* Takes a link to a folder away without following it. A Unix symbolic link stays: removing it through Wine
++ * would remove what it points to */
++static BOOL remove_link(const WCHAR *path, DWORD tag)
++{
++    if (tag != IO_REPARSE_TAG_LX_SYMLINK) return RemoveDirectoryW(path);
++    SetLastError(ERROR_ACCESS_DENIED);
++    return FALSE;
++}
++
+ /* deletes path with everything in it */
+ static BOOL delete_tree(const WCHAR *path)
+ {
+@@ -1034,6 +1045,12 @@
+     WIN32_FIND_DATAW data;
+     HANDLE find;
+ 
++    if ((find = FindFirstFileW(path, &data)) != INVALID_HANDLE_VALUE)
++    {
++        FindClose(find);
++        if ((data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ==
++            (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return remove_link(path, data.dwReserved0);
++    }
+     swprintf(child, MAX_PATH, L"%s\\*", path);
+     if ((find = FindFirstFileW(child, &data)) != INVALID_HANDLE_VALUE)
+     {
+diff --git a/dlls/windows.storage.applicationdata/streamed.c b/dlls/windows.storage.applicationdata/streamed.c
+--- a/dlls/windows.storage.applicationdata/streamed.c
++++ b/dlls/windows.storage.applicationdata/streamed.c
+@@ -247,10 +247,51 @@
+     return 0;
+ }
+ 
++/* removes the folders streamed_path made in processes which have since ended */
++static void remove_old_streamed_files( const WCHAR *root )
++{
++    WCHAR dir[MAX_PATH], path[MAX_PATH];
++    WIN32_FIND_DATAW data, entry;
++    HANDLE find, inner, process;
++    DWORD pid, code;
++    WCHAR *end;
++
++    if (swprintf( path, MAX_PATH, L"%s\\*", root ) < 0) return;
++    if ((find = FindFirstFileW( path, &data )) == INVALID_HANDLE_VALUE) return;
++    do
++    {
++        if (!(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
++            continue;
++        pid = wcstoul( data.cFileName, &end, 16 );
++        if (!pid || *end != '-') continue;
++        if ((process = OpenProcess( PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid )))
++        {
++            BOOL running = !GetExitCodeProcess( process, &code ) || code == STILL_ACTIVE;
++            CloseHandle( process );
++            if (running) continue;
++        }
++        else if (GetLastError() != ERROR_INVALID_PARAMETER) continue;
++
++        if (swprintf( dir, MAX_PATH, L"%s\\%s", root, data.cFileName ) < 0) continue;
++        if (swprintf( path, MAX_PATH, L"%s\\*", dir ) < 0) continue;
++        if ((inner = FindFirstFileW( path, &entry )) != INVALID_HANDLE_VALUE)
++        {
++            do
++            {
++                if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
++                if (swprintf( path, MAX_PATH, L"%s\\%s", dir, entry.cFileName ) >= 0) DeleteFileW( path );
++            } while (FindNextFileW( inner, &entry ));
++            FindClose( inner );
++        }
++        RemoveDirectoryW( dir );
++    } while (FindNextFileW( find, &data ));
++    FindClose( find );
++}
++
+ /* a new folder of its own in the temporary folder for a streamed file named name */
+ static WCHAR *streamed_path( const WCHAR *name )
+ {
+-    static LONG counter;
++    static LONG counter, swept;
+     WCHAR dir[MAX_PATH], *path;
+     size_t len;
+ 
+@@ -259,6 +300,7 @@
+     if (!(path = malloc( len * sizeof(WCHAR) ))) return NULL;
+     swprintf( path, len, L"%sStreamedFiles", dir );
+     CreateDirectoryW( path, NULL );
++    if (!InterlockedExchange( &swept, 1 )) remove_old_streamed_files( path );
+     swprintf( path, len, L"%sStreamedFiles\\%lx-%lx", dir, GetCurrentProcessId(), InterlockedIncrement( &counter ) );
+     CreateDirectoryW( path, NULL );
+     wcscat( path, L"\\" );
+diff --git a/dlls/windows.storage.applicationdata/thumbnail.c b/dlls/windows.storage.applicationdata/thumbnail.c
+--- a/dlls/windows.storage.applicationdata/thumbnail.c
++++ b/dlls/windows.storage.applicationdata/thumbnail.c
+@@ -614,7 +614,7 @@
+     }
+     if (FAILED(hr = IMFSample_ConvertToContiguousBuffer( sample, &buffer ))) goto done;
+     if (FAILED(hr = IMFMediaBuffer_Lock( buffer, &bytes, NULL, &length ))) goto done;
+-    if (length >= width * height * 4)
++    if (length >= (UINT64)width * height * 4)
+     {
+         LONG stride = width * 4;
+         UINT32 stride_attr;
+@@ -625,10 +625,22 @@
+         if (stride && abs( stride ) < (LONG)width * 4) stride = stride < 0 ? -(LONG)width * 4 : (LONG)width * 4;
+         if (!stride) stride = width * 4;
+         TRACE( "frame %ux%u, %lu bytes, stride %ld.\n", width, height, length, stride );
++        /* a stride the buffer is too short for is not its stride */
++        if ((UINT64)abs( stride ) * height > length) stride = stride < 0 ? -(LONG)width * 4 : (LONG)width * 4;
+         if (stride < 0)
+-            hr = IWICImagingFactory_CreateBitmapFromMemory( factory, width, height, &GUID_WICPixelFormat32bppBGR,
+-                                                            -stride, -stride * height,
+-                                                            bytes + (UINT64)-stride * (height - 1), &bitmap );
++        {
++            UINT32 row = -stride, y;
++            BYTE *flipped;
++
++            if (!(flipped = malloc( (SIZE_T)row * height ))) hr = E_OUTOFMEMORY;
++            else
++            {
++                for (y = 0; y < height; y++) memcpy( flipped + (SIZE_T)row * y, bytes + (SIZE_T)row * (height - 1 - y), row );
++                hr = IWICImagingFactory_CreateBitmapFromMemory( factory, width, height, &GUID_WICPixelFormat32bppBGR,
++                                                                row, row * height, flipped, &bitmap );
++                free( flipped );
++            }
++        }
+         else
+             hr = IWICImagingFactory_CreateBitmapFromMemory( factory, width, height, &GUID_WICPixelFormat32bppBGR,
+                                                             stride, stride * height, bytes, &bitmap );
+diff --git a/dlls/windows.storage/copy.c b/dlls/windows.storage/copy.c
+--- a/dlls/windows.storage/copy.c
++++ b/dlls/windows.storage/copy.c
+@@ -30,6 +30,7 @@
+ struct wait_handler
+ {
+     IUnknown IUnknown_iface;   /* any IAsyncOperation...CompletedHandler: QueryInterface, AddRef, Release, Invoke */
++    const GUID *iid;           /* the handler interface it stands for */
+     LONG ref;
+     HANDLE event;
+ };
+@@ -41,7 +42,12 @@
+ 
+ static HRESULT WINAPI wait_handler_QueryInterface( IUnknown *iface, REFIID iid, void **out )
+ {
+-    /* each completed handler's IID: the handler serves the one operation it was given to */
++    if (!IsEqualGUID( iid, &IID_IUnknown ) && !IsEqualGUID( iid, &IID_IAgileObject ) &&
++        !IsEqualGUID( iid, wait_handler_from_IUnknown( iface )->iid ))
++    {
++        *out = NULL;
++        return E_NOINTERFACE;
++    }
+     *out = iface;
+     IUnknown_AddRef( iface );
+     return S_OK;
+@@ -84,12 +90,13 @@
+     wait_handler_Invoke,
+ };
+ 
+-static struct wait_handler *wait_handler_create(void)
++static struct wait_handler *wait_handler_create( const GUID *iid )
+ {
+     struct wait_handler *impl;
+ 
+     if (!(impl = calloc( 1, sizeof(*impl) ))) return NULL;
+     impl->IUnknown_iface.lpVtbl = (IUnknownVtbl *)&wait_handler_vtbl;
++    impl->iid = iid;
+     impl->ref = 1;
+     if (!(impl->event = CreateEventW( NULL, TRUE, FALSE, NULL )))
+     {
+@@ -124,7 +131,7 @@
+ 
+     *result = NULL;
+     if (FAILED(hr = IInputStream_ReadAsync( input, buffer, count, InputStreamOptions_None, &operation ))) return hr;
+-    if (!(handler = wait_handler_create())) hr = E_OUTOFMEMORY;
++    if (!(handler = wait_handler_create( &IID_IAsyncOperationWithProgressCompletedHandler_IBuffer_UINT32 ))) hr = E_OUTOFMEMORY;
+     else
+     {
+         hr = wait_for( (IInspectable *)operation, handler, IAsyncOperationWithProgress_IBuffer_UINT32_put_Completed( operation,
+@@ -144,7 +151,7 @@
+ 
+     *written = 0;
+     if (FAILED(hr = IOutputStream_WriteAsync( output, buffer, &operation ))) return hr;
+-    if (!(handler = wait_handler_create())) hr = E_OUTOFMEMORY;
++    if (!(handler = wait_handler_create( &IID_IAsyncOperationWithProgressCompletedHandler_UINT32_UINT32 ))) hr = E_OUTOFMEMORY;
+     else
+     {
+         hr = wait_for( (IInspectable *)operation, handler, IAsyncOperationWithProgress_UINT32_UINT32_put_Completed( operation,
+@@ -164,7 +171,7 @@
+     HRESULT hr;
+ 
+     if (FAILED(hr = IOutputStream_FlushAsync( output, &operation ))) return hr;
+-    if (!(handler = wait_handler_create())) hr = E_OUTOFMEMORY;
++    if (!(handler = wait_handler_create( &IID_IAsyncOperationCompletedHandler_boolean ))) hr = E_OUTOFMEMORY;
+     else
+     {
+         hr = wait_for( (IInspectable *)operation, handler, IAsyncOperation_boolean_put_Completed( operation,

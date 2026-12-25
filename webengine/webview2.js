@@ -87,9 +87,11 @@ const origin = url => { try { return new URL(url).origin; } catch (e) { return u
 /* whether a frame's document may use an object given to some origins ("*" and "https://*.example.com" too); one of the
  * page's own may without being named */
 function allowed(from, frame) {
-  const own = origin(frame.url);
-  let top = '';
-  try { top = origin(frame.top.url); } catch (e) {}
+  let own = origin(frame.url), top = '';
+  try {
+    top = origin(frame.top.url);
+    if (frame.origin === 'null' && frame.top.origin !== 'null') own = 'null';      // a sandboxed one is nobody's, whatever its address
+  } catch (e) {}
   return own === top || from.some(o => o === '*' || wildcard(o.replace(/\/$/, '')).test(own));
 }
 
@@ -416,9 +418,9 @@ class Page extends uwpweb.Page {
     item.setSavePath(temp);
     const d = { item, target: '', began: Date.now(), asked: false };
     this.downloads.set(id, d);
-    const state = (how, reason) => {
-      const got = item.getReceivedBytes(), total = item.getTotalBytes(), rate = got / Math.max(1, Date.now() - d.began);
-      this.channel.post(Y.DOWNLOAD_STATE, w => w.u32(id).f64(got).f64(total).u32(how).u32(reason).u32(how === 1 && item.canResume() ? 1 : 0).f64(rate > 0 && total > got ? Date.now() + (total - got) / rate : 0));
+    const state = (how, reason, got = item.getReceivedBytes(), total = item.getTotalBytes(), resume = how === 1 && item.canResume()) => {
+      const rate = got / Math.max(1, Date.now() - d.began);
+      this.channel.post(Y.DOWNLOAD_STATE, w => w.u32(id).f64(got).f64(total).u32(how).u32(reason).u32(how === 1 && resume ? 1 : 0).f64(rate > 0 && total > got ? Date.now() + (total - got) / rate : 0));
     };
     /* 0 in progress, 1 interrupted, 2 done; reasons 26 the user cancelled, 28 paused, 12 the network, 1 the file */
     item.on('updated', (e, how) => { if (d.target) state(how === 'interrupted' ? 1 : item.isPaused() ? 1 : 0, how === 'interrupted' ? 12 : item.isPaused() ? 28 : 0); });
@@ -428,9 +430,11 @@ class Page extends uwpweb.Page {
     item.on('done', async (e, how) => {
       await answer;
       let reason = how === 'cancelled' ? 26 : how === 'completed' ? 0 : 12;
-      if (how === 'completed' && d.target) { try { fs.copyFileSync(temp, d.target); } catch (err) { this.channel.log(2, err.message); reason = 1; } }
+      /* asked now: the item may be gone by the time a large file is copied */
+      const got = item.getReceivedBytes(), total = item.getTotalBytes(), resume = item.canResume();
+      if (how === 'completed' && d.target) { try { await sessions.copyFile(temp, d.target); } catch (err) { this.channel.log(2, err.message); reason = 1; } }
       fs.rmSync(temp, { force: true });
-      if (d.target) state(reason ? 1 : 2, reason);
+      if (d.target) state(reason ? 1 : 2, reason, got, total, resume);
       this.downloads.delete(id);
     });
     this.channel.call(Y.DOWNLOAD, w => w.u32(id).str(item.getURL()).str(item.getFilename()).str(item.getMimeType()).f64(item.getTotalBytes()).str(item.getContentDisposition())).then(({ status, r }) => {

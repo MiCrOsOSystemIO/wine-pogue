@@ -55,7 +55,11 @@ namespace Microsoft.Xna.Framework.Audio
             int n = 0;
             for (int i = Playing.Count - 1; i >= 0; i--)
             {
-                if (!Playing[i].TryGetTarget(out var s) || s.IsDisposed || s.State == SoundState.Stopped) Playing.RemoveAt(i);
+                if (!Playing[i].TryGetTarget(out var s) || s.IsDisposed || s.State == SoundState.Stopped)
+                {
+                    if (s != null) s.Listed = false;
+                    Playing.RemoveAt(i);
+                }
                 else n++;
             }
             return n;
@@ -169,6 +173,7 @@ namespace Microsoft.Xna.Framework.Audio
         float volume = 1, pitch, pan;
         bool looped, paused, started;
         internal int Channels;
+        internal bool Listed;      // in AudioEngine.Playing, once however often it is played
 
         internal unsafe SoundEffectInstance(SoundEffect effect)
         {
@@ -271,7 +276,7 @@ namespace Microsoft.Xna.Framework.Audio
             XAudio2.Start(Voice);
             started = true;
             paused = false;
-            AudioEngine.Playing.Add(new WeakReference<SoundEffectInstance>(this));
+            if (!Listed) { Listed = true; AudioEngine.Playing.Add(new WeakReference<SoundEffectInstance>(this)); }
         }
         public void Stop() => Stop(true);
         public void Stop(bool immediate)

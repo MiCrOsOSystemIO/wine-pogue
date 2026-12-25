@@ -1,0 +1,138 @@
+Subject: ntdll: No package is looked for around the programs in the Windows folder.
+
+Each program that starts looked for a package manifest in the folders above it. For those in the Windows folder, other
+than the packages Windows keeps there, there is none to find. A package name with a slash or a leading dot, which can't
+be a folder of its own, is refused. An app for the ARM runtime or a phone's XAP is told by its own files.
+
+diff --git a/dlls/ntdll/unix/uwp.c b/dlls/ntdll/unix/uwp.c
+--- a/dlls/ntdll/unix/uwp.c
++++ b/dlls/ntdll/unix/uwp.c
+@@ -178,6 +178,26 @@
+     return path;
+ }
+ 
++/* C:\\windows holds no packaged apps outside a few folders, so the search for a manifest (which lists every folder above
++ * the program) is left out for Wine's own processes */
++static BOOL is_system_program( const UNICODE_STRING *nt_name )
++{
++    static const WCHAR windowsW[] = {'\\','?','?','\\','C',':','\\','w','i','n','d','o','w','s','\\',0};
++    static const WCHAR system_appsW[] = {'S','y','s','t','e','m','A','p','p','s','\\',0};
++    static const WCHAR settingsW[] = {'I','m','m','e','r','s','i','v','e','C','o','n','t','r','o','l','P','a','n','e','l','\\',0};
++    static const WCHAR print_dialogW[] = {'P','r','i','n','t','D','i','a','l','o','g','\\',0};
++    static const WCHAR *const app_dirs[] = { system_appsW, settingsW, print_dialogW };
++    size_t len = nt_name->Length / sizeof(WCHAR), root = wcslen( windowsW ), i, n;
++
++    if (len <= root || wcsnicmp( nt_name->Buffer, windowsW, root )) return FALSE;
++    for (i = 0; i < ARRAY_SIZE(app_dirs); i++)
++    {
++        n = wcslen( app_dirs[i] );
++        if (len - root > n && !wcsnicmp( nt_name->Buffer + root, app_dirs[i], n )) return FALSE;
++    }
++    return TRUE;
++}
++
+ /* the package the executable belongs to: the nearest folder above it with an AppxManifest.xml (in any case) */
+ static BOOL find_package( const char *exe, struct package *pkg )
+ {
+@@ -208,6 +228,8 @@
+ 
+     if (!(p = strstr( pkg->manifest, "<Identity" )) || !tag_attr( p, "Name", pkg->name, sizeof(pkg->name) ))
+         return FALSE;
++    /* the name becomes part of file names in the prefix: no package's name leads out of its folder */
++    if (pkg->name[0] == '.' || strpbrk( pkg->name, "/\\" )) return FALSE;
+     {
+         char arch[16];
+         if (!tag_attr( p, "ProcessorArchitecture", arch, sizeof(arch) ) ||
+@@ -224,8 +246,9 @@
+     }
+     /* Visual C++ 2012's runtime came with the phone, so a package made from a .xap depends on Microsoft.VCLibs.110.00,
+      * whose vccorlib110 is Microsoft's; one made by an older wine-pogue doesn't say so, and gets it here (uwptool.py
+-     * runner-prepare adds it to its manifest) */
++     * runner-prepare adds it to its manifest). The apps that the phone runtime's host starts need none. */
+     if (pkg->dep_count < MAX_DEPS && !strstr( pkg->manifest, "Microsoft.VCLibs.110.00" ) &&
++        !strstr( pkg->manifest, "WinePogue.XapHost.exe" ) &&
+         (path = path_join( dir, "WinePogue.xap" )))
+     {
+         if (file_exists( path ))
+@@ -560,8 +583,9 @@
+ }
+ 
+ /* an IL-only .NET executable made for the Windows Runtime (a Windows 8.x or Windows Phone 8.1 app, or a UWP app built
+- * without .NET Native), which mscoree starts on CoreCLR: 32 or 64 (the bitness it runs as), 0 for anything else */
+-static int clr_app( const char *exe )
++ * without .NET Native), which mscoree starts on CoreCLR: 32 or 64 (the bitness it runs as), 0 for anything else; arm:
++ * marked for ARM, it runs on the ARM CoreCLR */
++static int clr_app( const char *exe, BOOL *arm )
+ {
+     static const char * const frameworks[] = { ".NETCore,Version=", "WindowsPhoneApp,Version=" };
+     unsigned char head[4096];
+@@ -578,6 +602,7 @@
+     if (got < 0x40 || head[0] != 'M' || head[1] != 'Z') goto done;
+     pe = head[0x3c] | (head[0x3d] << 8) | (head[0x3e] << 16) | ((unsigned int)head[0x3f] << 24);
+     if (pe > sizeof(head) - 0x200 || memcmp( head + pe, "PE\0\0", 4 )) goto done;
++    *arm = head[pe + 4] == 0xc4 && head[pe + 5] == 0x01;
+     opt = pe + 24;
+     magic = head[opt] | (head[opt + 1] << 8);
+     if (magic != 0x10b && magic != 0x20b) goto done;
+@@ -614,14 +639,15 @@
+ 
+ /* the prefix lacks the CoreCLR for that bitness or the WinRT metadata, which uwptool.py runner-prepare installs (again:
+  * an app prepared by an older build, a prefix made anew) */
+-static BOOL clr_runtime_missing( int bits, const char *drive_c )
++static BOOL clr_runtime_missing( BOOL arm, int bits, const char *drive_c )
+ {
+     struct stat st;
+     BOOL missing;
+     char *path;
+ 
+     if (!(path = malloc( strlen( drive_c ) + 64 ))) return FALSE;
+-    sprintf( path, "%s/Program Files%s/dotnet/shared/Microsoft.NETCore.App", drive_c, bits == 32 ? " (x86)" : "" );
++    sprintf( path, "%s/Program Files%s/dotnet/shared/Microsoft.NETCore.App", drive_c,
++             arm ? " (Arm)" : bits == 32 ? " (x86)" : "" );
+     missing = stat( path, &st ) != 0;
+     sprintf( path, "%s/windows/system32/WinMetaData/.wine-pogue", drive_c );
+     if (stat( path, &st )) missing = TRUE;
+@@ -758,7 +784,7 @@
+     struct package pkg;
+     size_t root_len, i, n;
+ 
+-    if (getenv( "WINE_UWP_NO_PACKAGE" ) || !config_dir) return;
++    if (getenv( "WINE_UWP_NO_PACKAGE" ) || !config_dir || is_system_program( nt_name )) return;
+     InitializeObjectAttributes( &attr, &name, OBJ_CASE_INSENSITIVE, 0, NULL );
+     if (get_nt_and_unix_names( &attr, &true_nt_name, &unix_name, FILE_OPEN, FALSE ))
+     {
+@@ -826,6 +852,7 @@
+ {
+     UNICODE_STRING true_nt_name, name = *nt_name;
+     int clr_bits;
++    BOOL clr_arm = FALSE;
+     char *unix_name = NULL, *exe_path, *store, *windows_apps = NULL, *drive_c = NULL, *marker, *components = NULL, *system;
+     OBJECT_ATTRIBUTES attr;
+     struct package pkg;
+@@ -836,7 +863,7 @@
+     char *prepared_marker;
+     struct stat st, st_manifest;
+ 
+-    if (getenv( "WINE_UWP_NO_PACKAGE" )) return;
++    if (getenv( "WINE_UWP_NO_PACKAGE" ) || is_system_program( nt_name )) return;
+     InitializeObjectAttributes( &attr, &name, OBJ_CASE_INSENSITIVE, 0, NULL );
+     if (get_nt_and_unix_names( &attr, &true_nt_name, &unix_name, FILE_OPEN, FALSE ))
+     {
+@@ -869,7 +896,7 @@
+     add_package_load_orders( "vccorlib110,vccorlib120=n,b", FALSE );
+ 
+     /* a .NET app for the Windows Runtime starts through mscoree, which launchers (and wine-pogue for other apps) turn off */
+-    if ((clr_bits = clr_app( exe_path )))
++    if ((clr_bits = clr_app( exe_path, &clr_arm )))
+     {
+         TRACE( "%s: IL for the Windows Runtime, runs on CoreCLR (%d-bit)\n", pkg.name, clr_bits );
+         add_package_load_orders( "mscoree=b", TRUE );
+@@ -910,7 +937,7 @@
+             free( text );
+         }
+         free( prepared_marker );
+-        if (!need_prepare && clr_bits) need_prepare = clr_runtime_missing( clr_bits, drive_c );
++        if (!need_prepare && clr_bits) need_prepare = clr_runtime_missing( clr_arm, clr_bits, drive_c );
+         if (pkg.old_xap || pkg.old_xap_host) need_prepare = TRUE;
+     }
+     /* once per start: processes the app starts inherit what the first one found */

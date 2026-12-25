@@ -1,0 +1,93 @@
+Subject: windows.web, wpnapps: Lengths of headers, JSON strings and toast texts.
+
+Joined headers got too small a buffer, a JSON string ending inside a \u escape was read past its end, and a toast's
+picture path wasn't measured. A request cancelled as it ends has its handle closed once. The wait for a click on a
+notification is one wait, not one every 200 ms.
+
+diff --git a/dlls/windows.web/http.c b/dlls/windows.web/http.c
+--- a/dlls/windows.web/http.c
++++ b/dlls/windows.web/http.c
+@@ -1751,7 +1751,7 @@
+     HRESULT hr;
+ 
+     if (value && FAILED(hr = IReference_TimeSpan_get_Value( value, &span ))) return hr;
+-    size = (header ? wcslen( header ) : 0) + len + ARRAY_SIZE(number) + 4;
++    size = (header ? 2 * wcslen( header ) : 0) + len + ARRAY_SIZE(number) + 4;   /* "," comes back as ", " */
+     if (!(result = calloc( size, sizeof(WCHAR) )))
+     {
+         free( header );
+@@ -5017,9 +5017,10 @@
+     if (handle)
+     {
+         EnterCriticalSection( &ctx->cs );
++        handle = ctx->handle;   /* NULL: send_cancel has closed it */
+         ctx->handle = NULL;
+         LeaveCriticalSection( &ctx->cs );
+-        WinHttpCloseHandle( handle );
++        if (handle) WinHttpCloseHandle( handle );
+     }
+     if (connection) WinHttpCloseHandle( connection );
+     if (response) response_Release( &response->IHttpResponseMessage_iface );
+diff --git a/dlls/windows.web/json_gen.c b/dlls/windows.web/json_gen.c
+--- a/dlls/windows.web/json_gen.c
++++ b/dlls/windows.web/json_gen.c
+@@ -1596,10 +1596,19 @@
+ 
+ static BOOL parse_string(const WCHAR **pp, WCHAR **out)
+ {
+-    const WCHAR *p = *pp + 1;
+-    WCHAR *buf = malloc((wcslen(p) + 1) * sizeof(WCHAR)), *w = buf;
++    const WCHAR *p = *pp + 1, *close;
++    WCHAR *buf, *w;
++
++    /* find the closing quote first: the string needs no more room than that, and a \u must have its four characters */
++    for (close = p; *close && *close != '"'; close++)
++    {
++        if (*close != '\\' || !close[1]) continue;
++        if (*++close != 'u') continue;
++        if (!close[1] || !close[2] || !close[3] || !close[4]) return FALSE;
++        close += 4;
++    }
++    if (*close != '"' || !(buf = w = malloc((close - p + 1) * sizeof(WCHAR)))) return FALSE;
+ 
+-    if (!buf) return FALSE;
+     while (*p && *p != '"')
+     {
+         if (*p == '\\')
+diff --git a/dlls/wpnapps/notify_unix.c b/dlls/wpnapps/notify_unix.c
+--- a/dlls/wpnapps/notify_unix.c
++++ b/dlls/wpnapps/notify_unix.c
+@@ -204,7 +204,7 @@
+     struct notify_wait_params *params = args;
+     DBusMessage *msg;
+     DBusError error;
+-    UINT32 waited = 0;
++    BOOL waited = FALSE;
+ 
+     params->kind = NOTIFY_EVENT_NONE;
+     pthread_once( &init_once, load_dbus );
+@@ -242,9 +242,10 @@
+             p_dbus_message_unref( msg );
+             if (params->kind != NOTIFY_EVENT_NONE) return STATUS_SUCCESS;
+         }
+-        if (waited >= params->timeout_ms) return STATUS_SUCCESS;
+-        if (!p_dbus_connection_read_write( listen_conn, 200 )) return STATUS_UNSUCCESSFUL;
+-        waited += 200;
++        /* one wait, not slices: it ends as soon as something arrives, and the caller asks again after NONE */
++        if (waited) return STATUS_SUCCESS;
++        if (!p_dbus_connection_read_write( listen_conn, params->timeout_ms )) return STATUS_UNSUCCESSFUL;
++        waited = TRUE;
+     }
+ }
+ 
+diff --git a/dlls/wpnapps/toast.c b/dlls/wpnapps/toast.c
+--- a/dlls/wpnapps/toast.c
++++ b/dlls/wpnapps/toast.c
+@@ -349,6 +349,7 @@
+     {
+         GetModuleFileNameW( NULL, path, ARRAY_SIZE(path) );
+         if ((p = wcsrchr( path, '\\' ))) p[1] = 0;
++        if (wcslen( path ) + wcslen( s + 11 ) >= ARRAY_SIZE(path)) return;
+         lstrcatW( path, s + 11 );
+     }
+     else if (!wcsnicmp( s, L"file:///", 8 )) lstrcpynW( path, s + 8, ARRAY_SIZE(path) );

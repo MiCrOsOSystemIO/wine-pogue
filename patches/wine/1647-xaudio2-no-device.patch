@@ -1,0 +1,50 @@
+Subject: xaudio2: Creating a mastering voice fails without a sound device.
+
+The error was dropped and a voice with nothing behind it given back, so a program that used it crashed. It gets the
+error now, as on Windows, and can go on without sound.
+
+diff --git a/dlls/xaudio2_7/xaudio_dll.c b/dlls/xaudio2_7/xaudio_dll.c
+--- a/dlls/xaudio2_7/xaudio_dll.c
++++ b/dlls/xaudio2_7/xaudio_dll.c
+@@ -1748,6 +1748,7 @@
+ {
+     IXAudio2Impl *This = impl_from_IXAudio2(iface);
+     FAudioEffectChain *chain;
++    HRESULT hr;
+ 
+     TRACE("(%p)->(%p, %u, %u, 0x%x, %p)\n", This,
+             ppMasteringVoice, inputChannels, inputSampleRate, flags, pEffectChain);
+@@ -1777,21 +1778,29 @@
+ #if XAUDIO2_VER >= 8
+     TRACE("device id %s, category %#x\n", debugstr_w(deviceId), streamCategory);
+ 
+-    FAudio_CreateMasteringVoice8(This->faudio, &This->mst.faudio_voice, inputChannels,
++    hr = FAudio_CreateMasteringVoice8(This->faudio, &This->mst.faudio_voice, inputChannels,
+             inputSampleRate, flags, NULL /* TODO: (uint16_t*)deviceId */,
+             This->mst.effect_chain, (FAudioStreamCategory)streamCategory);
+ #else
+     TRACE("device index %u\n", index);
+ 
+-    FAudio_CreateMasteringVoice(This->faudio, &This->mst.faudio_voice, inputChannels,
++    hr = FAudio_CreateMasteringVoice(This->faudio, &This->mst.faudio_voice, inputChannels,
+             inputSampleRate, flags, index, This->mst.effect_chain);
+ #endif
+ 
+-    This->mst.in_use = TRUE;
++    if (FAILED(hr))
++    {
++        /* no sound device: a voice given back now would have nothing behind it */
++        WARN("failed to create a mastering voice, hr %#lx.\n", hr);
++        free_effect_chain(This->mst.effect_chain);
++        This->mst.effect_chain = NULL;
++        *ppMasteringVoice = NULL;
++    }
++    else This->mst.in_use = TRUE;
+ 
+     LeaveCriticalSection(&This->mst.lock);
+ 
+-    return S_OK;
++    return hr;
+ }
+ 
+ static HRESULT WINAPI IXAudio2Impl_StartEngine(IXAudio2 *iface)

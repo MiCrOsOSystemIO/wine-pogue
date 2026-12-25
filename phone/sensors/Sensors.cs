@@ -13,6 +13,7 @@ namespace Microsoft.Devices.Sensors
     public abstract partial class SensorBase<TSensorReading> : IDisposable where TSensorReading : ISensorReading
     {
         Timer timer;
+        int reading;        // a slow handler makes the timer's calls overlap: one at a time, as on the phone
         TimeSpan interval = TimeSpan.FromMilliseconds(20);
         TSensorReading current;
         bool valid;
@@ -52,7 +53,13 @@ namespace Microsoft.Devices.Sensors
         {
             if (started) return;
             started = true;
-            timer = new Timer(_ => { try { Poll(true); } catch (Exception e) { Log.Write("sensor reading failed: " + e.Message); } }, null, TimeSpan.Zero, interval);
+            timer = new Timer(_ =>
+            {
+                if (Interlocked.Exchange(ref reading, 1) != 0) return;
+                try { Poll(true); }
+                catch (Exception e) { Log.Write("sensor reading failed: " + e.Message); }
+                finally { Volatile.Write(ref reading, 0); }
+            }, null, TimeSpan.Zero, interval);
         }
 
         public virtual void Stop()

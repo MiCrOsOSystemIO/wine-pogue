@@ -4,7 +4,7 @@
 # 2013 runtime from its framework dependency, Microsoft.VCLibs.120.00 for ARM (ARM_VCLIBS: that framework's .appx).
 # Prints the program's line and the JIT's speed (JIT_CYCLES=1 counts instructions); exit status 0 when every check passed.
 set -euo pipefail
-HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/../.." && pwd); OUT=$REPO/build/armcpu
+HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/../.." && pwd); OUT=${UWP_BUILD_DIR:-$REPO/build}/armcpu
 ARM_VCLIBS=${ARM_VCLIBS:-}
 [ -f "$ARM_VCLIBS" ] || { echo "run-pe.sh: set ARM_VCLIBS to Microsoft.VCLibs.120.00 for ARM (.appx)" >&2; exit 2; }
 mkdir -p "$OUT/pkg" "$OUT/framework"

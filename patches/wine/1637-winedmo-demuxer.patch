@@ -1,0 +1,590 @@
+Subject: winedmo: Atoms, short reads and seeks.
+
+An atom's 64-bit size is read as it is stored, and one larger than what holds it ends the search. A frame shorter than
+its picture is refused, as is sound without a sample size. The place in a file after a short read stays inside the buffer.
+
+A seek and a read no longer cross, so the first packet after a seek isn't lost, and a stop can't be missed by a thread
+about to sleep. The reading thread is woken when a packet is taken. A file is hashed only where the hash is used, the
+memory of an output is freed, packets of sound keep only the room they need, and a picture that covers the whole frame
+isn't blanked first.
+
+diff --git a/dlls/winedmo/media_source.c b/dlls/winedmo/media_source.c
+--- a/dlls/winedmo/media_source.c
++++ b/dlls/winedmo/media_source.c
+@@ -365,6 +365,7 @@
+ 
+     HANDLE demux_thread;
+     bool demux_thread_shutdown;
++    HANDLE demux_wake; /* set when a packet leaves a queue */
+     bool read_flushing;
+     bool flushing;
+     bool demux_eof;
+@@ -1170,6 +1171,7 @@
+         --stream->queued_packets;
+         stream->queued_bytes -= pkt->size;
+         stream->queued_duration -= media_packet_buffered_duration(pkt);
++        SetEvent(source->demux_wake);
+     }
+     LeaveCriticalSection(&stream->queue_cs);
+     return pkt;
+@@ -1217,13 +1219,13 @@
+ static DWORD CALLBACK source_demux_thread(void *arg)
+ {
+     struct media_source *source = arg;
++    struct simple_buffer *sbuf = NULL; /* reused, the demuxer only fills it */
+     ULONG buffer_size = 0x40000;
+ 
+     TRACE("Demux thread starting for source %p.\n", source);
+ 
+     while (!source->demux_thread_shutdown)
+     {
+-        struct simple_buffer *sbuf;
+         DMO_OUTPUT_DATA_BUFFER output = {0};
+         UINT stream_idx = 0, needed_size, generation;
+         NTSTATUS status;
+@@ -1234,24 +1236,25 @@
+ 
+         if (source->flushing)
+         {
+-            Sleep(1);
++            Sleep(10);
+             continue;
+         }
+ 
+         if (source->demux_eof)
+         {
+-            Sleep(1);
++            Sleep(10);
+             continue;
+         }
+ 
+         if (media_source_stream_queues_full(source))
+         {
+-            Sleep(1);
++            /* a taken packet wakes this at once, the timeout covers other changes */
++            WaitForSingleObject(source->demux_wake, 10);
+             continue;
+         }
+ 
+     retry:
+-        if (!(sbuf = simple_buffer_create(buffer_size)))
++        if (!sbuf && !(sbuf = simple_buffer_create(buffer_size)))
+             break;
+ 
+         output.pBuffer = &sbuf->IMediaBuffer_iface;
+@@ -1267,14 +1270,13 @@
+         if (status == STATUS_BUFFER_TOO_SMALL)
+         {
+             IMediaBuffer_Release(&sbuf->IMediaBuffer_iface);
++            sbuf = NULL;
+             buffer_size = needed_size;
+             goto retry;
+         }
+ 
+         if (status == STATUS_END_OF_FILE)
+         {
+-            IMediaBuffer_Release(&sbuf->IMediaBuffer_iface);
+-
+             if (source->flushing || source->demux_thread_shutdown)
+                 continue;
+ 
+@@ -1287,23 +1289,19 @@
+                 EnterCriticalSection(&s->queue_cs);
+                 s->eos = TRUE;
+                 LeaveCriticalSection(&s->queue_cs);
+-                WakeConditionVariable(&s->queue_cv);
++                WakeAllConditionVariable(&s->queue_cv);
+             }
+             continue;
+         }
+ 
+         if (status)
+         {
+-            IMediaBuffer_Release(&sbuf->IMediaBuffer_iface);
+             Sleep(1);
+             continue;
+         }
+ 
+         if ((stream_idx = media_source_stream_slot(source, stream_idx)) >= source->stream_count)
+-        {
+-            IMediaBuffer_Release(&sbuf->IMediaBuffer_iface);
+             continue;
+-        }
+ 
+         stream = source->streams[stream_idx];
+ 
+@@ -1312,10 +1310,7 @@
+         IMediaBuffer_GetBufferAndLength(&sbuf->IMediaBuffer_iface, &src_data, NULL);
+ 
+         if (!data_len || !stream->active)
+-        {
+-            IMediaBuffer_Release(&sbuf->IMediaBuffer_iface);
+             continue;
+-        }
+ 
+         if ((pkt = malloc(sizeof(*pkt))) && (pkt->data = malloc(data_len)))
+         {
+@@ -1335,7 +1330,6 @@
+                 /* Read before a seek, from the old position. */
+                 LeaveCriticalSection(&stream->queue_cs);
+                 media_packet_free(pkt);
+-                IMediaBuffer_Release(&sbuf->IMediaBuffer_iface);
+                 continue;
+             }
+             list_add_tail(&stream->packet_queue, &pkt->entry);
+@@ -1353,9 +1347,10 @@
+                 free(pkt);
+             }
+         }
++    }
+ 
++    if (sbuf)
+         IMediaBuffer_Release(&sbuf->IMediaBuffer_iface);
+-    }
+ 
+     TRACE("Demux thread stopping for source %p.\n", source);
+     return 0;
+@@ -2005,6 +2000,7 @@
+         IMFMediaSource_Shutdown(iface);
+         IMFMediaEventQueue_Release(source->event_queue);
+         IMFByteStream_Release(source->byte_stream);
++        CloseHandle(source->demux_wake);
+         source->demuxer_cs.DebugInfo->Spare[0] = 0;
+         DeleteCriticalSection(&source->demuxer_cs);
+         source->cs.DebugInfo->Spare[0] = 0;
+@@ -2218,7 +2214,7 @@
+         EnterCriticalSection(&stream->queue_cs);
+         stream->eos = TRUE;
+         LeaveCriticalSection(&stream->queue_cs);
+-        WakeConditionVariable(&stream->queue_cv);
++        WakeAllConditionVariable(&stream->queue_cv);
+     }
+ 
+     if (source->demux_thread)
+@@ -2426,6 +2422,7 @@
+     object->state = SOURCE_STOPPED;
+ 
+     /* Start the background demux thread. */
++    object->demux_wake = CreateEventW(NULL, FALSE, FALSE, NULL);
+     object->demux_thread = CreateThread(NULL, 0, source_demux_thread, object, 0, NULL);
+     if (!object->demux_thread)
+     {
+@@ -2466,6 +2463,8 @@
+     if (object->event_queue)
+         IMFMediaEventQueue_Release(object->event_queue);
+     IMFByteStream_Release(object->byte_stream);
++    if (object->demux_wake)
++        CloseHandle(object->demux_wake);
+     object->demuxer_cs.DebugInfo->Spare[0] = 0;
+     DeleteCriticalSection(&object->demuxer_cs);
+     object->cs.DebugInfo->Spare[0] = 0;
+diff --git a/dlls/winedmo/unix_demuxer.c b/dlls/winedmo/unix_demuxer.c
+--- a/dlls/winedmo/unix_demuxer.c
++++ b/dlls/winedmo/unix_demuxer.c
+@@ -762,9 +762,22 @@
+     int ret;
+ 
+     if ((ret = unix_read_callback( context, (uint8_t *)&atom, sizeof(atom) )) < 0) return ret;
+-    if (!(*size = RtlUlongByteSwap( atom.size )) || (*size > 1 && *size < sizeof(atom))) return -1;
+-    if (*size == 1 && (ret = unix_read_callback( context, (uint8_t *)size, sizeof(*size) )) < 0) return ret;
+-    *size -= sizeof(atom);
++    if (ret < sizeof(atom)) return -1;
++    *size = RtlUlongByteSwap( atom.size );
++    if (*size == 1)
++    {
++        /* the 64-bit size follows the header and includes both */
++        if ((ret = unix_read_callback( context, (uint8_t *)size, sizeof(*size) )) < 0) return ret;
++        if (ret < sizeof(*size)) return -1;
++        *size = RtlUlonglongByteSwap( *size );
++        if (*size < sizeof(atom) + sizeof(*size)) return -1;
++        *size -= sizeof(atom) + sizeof(*size);
++    }
++    else
++    {
++        if (*size < sizeof(atom)) return -1;
++        *size -= sizeof(atom);
++    }
+     *type = atom.type;
+     return 0;
+ }
+@@ -780,6 +793,8 @@
+ 
+     while (context->position < end && !next_mov_atom( context, &atom, &size ))
+     {
++        /* an atom cannot be larger than what is left of its parent */
++        if (context->position > end || size > end - context->position) break;
+ #define CASE(l,h) (((UINT64)(h) << 32) | (l))
+         switch (CASE(root, atom))
+         {
+@@ -793,7 +808,7 @@
+             parse_stream_names( demuxer, atom, size, index );
+             break;
+         case CASE(MAKEFOURCC('u','d','t','a'), MAKEFOURCC('n','a','m','e')):
+-            if ((name = calloc( 1, size + 1 )))
++            if (index < demuxer->ctx->nb_streams && size <= 0xffff && (name = calloc( 1, size + 1 )))
+             {
+                 unix_read_callback( context, (uint8_t *)name, size );
+                 TRACE( "found name %s for stream %u\n", debugstr_a(name), index );
+diff --git a/dlls/winedmo/unix_demuxer_mediaconv.c b/dlls/winedmo/unix_demuxer_mediaconv.c
+--- a/dlls/winedmo/unix_demuxer_mediaconv.c
++++ b/dlls/winedmo/unix_demuxer_mediaconv.c
+@@ -207,7 +207,10 @@
+         *ctx = NULL;
+     }
+ 
+-    if (!(buffer = calloc( 1, HASH_CHUNK_SIZE ))) return AVERROR(ENOMEM);
++    /* nothing to look up, record or substitute: don't read the whole file for it */
++    if (!read_db && !dump_db && !getenv( "MEDIACONV_BLANK_VIDEO_FILE" )
++            && !getenv( "STEAM_COMPAT_TRANSCODED_MEDIA_PATH" ))
++        return AVERROR(ENOENT);
+ 
+     if ((ret = unix_seek_callback( context, 0, SEEK_SET )) < 0) return ret;
+     if (!murmur3_128( context, stream_hasher_read, HASH_SEED, &stream_hash )) return AVERROR(EINVAL);
+@@ -230,7 +233,7 @@
+     }
+     else if (!dump_db)
+         TRACE( "No dump fozdb for stream %s\n", debugstr_fozdb_hash( &stream_hash ) );
+-    else
++    else if ((buffer = calloc( 1, HASH_CHUNK_SIZE )))
+     {
+         struct list hashes = LIST_INIT(hashes);
+         TRACE( "Transcoded stream %s not found, dumping\n", debugstr_fozdb_hash( &stream_hash ) );
+@@ -248,6 +251,7 @@
+         if ((ret = fozdb_write_entry( dump_db, VIDEO_CONV_FOZ_TAG_STREAM, &stream_hash,
+                                       &hashes, chunk_hasher_read, true )) < 0)
+             ERR("Error writing stream data to fozdb, ret %d.", ret);
++        free( buffer );
+     }
+ 
+     pthread_mutex_unlock( &fozdb_lock );
+diff --git a/dlls/winedmo/unixlib.c b/dlls/winedmo/unixlib.c
+--- a/dlls/winedmo/unixlib.c
++++ b/dlls/winedmo/unixlib.c
+@@ -94,7 +94,9 @@
+ 
+         if (!context->size && (ret = stream_context_read( context )) < 0) return ret;
+         if (!context->size) break; /* 0 bytes returned: stream signalled EOF */
+-        if (!(step = min( size, context->size - buffer_offset ))) break;
++        /* after a short read, the position can be past the end of the buffer */
++        if (context->size <= (UINT32)buffer_offset) break;
++        step = min( size, context->size - buffer_offset );
+         memcpy( buffer, context->buffer + buffer_offset, step );
+         buffer += step;
+         total += step;
+diff --git a/dlls/winedmo/unix_muxer.c b/dlls/winedmo/unix_muxer.c
+--- a/dlls/winedmo/unix_muxer.c
++++ b/dlls/winedmo/unix_muxer.c
+@@ -201,6 +201,7 @@
+     if ((ret = avformat_alloc_output_context2( &ctx, NULL, params->format, NULL )) < 0)
+     {
+         WARN( "avformat_alloc_output_context2(%s) failed: %s\n", params->format, av_err2str(ret) );
++        av_freep( &avio->buffer );
+         avio_context_free( &avio );
+         free( muxer );
+         return STATUS_NOT_SUPPORTED;
+@@ -233,7 +234,12 @@
+         AVIOContext *avio = muxer->ctx->pb;
+         muxer->ctx->pb = NULL;
+         avformat_free_context( muxer->ctx );
+-        if (avio) avio_context_free( &avio );
++        /* avio_context_free() leaves the buffer */
++        if (avio)
++        {
++            av_freep( &avio->buffer );
++            avio_context_free( &avio );
++        }
+     }
+ 
+     for (chunk = muxer->head; chunk; chunk = next)
+diff --git a/dlls/winedmo/unix_transform.c b/dlls/winedmo/unix_transform.c
+--- a/dlls/winedmo/unix_transform.c
++++ b/dlls/winedmo/unix_transform.c
+@@ -281,8 +281,8 @@
+ 
+     if (t->draining) return STATUS_DEVICE_BUSY;
+     if (height <= 0) height = ctx->height;
+-    if (av_image_fill_arrays( src.data, src.linesize, in, t->in_pix_fmt, ctx->width, height, 1 ) < 0)
+-        return STATUS_UNSUCCESSFUL;
++    ret = av_image_fill_arrays( src.data, src.linesize, in, t->in_pix_fmt, ctx->width, height, 1 );
++    if (ret < 0 || (UINT32)ret > size) return STATUS_UNSUCCESSFUL; /* less than a frame */
+ 
+     av_frame_unref( frame );
+     frame->format = sw_fmt;
+@@ -787,8 +787,13 @@
+     if (fill_output_image_arrays(t, dst_data, dst_linesize, dst, AV_PIX_FMT_NV12, width, height) < 0)
+         return STATUS_UNSUCCESSFUL;
+ 
+-    memset(dst, 0, dst_size);
+-    memset(dst_data[1], 0x80, dst_linesize[1] * height / 2);
++    /* blank only what the picture does not cover */
++    if (copy_width != width || copy_height != height
++            || av_image_get_buffer_size(AV_PIX_FMT_NV12, width, height, 1) != dst_size)
++    {
++        memset(dst, 0, dst_size);
++        memset(dst_data[1], 0x80, dst_linesize[1] * height / 2);
++    }
+ 
+     if (frame->format == AV_PIX_FMT_NV12)
+     {
+diff --git a/dlls/winedmo/winedmo_quartz_parser.c b/dlls/winedmo/winedmo_quartz_parser.c
+--- a/dlls/winedmo/winedmo_quartz_parser.c
++++ b/dlls/winedmo/winedmo_quartz_parser.c
+@@ -222,6 +222,8 @@
+     BOOL read_flushing;
+     unsigned int read_flush_generation;
+ 
++    /* serializes winedmo_demuxer_read() with seeks, taken before streaming_cs */
++    CRITICAL_SECTION demuxer_cs;
+     CRITICAL_SECTION streaming_cs;
+     CONDITION_VARIABLE flushing_cv;
+     CONDITION_VARIABLE queue_space_cv;
+@@ -251,6 +253,25 @@
+     LeaveCriticalSection(&filter->streaming_cs);
+ }
+ 
++static void dmo_parser_source_wake_stream_thread(struct dmo_parser_source *pin)
++{
++    /* the thread checks for a stop or a flush holding queue_cs before it sleeps */
++    EnterCriticalSection(&pin->queue_cs);
++    WakeConditionVariable(&pin->queue_cv);
++    LeaveCriticalSection(&pin->queue_cs);
++}
++
++/* whether the filter was stopped, or flushed since flush_generation was read */
++static BOOL dmo_parser_is_stale(struct dmo_parser *filter, unsigned int flush_generation)
++{
++    BOOL stale;
++
++    EnterCriticalSection(&filter->streaming_cs);
++    stale = !filter->streaming || filter->flushing || flush_generation != filter->read_flush_generation;
++    LeaveCriticalSection(&filter->streaming_cs);
++    return stale;
++}
++
+ static void dmo_parser_source_flush_queue(struct dmo_parser_source *pin)
+ {
+     struct dmo_parser *filter = CONTAINING_RECORD(pin->pin.pin.filter, struct dmo_parser, filter);
+@@ -654,7 +675,7 @@
+ 
+     /* Wake stream threads that may be sleeping on queue_cv. */
+     for (i = 0; i < filter->source_count; ++i)
+-        WakeConditionVariable(&filter->sources[i]->queue_cv);
++        dmo_parser_source_wake_stream_thread(filter->sources[i]);
+ 
+     /* Flush downstream first: a stream thread holds its pin's flushing_cs during Receive, and
+      * a renderer may block in Receive until it is flushed (Windows parsers do the same). */
+@@ -675,7 +696,9 @@
+         LONGLONG seek_time = filter->sources[0]->seek.llCurrent;
+         NTSTATUS status;
+         WARN("DirectShow parser SetPositions seek to %s.\n", debugstr_time(seek_time));
++        EnterCriticalSection(&filter->demuxer_cs);
+         status = winedmo_demuxer_seek(filter->winedmo_demuxer, seek_time);
++        LeaveCriticalSection(&filter->demuxer_cs);
+         if (status)
+             WARN("winedmo_demuxer_seek failed, status %#lx.\n", status);
+     }
+@@ -1044,10 +1067,11 @@
+ 
+ static void dmo_parser_source_send_eos(struct dmo_parser_source *pin);
+ 
+-static void dmo_parser_wait_for_seek_or_stop(struct dmo_parser *filter)
++static void dmo_parser_wait_for_seek_or_stop(struct dmo_parser *filter, unsigned int flush_generation)
+ {
+     EnterCriticalSection(&filter->streaming_cs);
+-    while (filter->streaming && !filter->flushing)
++    /* a seek may already be over by now */
++    while (filter->streaming && !filter->flushing && flush_generation == filter->read_flush_generation)
+         SleepConditionVariableCS(&filter->flushing_cv, &filter->streaming_cs, INFINITE);
+     LeaveCriticalSection(&filter->streaming_cs);
+ }
+@@ -1167,7 +1191,16 @@
+         stream_idx = 0;
+         needed_size = buffer_size;
+ 
++        EnterCriticalSection(&filter->demuxer_cs);
++        if (dmo_parser_is_stale(filter, flush_generation))
++        {
++            /* don't read, and then drop, the first packet after a seek */
++            LeaveCriticalSection(&filter->demuxer_cs);
++            IMediaBuffer_Release(&sbuf->IMediaBuffer_iface);
++            continue;
++        }
+         status = winedmo_demuxer_read(filter->winedmo_demuxer, &stream_idx, &output, &needed_size);
++        LeaveCriticalSection(&filter->demuxer_cs);
+ 
+         EnterCriticalSection(&filter->streaming_cs);
+         if (!filter->streaming || filter->flushing || flush_generation != filter->read_flush_generation)
+@@ -1209,6 +1242,11 @@
+ 
+                     pin = filter->sources[i];
+                     EnterCriticalSection(&pin->queue_cs);
++                    if (dmo_parser_is_stale(filter, flush_generation))
++                    {
++                        LeaveCriticalSection(&pin->queue_cs);
++                        break;
++                    }
+                     pin->eos = true;
+                     queued_packets = pin->queued_packets;
+                     send_eos = list_empty(&pin->packet_queue);
+@@ -1221,7 +1259,7 @@
+                         dmo_parser_source_send_eos(pin);
+                 }
+ 
+-                dmo_parser_wait_for_seek_or_stop(filter);
++                dmo_parser_wait_for_seek_or_stop(filter, flush_generation);
+                 continue;
+             }
+             else
+@@ -1304,7 +1342,8 @@
+ static void dmo_parser_source_send_eos(struct dmo_parser_source *pin)
+ {
+     EnterCriticalSection(&pin->flushing_cs);
+-    if (!pin->eos_sent && pin->pin.pin.peer)
++    /* a seek resets eos while holding flushing_cs */
++    if (pin->eos && !pin->eos_sent && pin->pin.pin.peer)
+     {
+         WARN("Pin %p sending EndOfStream to peer %p.\n", pin, pin->pin.pin.peer);
+         IPin_EndOfStream(pin->pin.pin.peer);
+@@ -1385,11 +1424,9 @@
+ 
+         /* Wait for a packet or EOS. */
+         EnterCriticalSection(&pin->queue_cs);
+-        while (list_empty(&pin->packet_queue) && !pin->eos)
++        for (;;)
+         {
+-            SleepConditionVariableCS(&pin->queue_cv, &pin->queue_cs, INFINITE);
+-
+-            /* Re-check streaming/flushing after wake. */
++            /* Check streaming/flushing before sleeping and after each wake. */
+             EnterCriticalSection(&filter->streaming_cs);
+             if (!filter->streaming || filter->flushing)
+             {
+@@ -1398,6 +1435,10 @@
+                 goto next_iter;
+             }
+             LeaveCriticalSection(&filter->streaming_cs);
++
++            if (!list_empty(&pin->packet_queue) || pin->eos)
++                break;
++            SleepConditionVariableCS(&pin->queue_cv, &pin->queue_cs, INFINITE);
+         }
+ 
+         eos_now = pin->eos && list_empty(&pin->packet_queue);
+@@ -1411,7 +1452,8 @@
+ 
+             /* Sleep until a seek resets things. */
+             EnterCriticalSection(&pin->flushing_cs);
+-            SleepConditionVariableCS(&pin->eos_cv, &pin->flushing_cs, INFINITE);
++            while (pin->eos && filter->streaming)
++                SleepConditionVariableCS(&pin->eos_cv, &pin->flushing_cs, INFINITE);
+             LeaveCriticalSection(&pin->flushing_cs);
+             continue;
+         }
+@@ -1580,6 +1622,8 @@
+ 
+     filter->streaming_cs.DebugInfo->Spare[0] = 0;
+     DeleteCriticalSection(&filter->streaming_cs);
++    filter->demuxer_cs.DebugInfo->Spare[0] = 0;
++    DeleteCriticalSection(&filter->demuxer_cs);
+ 
+     strmbase_sink_cleanup(&filter->sink);
+     strmbase_filter_cleanup(&filter->filter);
+@@ -1690,7 +1734,7 @@
+     for (i = 0; i < filter->source_count; ++i)
+     {
+         struct dmo_parser_source *pin = filter->sources[i];
+-        WakeConditionVariable(&pin->queue_cv);
++        dmo_parser_source_wake_stream_thread(pin);
+         WakeConditionVariable(&pin->eos_cv);
+     }
+ 
+@@ -1711,8 +1755,11 @@
+         IMemAllocator_Decommit(pin->pin.pAllocator);
+         if (pin->thread)
+         {
++            /* Receive() was flushed and GetBuffer() now fails: flushing_cs comes free */
++            EnterCriticalSection(&pin->flushing_cs);
+             WakeConditionVariable(&pin->eos_cv);
+-            WakeConditionVariable(&pin->queue_cv);
++            LeaveCriticalSection(&pin->flushing_cs);
++            dmo_parser_source_wake_stream_thread(pin);
+             WaitForSingleObject(pin->thread, INFINITE);
+             CloseHandle(pin->thread);
+             pin->thread = NULL;
+@@ -1875,6 +1922,9 @@
+     InitializeCriticalSectionEx(&filter->streaming_cs, 0,
+             RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO);
+     filter->streaming_cs.DebugInfo->Spare[0] = (DWORD_PTR)(__FILE__ ": filter.streaming_cs");
++    InitializeCriticalSectionEx(&filter->demuxer_cs, 0,
++            RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO);
++    filter->demuxer_cs.DebugInfo->Spare[0] = (DWORD_PTR)(__FILE__ ": filter.demuxer_cs");
+     InitializeConditionVariable(&filter->flushing_cv);
+     InitializeConditionVariable(&filter->queue_space_cv);
+ 
+diff --git a/dlls/winedmo/wm_reader.c b/dlls/winedmo/wm_reader.c
+--- a/dlls/winedmo/wm_reader.c
++++ b/dlls/winedmo/wm_reader.c
+@@ -1071,6 +1071,14 @@
+     return FALSE;
+ }
+ 
++/* The decoder asks for room for a whole second of PCM: don't keep that queued
++ * with each packet. */
++static BYTE *wm_shrink_buffer(BYTE *buffer, UINT32 size)
++{
++    BYTE *shrunk = realloc(buffer, size);
++    return shrunk ? shrunk : buffer;
++}
++
+ static BOOL wm_stream_wait_queue_space(struct wm_reader *reader, struct wm_stream *stream)
+ {
+     if (!IsEqualGUID(&stream->major_type, &MFMediaType_Video))
+@@ -1301,7 +1309,7 @@
+ 
+                         if ((pkt = malloc(sizeof(*pkt))))
+                         {
+-                            pkt->data = dec_buf;
++                            pkt->data = wm_shrink_buffer(dec_buf, out_size);
+                             pkt->size = out_size;
+                             pkt->pts = dec_pts;
+                             pkt->duration = dec_dur;
+@@ -1469,7 +1477,7 @@
+ 
+                 if ((pkt = malloc(sizeof(*pkt))))
+                 {
+-                    pkt->data = dec_buf;
++                    pkt->data = wm_shrink_buffer(dec_buf, out_size);
+                     pkt->size = out_size;
+                     pkt->pts = dec_pts;
+                     pkt->duration = dec_dur;
+@@ -2737,10 +2745,12 @@
+     }
+ 
+     /* FIXME: Should these be pooled? */
+-    if (!(buffer = calloc(1, offsetof(struct buffer, data[size]))))
++    /* not zeroed: the only caller fills all of it */
++    if (!(buffer = malloc(offsetof(struct buffer, data[size]))))
+         return E_OUTOFMEMORY;
+     buffer->INSSBuffer_iface.lpVtbl = &buffer_vtbl;
+     buffer->refcount = 1;
++    buffer->size = 0;
+     buffer->capacity = size;
+ 
+     TRACE("Created buffer %p.\n", buffer);
+diff --git a/dlls/winedmo/libavcodec/pcm_byte_order_reverse_bsf.c b/dlls/winedmo/libavcodec/pcm_byte_order_reverse_bsf.c
+--- a/dlls/winedmo/libavcodec/pcm_byte_order_reverse_bsf.c
++++ b/dlls/winedmo/libavcodec/pcm_byte_order_reverse_bsf.c
+@@ -120,6 +120,13 @@
+         goto fail;
+ 
+     bytes_per_sample = ctx->par_in->bits_per_coded_sample / 8u;
++    /* some containers leave it 0, the codec then gives the sample size */
++    if (!bytes_per_sample) bytes_per_sample = av_get_bits_per_sample( ctx->par_in->codec_id ) / 8u;
++    if (!bytes_per_sample)
++    {
++        ret = AVERROR(EINVAL);
++        goto fail;
++    }
+ 
+     while (buf < buf_end)
+     {

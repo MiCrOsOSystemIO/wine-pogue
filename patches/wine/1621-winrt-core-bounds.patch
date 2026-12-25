@@ -1,0 +1,48 @@
+Subject: wintypes, threadpoolwinrt: Bounds and references.
+
+ReadString checks that a byte is there before it reads it. A signal that comes during the last release of a wait no
+longer brings it back to life.
+
+diff --git a/dlls/wintypes/datareader.c b/dlls/wintypes/datareader.c
+--- a/dlls/wintypes/datareader.c
++++ b/dlls/wintypes/datareader.c
+@@ -265,8 +265,11 @@
+         /* count UTF-16 code units: a sequence of four bytes is a surrogate pair */
+         while (units < count)
+         {
+-            UINT32 len = p[bytes] < 0x80 ? 1 : p[bytes] < 0xe0 ? 2 : p[bytes] < 0xf0 ? 3 : 4;
+-            if (bytes >= avail || bytes + len > avail) { hr = E_BOUNDS; break; }
++            UINT32 len;
++
++            if (bytes >= avail) { hr = E_BOUNDS; break; }
++            len = p[bytes] < 0x80 ? 1 : p[bytes] < 0xe0 ? 2 : p[bytes] < 0xf0 ? 3 : 4;
++            if (bytes + len > avail) { hr = E_BOUNDS; break; }
+             bytes += len;
+             units += len == 4 ? 2 : 1;
+         }
+diff --git a/dlls/threadpoolwinrt/core.c b/dlls/threadpoolwinrt/core.c
+--- a/dlls/threadpoolwinrt/core.c
++++ b/dlls/threadpoolwinrt/core.c
+@@ -206,13 +206,21 @@
+ {
+     struct notifier *impl = context;
+     ISignalHandler *handler;
++    LONG ref, old;
+ 
+     /* one signal per Enable */
+     AcquireSRWLockExclusive( &impl->lock );
+     if ((handler = impl->handler)) ISignalHandler_AddRef( handler );
+     ReleaseSRWLockExclusive( &impl->lock );
+     if (!handler) return;
+-    ISignalNotifier_AddRef( &impl->ISignalNotifier_iface );
++    /* not after the last release: it waits for this callback and then frees the notifier */
++    for (ref = impl->ref; ref; ref = old)
++        if ((old = InterlockedCompareExchange( &impl->ref, ref + 1, ref )) == ref) break;
++    if (!ref)
++    {
++        ISignalHandler_Release( handler );
++        return;
++    }
+     impl->callback_thread = GetCurrentThreadId();
+     ISignalHandler_Invoke( handler, &impl->ISignalNotifier_iface, result == WAIT_TIMEOUT );
+     ISignalHandler_Release( handler );   /* callback_thread stays set: the last release may come below */

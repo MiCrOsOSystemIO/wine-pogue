@@ -219,6 +219,7 @@ namespace Microsoft.Xna.Framework
         readonly Texture2D white;
         readonly List<VertexPositionColorTexture> quads = new List<VertexPositionColorTexture>();
         Texture2D texture;
+        uint[] upload = Array.Empty<uint>();    // a picture's pixels on their way to its texture (SetData copies them)
         float sx = 1, sy = 1;
         int width, height;
         Rect? clip;
@@ -346,13 +347,14 @@ namespace Microsoft.Xna.Framework
             else t = old;
             // premultiplied ARGB to the RGBA bytes of SurfaceFormat.Color
             var px = b.Pixels;
-            var data = new uint[px.Length];
+            if (upload.Length < px.Length) upload = new uint[px.Length];
+            var data = upload;
             for (int i = 0; i < px.Length; i++)
             {
                 uint v = (uint)px[i];
                 data[i] = (v & 0xFF00FF00) | ((v >> 16) & 0xFF) | ((v & 0xFF) << 16);
             }
-            t.SetData(data);
+            t.SetData(data, 0, px.Length);
             b.Cache = t;
             b.CacheVersion = b.Version;
             return t;
