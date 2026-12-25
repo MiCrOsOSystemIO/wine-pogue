@@ -1,0 +1,107 @@
+Subject: windows.ui.xaml: Times of a minute and more in older compiled markup.
+
+XBF 1 has a Duration as seconds, which were made "0:0:90": a time markup
+can't have. They stay seconds. "0:0:.5" is half a second.
+
+A gamepad's A that moved the focus as it was pressed does nothing where the
+focus is now, a CalendarDatePicker doesn't open with a key the app has used,
+and ShowAt in a flyout's Opening handler leaves its position alone.
+diff --git a/dlls/windows.ui.xaml/animation.c b/dlls/windows.ui.xaml/animation.c
+index 84f55a8..eae1b90 100644
+--- a/dlls/windows.ui.xaml/animation.c
++++ b/dlls/windows.ui.xaml/animation.c
+@@ -113,7 +113,7 @@ BOOL animation_parse_time( const WCHAR *str, double *ms )
+         if (*p == ':')
+         {
+             p++;
+-            if (!parse_number( &p, &seconds )) return FALSE;
++            if (*p == '.' ? p[1] < '0' || p[1] > '9' : !parse_number( &p, &seconds )) return FALSE;   /* "0:0:.5" */
+             if (*p == '.') for (p++; *p >= '0' && *p <= '9'; p++, unit /= 10) fraction += (*p - '0') * unit;
+         }
+     }
+diff --git a/dlls/windows.ui.xaml/calendar.c b/dlls/windows.ui.xaml/calendar.c
+index 90cbc1f..34aeb99 100644
+--- a/dlls/windows.ui.xaml/calendar.c
++++ b/dlls/windows.ui.xaml/calendar.c
+@@ -1821,7 +1821,7 @@ struct date_picker
+     struct calendar_view *view;            /* in the flyout, which keeps it */
+     struct closed_handler *closed;
+     EventRegistrationToken closed_token;
+-    BOOL open, setting, pressed;
++    BOOL open, setting, pressed, key_down;
+     INT64 display;                         /* SetDisplayDate's day, or -1 */
+     INT32 columns, rows;                   /* SetYearDecadeDisplayDimensions, or 0 */
+ };
+@@ -2105,7 +2105,9 @@ static BOOL picker_key( struct xaml_element *element, BOOL down, WPARAM vk )
+     struct date_picker *picker = picker_from_element( element );
+ 
+     if (vk != VK_RETURN && vk != VK_SPACE) return picker->base->key ? picker->base->key( element, down, vk ) : FALSE;
+-    if (!down) picker_open( picker );
++    /* not when the app used the press */
++    if (!down && picker->key_down) picker_open( picker );
++    picker->key_down = down;
+     return TRUE;
+ }
+ 
+diff --git a/dlls/windows.ui.xaml/flyout.c b/dlls/windows.ui.xaml/flyout.c
+index 496a054..ae40f1d 100644
+--- a/dlls/windows.ui.xaml/flyout.c
++++ b/dlls/windows.ui.xaml/flyout.c
+@@ -819,6 +819,7 @@ FLYOUT_EVENT( Opening, opening )
+ static HRESULT WINAPI flyout_base_ShowAt( IFlyoutBase *iface, IFrameworkElement *target )
+ {
+     TRACE( "iface %p, target %p.\n", iface, target );
++    if (impl_from_IFlyoutBase( iface )->in_opening) return S_OK;
+     impl_from_IFlyoutBase( iface )->at_point = FALSE;
+     return flyout_show( impl_from_IFlyoutBase( iface ), (IInspectable *)target );
+ }
+@@ -1002,6 +1003,7 @@ static HRESULT WINAPI flyout_base5_ShowAt( IFlyoutBase5 *iface, IDependencyObjec
+     Point point;
+ 
+     TRACE( "iface %p, target %p, options %p.\n", iface, target, options );
++    if (impl->in_opening) return S_OK;
+     if (options && SUCCEEDED(IFlyoutShowOptions_get_Placement( options, &placement )) && placement != FlyoutPlacementMode_Auto)
+         impl->placement = placement;
+     impl->at_point = FALSE;
+diff --git a/dlls/windows.ui.xaml/focus.c b/dlls/windows.ui.xaml/focus.c
+index 4e73ee1..55d5a82 100644
+--- a/dlls/windows.ui.xaml/focus.c
++++ b/dlls/windows.ui.xaml/focus.c
+@@ -1222,6 +1222,7 @@ BOOL focus_key( BOOL down, WPARAM vk, LPARAM lparam )
+     /* the context menu key, Shift+F10 and the gamepad's Menu button: ContextRequested with no position */
+     if (!handled && down && (vk == VK_APPS || vk == VK_GAMEPAD_MENU || (vk == VK_F10 && GetKeyState( VK_SHIFT ) < 0)))
+         handled = gestures_context_requested( start, FALSE, 0, 0 );
++    if (vk == VK_GAMEPAD_A && focused != start) ignored = TRUE;   /* a handler moved the focus */
+     if (!handled && !ignored && vk >= 0xc3 && vk <= 0xda) handled = gamepad_default( focused, down, vk );   /* VirtualKey.Gamepad* */
+     xy = down && vk >= VK_LEFT && vk <= VK_DOWN && element_xy_keyboard_navigation( start ) == 1;
+     for (element = start; !handled && !ignored && element; element = element->parent)
+diff --git a/dlls/windows.ui.xaml/private.h b/dlls/windows.ui.xaml/private.h
+index f8000c9..11f16ab 100644
+--- a/dlls/windows.ui.xaml/private.h
++++ b/dlls/windows.ui.xaml/private.h
+@@ -615,7 +615,7 @@ void animation_stop_owner( IInspectable *owner );
+ void animation_request_frame(void);
+ HRESULT storyboard_query_interface( IInspectable *bag, void **extension, REFIID iid, void **out );
+ void storyboard_free( void *extension );
+-BOOL animation_parse_time( const WCHAR *str, double *ms );   /* "h:m:s.fff", "m:s" or seconds; FALSE for Automatic */
++BOOL animation_parse_time( const WCHAR *str, double *ms );   /* "[d.]h:m[:s.fff]", days, or our own "1.5s"; FALSE for Automatic */
+ BOOL bag_get_time( IInspectable *bag, const WCHAR *name, double *ms );   /* xbf.c */
+ 
+ /* anim.c, anim_gen.c: the interfaces of the animation bags (storyboards, animations, key frames, easing functions) */
+diff --git a/dlls/windows.ui.xaml/xbf.c b/dlls/windows.ui.xaml/xbf.c
+index c5e2e0d..f648303 100644
+--- a/dlls/windows.ui.xaml/xbf.c
++++ b/dlls/windows.ui.xaml/xbf.c
+@@ -365,10 +365,10 @@ static BOOL v1_translate( struct xbf *xbf, const BYTE *nodes, SIZE_T size )
+                 case 2: ckind = CONST_BOOL_TRUE; break;
+                 case 3:
+                 case 8: ckind = CONST_FLOAT; data_size = 4; break;
+-                case 11:   /* a Duration or KeyTime, in seconds as a float: the text markup would give it */
++                case 11:   /* a Duration or KeyTime, in seconds as a float */
+                 {
+                     float seconds = read_float( &r );
+-                    if ((text = malloc( 32 * sizeof(WCHAR) ))) swprintf( text, 32, L"0:0:%g", seconds );
++                    if ((text = malloc( 32 * sizeof(WCHAR) ))) swprintf( text, 32, L"%.9gs", seconds );
+                     str = text;
+                     ckind = CONST_UNIQUE_STRING;
+                     break;

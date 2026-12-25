@@ -1380,7 +1380,7 @@ static void check_times(void)
     static const struct { const WCHAR *text; double seconds; } times[] =
     {
         { L"0:3", 180 }, { L"14:30", 52200 }, { L"5", 432000 }, { L"0:0:5", 5 }, { L"0:0:1.5", 1.5 }, { L"1.2:3:4", 93784 },
-        { L"-0:0:1", -1 }, { L" 0:0:2 ", 2 },
+        { L"-0:0:1", -1 }, { L" 0:0:2 ", 2 }, { L"0:0:.5", 0.5 }, { L"0:0:5.", 5 },
     };
     struct { INT64 ticks; INT32 type; } duration;
     IInspectable *object;
