@@ -1,0 +1,93 @@
+Subject: galaxy: The listeners are found in every version of the SDK.
+
+Games crashed at start when the offline Galaxy took another argument for the listener of a call, or called a listener of
+another kind.
+
+SignInGalaxy got a time limit before its listener: 1.152.6 is without, 1.152.10 has it, and its default of 15 was called
+as an object. FindOrCreateLeaderboard has a display name after the name, ICloudStorage's GetFileList the name of a
+container and SignInAuthorizationCode a second text before the listener; SignInXbox's listener was not called.
+
+Before 1.148 the numbers of the listener types had three more among them (server networking, overlay state change and
+storage synchronization), so that the change of the operational state went to the listener for requests to join a game.
+diff --git a/dlls/galaxy/galaxy.c b/dlls/galaxy/galaxy.c
+--- a/dlls/galaxy/galaxy.c
++++ b/dlls/galaxy/galaxy.c
+@@ -285,6 +285,18 @@
+ static int stats_gen(void) { return !sdk_minor || sdk_minor > 152 || (sdk_minor == 152 && sdk_patch >= 7) ? 1 : 0; }
+ static int friends_gen(void) { return !sdk_minor || sdk_minor >= 148 ? 1 : 0; }
+ static int apps_gen(void) { int g = user_gen(); return g <= 2 ? 0 : g - 2; }
++/* SignInGalaxy has a time limit before its listener (1.152.6 has not, 1.152.10 has) */
++static BOOL sign_in_timeout(void) { return stats_gen() == 1; }
++
++/* The numbers of the listener types are those of 1.148 and later. Before that there were three more: server networking
++ * (0xa), overlay state change (0x16) and storage synchronization (0x23) */
++static int listener_number(int ltype)
++{
++    if (!sdk_minor || sdk_minor >= 148 || ltype < 0xa) return ltype;
++    if (ltype < 0x15) return ltype + 1;
++    if (ltype < 0x21) return ltype + 2;
++    return ltype + 3;
++}
+ 
+ /* ---- events and listeners ---- */
+ 
+@@ -308,7 +320,7 @@
+ {
+     struct event *e = xalloc(sizeof(*e));
+     TRACE("event: listener type %#x slot %d%s\n", ltype, slot, spec ? " (for the call's listener)" : "");
+-    e->ltype = ltype;
++    e->ltype = listener_number(ltype);
+     e->spec = spec;
+     e->slot = slot;
+     lstrcpynA(e->pattern, pattern, sizeof(e->pattern));
+@@ -707,7 +719,8 @@
+ static void GCALL user_SignIn3(void *self, INT_PTR a, INT_PTR b, void *l) { do_sign_in(l); }
+ static void GCALL user_SignIn4(void *self, INT_PTR a, INT_PTR b, INT_PTR c, void *l) { do_sign_in(l); }
+ static void GCALL user_SignIn5(void *self, INT_PTR a, INT_PTR b, INT_PTR c, INT_PTR d, void *l) { do_sign_in(l); }
+-static void GCALL user_SignInOther(void *self) { do_sign_in(NULL); }                                     /* a listener not known */
++static void GCALL user_SignInGalaxyTimeout(void *self, INT_PTR online, UINT32 timeout, void *l) { do_sign_in(l); }
++static void GCALL user_SignInXbox(void *self, UINT64 id, void *l) { do_sign_in(l); }
+ static void GCALL user_SignOut(void *self) { signed_in = logged_on = FALSE; }
+ static BOOL GCALL user_IsLoggedOn(void *self) { return logged_on; }
+ 
+@@ -776,12 +789,12 @@
+     M("SignInUWP", user_SignIn1, 7, 8, 8, -1, -1),
+     M("SignInPS4", user_SignIn2, 8, 9, 9, 8, 8),
+     M("SignInXB1", user_SignIn2, 9, 10, 10, 9, 9),
+-    M("SignInXbox", user_SignInOther, -1, -1, -1, 10, 10),
++    M("SignInXbox", user_SignInXbox, -1, -1, -1, 10, 10),
+     M("SignInXBLive", user_SignIn5, -1, 11, 11, 11, 11),
+     M("SignInAnonymous", user_SignIn1, 10, 12, 12, 12, 12),
+     M("SignInAnonymousTelemetry", user_SignIn1, -1, 13, 13, 13, 13),
+     M("SignInServerKey", user_SignIn2, 11, 14, 14, 14, 14),
+-    M("SignInAuthorizationCode", user_SignIn2, -1, -1, -1, 15, 15),
++    M("SignInAuthorizationCode", user_SignIn3, -1, -1, -1, 15, 15),
+     M("SignOut", user_SignOut, 12, 15, 15, 16, 16),
+     M("RequestUserData", user_RequestUserData, 13, 16, 16, 17, 17),
+     M("IsUserDataAvailable", user_IsUserDataAvailable, 14, 17, 17, 18, 18),
+@@ -1040,7 +1053,7 @@
+ /* leaderboards are not kept: asking for one fails at once, so nothing waits */
+ static void GCALL st_RequestLeaderboards(void *self, void *l) { gx_event(LT_LEADERBOARDS_RETRIEVE, l, 2, "U", 1, 0, 0, 0, NULL); }
+ static void GCALL st_FindLeaderboard(void *self, const char *name, void *l) { gx_event(LT_LEADERBOARD_RETRIEVE, l, 2, "SU", 0, 1, 0, 0, name); }
+-static void GCALL st_FindOrCreateLeaderboard(void *self, const char *name, UINT32 sort, UINT32 display, void *l) { gx_event(LT_LEADERBOARD_RETRIEVE, l, 2, "SU", 0, 1, 0, 0, name); }
++static void GCALL st_FindOrCreateLeaderboard(void *self, const char *name, const char *display_name, UINT32 sort, UINT32 display, void *l) { gx_event(LT_LEADERBOARD_RETRIEVE, l, 2, "SU", 0, 1, 0, 0, name); }
+ static void GCALL st_RequestUserTimePlayed(void *self, GXID_ARG(id), void *l) { gx_event(LT_USER_TIME_PLAYED, l, 1, "V", GXID(id) ? GXID(id) : gx_user_id, 0, 0, 0, NULL); }
+ static UINT32 GCALL st_GetUserTimePlayed(void *self, GXID_ARG(id)) { return 0; }
+ 
+@@ -1181,7 +1194,7 @@
+     SAME("FileWrite", sto_FileWrite, 1), SAME("FileRead", sto_FileRead, 2), SAME("FileDelete", sto_FileDelete, 3),
+     SAME("FileExists", sto_FileExists, 4), SAME("GetFileSize", sto_GetFileSize, 5), SAME("GetFileTimestamp", sto_GetFileTimestamp, 6),
+ };
+-static void GCALL cloud_GetFileList(void *self, void *l) { gx_event(0x3b, l, 1, "UU", 0, 0, 0, 0, NULL); }   /* no files, no quota */
++static void GCALL cloud_GetFileList(void *self, const char *container, void *l) { gx_event(0x3b, l, 1, "UUU", 0, 0, 0, 0, NULL); }   /* no files, no quota */
+ static const struct row cloud_rows[] = { SAME("GetFileList", cloud_GetFileList, 1) };
+ 
+ /* ---- IMatchmaking (glan.c) ---- */
+@@ -1313,6 +1326,7 @@
+     else
+     {
+     fill(&user_obj, user_vt, user_rows, ARRAY_SIZE(user_rows), ug);
++    if (sign_in_timeout()) user_vt[7] = user_SignInGalaxyTimeout;
+     fill(&friends_obj, friends_vt, friends_rows, ARRAY_SIZE(friends_rows), fg);
+     fill(&stats_obj, stats_vt, stats_rows, ARRAY_SIZE(stats_rows), sg);
+     fill(&utils_obj, utils_vt, utils_rows, ARRAY_SIZE(utils_rows), 0);
