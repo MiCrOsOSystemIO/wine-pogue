@@ -1,0 +1,434 @@
+Subject: mf, mfplat, mfsrcsnk, quartz, qasf, wmvcore: Lifetimes and wake-ups.
+
+A read that was given up on can still complete later: it goes into memory of its own. The video renderer holds its mixer
+and presenter during a sample, which a shutdown may release. A sound renderer that hasn't run yet has no buffer to set
+the frequency of, and each stream of a WMA or WMV file is flushed, where it was the same one each time. Threads of the
+asynchronous reader can't miss the end, and the same range can be played again.
+
+mpg4c32 reads no further than the memory a frame is in, and the size of a picture counts the padding of its lines. The
+resampler gives a buffer back only when it is its own.
+
+diff --git a/dlls/mf/evr.c b/dlls/mf/evr.c
+--- a/dlls/mf/evr.c
++++ b/dlls/mf/evr.c
+@@ -407,12 +407,27 @@
+ static HRESULT WINAPI video_stream_sink_ProcessSample(IMFStreamSink *iface, IMFSample *sample)
+ {
+     struct video_stream *stream = impl_from_IMFStreamSink(iface);
+-    struct video_renderer *renderer = stream->parent;
+     BOOL request_sample = FALSE, prerolled = FALSE;
++    IMFVideoPresenter *presenter = NULL;
++    struct video_renderer *renderer;
++    IMFTransform *mixer = NULL;
+     HRESULT hr = S_OK;
+ 
+     TRACE("%p, %p.\n", iface, sample);
+ 
++    /* Shutdown() may release the mixer and presenter meanwhile: hold them, without
++     * keeping the lock over the calls into them. */
++    EnterCriticalSection(&stream->cs);
++    if ((renderer = stream->parent))
++    {
++        IMFMediaSink_AddRef(&renderer->IMFMediaSink_iface);
++        if ((mixer = renderer->mixer))
++            IMFTransform_AddRef(mixer);
++        if ((presenter = renderer->presenter))
++            IMFVideoPresenter_AddRef(presenter);
++    }
++    LeaveCriticalSection(&stream->cs);
++
+     TRACE("stream %p, renderer %p, clock %p, state %u, flags %#x.\n",
+             stream, renderer, renderer ? renderer->clock : NULL, renderer ? renderer->state : 0, stream->flags);
+ 
+@@ -420,25 +435,27 @@
+         hr = MF_E_STREAMSINK_REMOVED;
+     else if (!renderer->clock)
+         hr = MF_E_NO_CLOCK;
++    else if (!mixer || !presenter)
++        hr = MF_E_NOT_INITIALIZED;
+     else if (renderer->state == EVR_STATE_RUNNING || stream->flags & EVR_STREAM_PREROLLING)
+     {
+         if (!(stream->flags & EVR_STREAM_STARTED))
+         {
+             TRACE("stream %p notifying mixer start of stream %#x.\n", stream, stream->id);
+-            IMFTransform_ProcessMessage(renderer->mixer, MFT_MESSAGE_NOTIFY_START_OF_STREAM, stream->id);
++            IMFTransform_ProcessMessage(mixer, MFT_MESSAGE_NOTIFY_START_OF_STREAM, stream->id);
+             TRACE("stream %p notified mixer start of stream %#x.\n", stream, stream->id);
+             stream->flags |= EVR_STREAM_STARTED;
+         }
+ 
+         TRACE("stream %p processing mixer input sample %p.\n", stream, sample);
+-        hr = IMFTransform_ProcessInput(renderer->mixer, stream->id, sample, 0);
++        hr = IMFTransform_ProcessInput(mixer, stream->id, sample, 0);
+         TRACE("stream %p processed mixer input sample %p, hr %#lx.\n", stream, sample, hr);
+         if (SUCCEEDED(hr))
+         {
+             TRACE("stream %p notifying presenter input.\n", stream);
+-            while ((hr = IMFVideoPresenter_ProcessMessage(renderer->presenter, MFVP_MESSAGE_PROCESSINPUTNOTIFY, 0)) == MF_E_TRANSFORM_TYPE_NOT_SET)
++            while ((hr = IMFVideoPresenter_ProcessMessage(presenter, MFVP_MESSAGE_PROCESSINPUTNOTIFY, 0)) == MF_E_TRANSFORM_TYPE_NOT_SET)
+             {
+-                if (FAILED(hr = IMFVideoPresenter_ProcessMessage(renderer->presenter, MFVP_MESSAGE_INVALIDATEMEDIATYPE, 0)))
++                if (FAILED(hr = IMFVideoPresenter_ProcessMessage(presenter, MFVP_MESSAGE_INVALIDATEMEDIATYPE, 0)))
+                     break;
+             }
+             TRACE("stream %p notified presenter input, hr %#lx.\n", stream, hr);
+@@ -464,6 +481,13 @@
+         IMFMediaEventQueue_QueueEventParamVar(stream->event_queue, MEStreamSinkPrerolled,
+                 &GUID_NULL, S_OK, NULL);
+ 
++    if (presenter)
++        IMFVideoPresenter_Release(presenter);
++    if (mixer)
++        IMFTransform_Release(mixer);
++    if (renderer)
++        IMFMediaSink_Release(&renderer->IMFMediaSink_iface);
++
+     return hr;
+ }
+ 
+diff --git a/dlls/mfplat/main.c b/dlls/mfplat/main.c
+--- a/dlls/mfplat/main.c
++++ b/dlls/mfplat/main.c
+@@ -61,6 +61,9 @@
+     LONG refcount;
+     HANDLE event;
+     IMFAsyncResult *result;
++    LONG state; /* 0 pending, 1 completed, 2 given up */
++    /* the stream reads here: a read given up on may still complete later */
++    BYTE data[];
+ };
+ 
+ static struct bytestream_read_cb *bytestream_read_cb_from_iface(IMFAsyncCallback *iface)
+@@ -101,6 +104,8 @@
+ static HRESULT WINAPI bytestream_read_cb_Invoke(IMFAsyncCallback *iface, IMFAsyncResult *result)
+ {
+     struct bytestream_read_cb *cb = bytestream_read_cb_from_iface(iface);
++    if (InterlockedCompareExchange(&cb->state, 1, 0))
++        return S_OK;
+     cb->result = result;
+     IMFAsyncResult_AddRef(result);
+     SetEvent(cb->event);
+@@ -130,13 +135,13 @@
+     if (*read_size != 0xffffffff)
+         return S_OK;
+ 
+-    if (!(cb = calloc(1, sizeof(*cb))))
++    if (!(cb = calloc(1, offsetof(struct bytestream_read_cb, data[size]))))
+         return E_OUTOFMEMORY;
+     cb->IMFAsyncCallback_iface.lpVtbl = &bytestream_read_cb_vtbl;
+     cb->refcount = 1;
+     cb->event = CreateEventA(NULL, FALSE, FALSE, NULL);
+ 
+-    if (FAILED(hr = IMFByteStream_BeginRead(stream, buffer, size, &cb->IMFAsyncCallback_iface, NULL)))
++    if (FAILED(hr = IMFByteStream_BeginRead(stream, cb->data, size, &cb->IMFAsyncCallback_iface, NULL)))
+     {
+         WARN("BeginRead failed, hr %#lx.\n", hr);
+         IMFAsyncCallback_Release(&cb->IMFAsyncCallback_iface);
+@@ -144,15 +149,22 @@
+     }
+     if (WaitForSingleObject(cb->event, 5000) != WAIT_OBJECT_0)
+     {
++        if (InterlockedCompareExchange(&cb->state, 2, 0))
++            WaitForSingleObject(cb->event, INFINITE); /* completing right now */
++    }
++    if (cb->state == 2)
++    {
+         ERR("Timed out waiting for BeginRead.\n");
+         IMFAsyncCallback_Release(&cb->IMFAsyncCallback_iface);
+         return E_FAIL;
+     }
+     result = cb->result;
+     cb->result = NULL;
+-    IMFAsyncCallback_Release(&cb->IMFAsyncCallback_iface);
+     hr = IMFByteStream_EndRead(stream, result, read_size);
+     IMFAsyncResult_Release(result);
++    if (SUCCEEDED(hr))
++        memcpy(buffer, cb->data, min(*read_size, size));
++    IMFAsyncCallback_Release(&cb->IMFAsyncCallback_iface);
+     return hr;
+ }
+ 
+diff --git a/dlls/mfsrcsnk/media_source.c b/dlls/mfsrcsnk/media_source.c
+--- a/dlls/mfsrcsnk/media_source.c
++++ b/dlls/mfsrcsnk/media_source.c
+@@ -1899,6 +1899,9 @@
+     LONG refcount;
+     HANDLE event;
+     IMFAsyncResult *result;
++    LONG state; /* 0 pending, 1 completed, 2 given up */
++    /* the stream reads here: a read given up on may still complete later */
++    BYTE data[];
+ };
+ 
+ static struct bytestream_read_callback *bytestream_read_callback_from_iface(IMFAsyncCallback *iface)
+@@ -1944,6 +1947,8 @@
+ static HRESULT WINAPI bytestream_read_callback_Invoke(IMFAsyncCallback *iface, IMFAsyncResult *result)
+ {
+     struct bytestream_read_callback *cb = bytestream_read_callback_from_iface(iface);
++    if (InterlockedCompareExchange(&cb->state, 1, 0))
++        return S_OK;
+     cb->result = result;
+     IMFAsyncResult_AddRef(result);
+     SetEvent(cb->event);
+@@ -1973,13 +1978,13 @@
+     if (*read_size != 0xffffffff)
+         return S_OK;
+ 
+-    if (!(cb = calloc(1, sizeof(*cb))))
++    if (!(cb = calloc(1, offsetof(struct bytestream_read_callback, data[size]))))
+         return E_OUTOFMEMORY;
+     cb->IMFAsyncCallback_iface.lpVtbl = &bytestream_read_callback_vtbl;
+     cb->refcount = 1;
+     cb->event = CreateEventA(NULL, FALSE, FALSE, NULL);
+ 
+-    if (FAILED(hr = IMFByteStream_BeginRead(stream, buffer, size, &cb->IMFAsyncCallback_iface, NULL)))
++    if (FAILED(hr = IMFByteStream_BeginRead(stream, cb->data, size, &cb->IMFAsyncCallback_iface, NULL)))
+     {
+         WARN("BeginRead failed, hr %#lx.\n", hr);
+         IMFAsyncCallback_Release(&cb->IMFAsyncCallback_iface);
+@@ -1987,15 +1992,22 @@
+     }
+     if (WaitForSingleObject(cb->event, 5000) != WAIT_OBJECT_0)
+     {
++        if (InterlockedCompareExchange(&cb->state, 2, 0))
++            WaitForSingleObject(cb->event, INFINITE); /* completing right now */
++    }
++    if (cb->state == 2)
++    {
+         ERR("Timed out waiting for BeginRead.\n");
+         IMFAsyncCallback_Release(&cb->IMFAsyncCallback_iface);
+         return E_FAIL;
+     }
+     result = cb->result;
+     cb->result = NULL;
+-    IMFAsyncCallback_Release(&cb->IMFAsyncCallback_iface);
+     hr = IMFByteStream_EndRead(stream, result, read_size);
+     IMFAsyncResult_Release(result);
++    if (SUCCEEDED(hr))
++        memcpy(buffer, cb->data, min(*read_size, size));
++    IMFAsyncCallback_Release(&cb->IMFAsyncCallback_iface);
+     return hr;
+ }
+ 
+diff --git a/dlls/quartz/dsoundrender.c b/dlls/quartz/dsoundrender.c
+--- a/dlls/quartz/dsoundrender.c
++++ b/dlls/quartz/dsoundrender.c
+@@ -309,9 +309,9 @@
+         {
+             if (origfmt->nSamplesPerSec != newfmt->nSamplesPerSec)
+             {
+-                hr = IDirectSoundBuffer_SetFrequency(filter->dsbuffer,
+-                                                     newfmt->nSamplesPerSec);
+-                if (FAILED(hr))
++                /* before Run there is no buffer yet, it is created from orig */
++                if (filter->dsbuffer && FAILED(hr = IDirectSoundBuffer_SetFrequency(filter->dsbuffer,
++                        newfmt->nSamplesPerSec)))
+                     return VFW_E_TYPE_NOT_ACCEPTED;
+                 FreeMediaType(orig);
+                 CopyMediaType(orig, amt);
+diff --git a/dlls/qasf/asfreader.c b/dlls/qasf/asfreader.c
+--- a/dlls/qasf/asfreader.c
++++ b/dlls/qasf/asfreader.c
+@@ -413,7 +413,9 @@
+     /* Send begin flush commands downstream. */
+     for (i = 0; i < filter->stream_count; ++i)
+     {
+-        if (FAILED(IPin_BeginFlush(stream->source.pin.peer)))
++        IPin *peer = filter->streams[i].source.pin.peer;
++
++        if (peer && FAILED(IPin_BeginFlush(peer)))
+             WARN("Failed to BeginFlush for stream %u.\n", i);
+     }
+ 
+@@ -423,7 +425,9 @@
+     /* Send end flush commands downstream. */
+     for (i = 0; i < filter->stream_count; ++i)
+     {
+-        if (FAILED(IPin_EndFlush(stream->source.pin.peer)))
++        IPin *peer = filter->streams[i].source.pin.peer;
++
++        if (peer && FAILED(IPin_EndFlush(peer)))
+             WARN("Failed to EndFlush for stream %u.\n", i);
+     }
+ 
+diff --git a/dlls/wmvcore/async_reader.c b/dlls/wmvcore/async_reader.c
+--- a/dlls/wmvcore/async_reader.c
++++ b/dlls/wmvcore/async_reader.c
+@@ -470,10 +470,15 @@
+ static void stream_close(struct stream *stream)
+ {
+     if (!stream->running) return;
++    /* the threads test running holding callback_cs before they sleep */
++    EnterCriticalSection(&stream->reader->callback_cs);
+     stream->running = false;
++    WakeConditionVariable(&stream->read_cv);
++    WakeConditionVariable(&stream->deliver_cv);
++    LeaveCriticalSection(&stream->reader->callback_cs);
++
+     if (stream->read_thread)
+     {
+-        WakeConditionVariable(&stream->read_cv);
+         WaitForSingleObject(stream->read_thread, INFINITE);
+         CloseHandle(stream->read_thread);
+         stream->read_thread = NULL;
+@@ -481,7 +486,6 @@
+ 
+     if (stream->deliver_thread)
+     {
+-        WakeConditionVariable(&stream->deliver_cv);
+         WaitForSingleObject(stream->deliver_thread, INFINITE);
+         CloseHandle(stream->deliver_thread);
+         stream->deliver_thread = NULL;
+@@ -692,6 +696,9 @@
+ 
+         TRACE("No more streams samples, sending EOF notifications.\n");
+ 
++        /* Playback is over: the same range can be started again. */
++        reader->clock_start = 0;
++
+         LeaveCriticalSection(&reader->callback_cs);
+ 
+         IWMReaderCallback_OnStatus(callback, WMT_END_OF_STREAMING, S_OK,
+@@ -755,13 +762,10 @@
+                     }
+                     else if (SUCCEEDED(hr))
+                     {
+-                        if (reader->clock_start)
+-                        {
+-                            LeaveCriticalSection(&reader->callback_cs);
+-                            async_reader_close_all_streams(reader);
+-                            EnterCriticalSection(&reader->callback_cs);
+-                            reader->clock_start = 0;
+-                        }
++                        LeaveCriticalSection(&reader->callback_cs);
++                        async_reader_close_all_streams(reader);
++                        EnterCriticalSection(&reader->callback_cs);
++                        reader->clock_start = 0;
+ 
+                         hr = IWMSyncReader2_SetRange(reader->reader, op->u.start.start, op->u.start.duration);
+                     }
+@@ -1510,13 +1514,23 @@
+         return E_UNEXPECTED;
+     }
+ 
++    if (output_num >= reader->stream_count)
++    {
++        LeaveCriticalSection(&reader->cs);
++        return E_INVALIDARG;
++    }
+     stream = reader->streams + output_num;
+ 
+     EnterCriticalSection(&reader->callback_cs);
+     if (!wcscmp(name, L"DedicatedDeliveryThread"))
+     {
+-        stream->dedicated_delivery_thread = *(BOOL *)value;
+-        hr = S_OK;
++        if (!value || length < sizeof(BOOL))
++            hr = E_INVALIDARG;
++        else
++        {
++            stream->dedicated_delivery_thread = *(BOOL *)value;
++            hr = S_OK;
++        }
+     }
+     LeaveCriticalSection(&reader->callback_cs);
+ 
+diff --git a/dlls/mpg4c32/mpg4c32.c b/dlls/mpg4c32/mpg4c32.c
+--- a/dlls/mpg4c32/mpg4c32.c
++++ b/dlls/mpg4c32/mpg4c32.c
+@@ -158,7 +158,7 @@
+         out->bmiHeader.biCompression = BI_RGB;
+         out->bmiHeader.biPlanes = 1;
+         out->bmiHeader.biBitCount = 24;
+-        out->bmiHeader.biSizeImage = out->bmiHeader.biWidth * out->bmiHeader.biHeight * 3;
++        out->bmiHeader.biSizeImage = ((out->bmiHeader.biWidth * 3 + 3) & ~3) * out->bmiHeader.biHeight;
+         return ICERR_OK;
+     }
+ 
+@@ -251,13 +251,31 @@
+     BYTE *data;
+     HRESULT hr;
+     LRESULT r = ICERR_INTERNAL;
++    DWORD src_size = params->lpbiSrc->biSizeImage, dst_size = params->lpbiDst->biSizeImage, frame_size, length;
++    const BYTE *src_end = params->lpSrc;
++    MEMORY_BASIC_INFORMATION info;
++    SIZE_T avail = 0;
++
++    /* Callers of ICDecompress may pass the stream format, whose image size is
++     * the uncompressed one: don't read past the memory holding the frame. */
++    while (avail < src_size && VirtualQuery( src_end, &info, sizeof(info) ) && info.State == MEM_COMMIT
++            && !(info.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
++    {
++        src_end = (const BYTE *)info.BaseAddress + info.RegionSize;
++        avail = src_end - (const BYTE *)params->lpSrc;
++    }
++    if (avail < src_size) src_size = avail;
+ 
+-    TRACE( "decoder %p, params %p.\n", decoder, params );
++    /* the size of uncompressed images may be left as 0 */
++    frame_size = ((params->lpbiDst->biWidth * params->lpbiDst->biBitCount / 8 + 3) & ~3) * abs( params->lpbiDst->biHeight );
++    if (dst_size < frame_size) dst_size = frame_size;
++
++    TRACE( "decoder %p, params %p, src size %lu, dst size %lu.\n", decoder, params, src_size, dst_size );
+ 
+     if ( FAILED(MFCreateSample( &in_sample )) )
+         return ICERR_INTERNAL;
+ 
+-    if ( FAILED(MFCreateMemoryBuffer( params->lpbiSrc->biSizeImage, &in_buf )) )
++    if ( FAILED(MFCreateMemoryBuffer( src_size, &in_buf )) )
+         goto done;
+ 
+     if ( FAILED(IMFSample_AddBuffer( in_sample, in_buf )) )
+@@ -266,7 +284,7 @@
+     if ( FAILED(MFCreateSample( &out_sample )) )
+         goto done;
+ 
+-    if ( FAILED(MFCreateMemoryBuffer( params->lpbiDst->biSizeImage, &out_buf )) )
++    if ( FAILED(MFCreateMemoryBuffer( dst_size, &out_buf )) )
+         goto done;
+ 
+     if ( FAILED(IMFSample_AddBuffer( out_sample, out_buf )) )
+@@ -275,12 +293,12 @@
+     if ( FAILED(IMFMediaBuffer_Lock( in_buf, &data, NULL, NULL )))
+         goto done;
+ 
+-    memcpy( data, params->lpSrc, params->lpbiSrc->biSizeImage );
++    memcpy( data, params->lpSrc, src_size );
+ 
+     if ( FAILED(IMFMediaBuffer_Unlock( in_buf )) )
+         goto done;
+ 
+-    if ( FAILED(IMFMediaBuffer_SetCurrentLength( in_buf, params->lpbiSrc->biSizeImage )) )
++    if ( FAILED(IMFMediaBuffer_SetCurrentLength( in_buf, src_size )) )
+         goto done;
+ 
+     if ( FAILED(IMFTransform_ProcessInput( decoder, 0, in_sample, 0 )) )
+@@ -300,8 +318,14 @@
+         LONG stride = (width + 3) & ~3;
+         BYTE *output = params->lpDst;
+ 
+-        if ( FAILED(IMFMediaBuffer_Lock( out_buf, &data, NULL, NULL )))
++        if ( FAILED(IMFMediaBuffer_Lock( out_buf, &data, NULL, &length )))
++            goto done;
++        if (length < stride * params->dyDst)
++        {
++            WARN( "output buffer too small, %lu < %ld\n", length, stride * params->dyDst );
++            IMFMediaBuffer_Unlock( out_buf );
+             goto done;
++        }
+ 
+         output += params->yDst * stride;
+         output += params->xDst * depth;
+diff --git a/dlls/resampledmo/resampler.c b/dlls/resampledmo/resampler.c
+--- a/dlls/resampledmo/resampler.c
++++ b/dlls/resampledmo/resampler.c
+@@ -385,7 +385,8 @@
+         return DMO_E_TYPE_NOT_SET;
+ 
+     hr = resampler_process_frame(impl, &impl->current_frame, output);
+-    if (!impl->current_frame.opaque)
++    /* only a copy in input_frame's own buffer goes back to it */
++    if (!impl->current_frame.opaque && !is_packed24(&impl->input_format))
+         av_frame_move_ref(&impl->input_frame, &impl->current_frame);
+     else
+         av_frame_unref(&impl->current_frame);
