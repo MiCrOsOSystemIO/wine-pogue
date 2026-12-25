@@ -1,0 +1,190 @@
+Subject: wintypes, twinapi.appcore, mfmediaengine: Sizes from files and apps are checked.
+
+A damaged .winmd is refused before it is read, the part of a picture to copy is compared without overflow, the logo's
+path has to fit, and a video frame is copied to a bitmap by the width of its rows. A framework's resources are opened
+once, whatever package name they have. The padding of GameInput's key states is always zero, and handle 0 isn't a
+server for OleRevokeServer.
+
+diff --git a/dlls/wintypes/main.c b/dlls/wintypes/main.c
+--- a/dlls/wintypes/main.c
++++ b/dlls/wintypes/main.c
+@@ -2225,7 +2225,7 @@
+     const IMAGE_COR20_HEADER *cor;
+     const BYTE *root, *tables = NULL, *strings = NULL, *p, *row;
+     DWORD strings_size = 0, rows[64] = {0}, root_size, nstreams, i, j;
+-    UINT64 valid;
++    UINT64 valid, offset;
+     UINT str_size, guid_size, scope_size, typedefref_size, field_size, method_size, module_row, typeref_row, typedef_row;
+     char *names = NULL, *tmp, *last = NULL;
+     SIZE_T names_len = 0;
+@@ -2246,8 +2246,8 @@
+     if (!(root = winmd_rva(base, size, sec, nt->FileHeader.NumberOfSections, cor->MetaData.VirtualAddress, root_size)))
+         return NULL;
+     if (root_size < 20 || *(const DWORD *)root != 0x424a5342) return NULL;
++    if (*(const DWORD *)(root + 12) > root_size - 20) return NULL;
+     p = root + 16 + *(const DWORD *)(root + 12);
+-    if (p + 4 > root + root_size) return NULL;
+     nstreams = *(const WORD *)(p + 2);
+     p += 4;
+     for (i = 0; i < nstreams && p + 8 < root + root_size; i++)
+@@ -2262,13 +2262,18 @@
+         }
+         p += 8 + ((name_len + 4) & ~3);
+     }
+-    if (!tables || !strings) return NULL;
++    if (!tables || !strings || root + root_size - tables < 24) return NULL;
+ 
+     str_size = (tables[6] & 1) ? 4 : 2;
+     guid_size = (tables[6] & 2) ? 4 : 2;
+     valid = *(const UINT64 *)(tables + 8);
+     p = tables + 24;
+-    for (i = 0; i < 64; i++) if (valid & ((UINT64)1 << i)) { rows[i] = *(const DWORD *)p; p += 4; }
++    for (i = 0; i < 64; i++) if (valid & ((UINT64)1 << i))
++    {
++        if (root + root_size - p < 4) return NULL;
++        rows[i] = *(const DWORD *)p;
++        p += 4;
++    }
+     if (tables[6] & 0x40) p += 4;
+     /* coded and table indexes are 2 bytes unless a table they can point into has too many rows */
+     j = max(max(rows[0x00], rows[0x1a]), max(rows[0x23], rows[0x01]));
+@@ -2280,16 +2285,19 @@
+     module_row = 2 + str_size + 3 * guid_size;
+     typeref_row = scope_size + 2 * str_size;
+     typedef_row = 4 + 2 * str_size + typedefref_size + field_size + method_size;
+-    row = p + rows[0x00] * module_row + rows[0x01] * typeref_row;
++    offset = p - base + (UINT64)rows[0x00] * module_row + (UINT64)rows[0x01] * typeref_row;
++    if (offset > size) return NULL;
++    row = base + offset;
+ 
+     for (i = 0; i < rows[0x02]; i++, row += typedef_row)
+     {
+         const BYTE *ns_index = row + 4 + str_size;
+-        DWORD ns = str_size == 4 ? *(const DWORD *)ns_index : *(const WORD *)ns_index;
+         const char *nsA;
+         SIZE_T len;
++        DWORD ns;
+ 
+-        if (row + typedef_row > base + size) break;
++        if (base + size - row < typedef_row) break;
++        ns = str_size == 4 ? *(const DWORD *)ns_index : *(const WORD *)ns_index;
+         if (!ns || ns >= strings_size) continue;
+         nsA = (const char *)strings + ns;
+         len = strnlen(nsA, strings_size - ns);
+diff --git a/dlls/twinapi.appcore/imaging.c b/dlls/twinapi.appcore/imaging.c
+--- a/dlls/twinapi.appcore/imaging.c
++++ b/dlls/twinapi.appcore/imaging.c
+@@ -1712,8 +1712,10 @@
+     else { from.Width = src->width; from.Height = src->height; }
+     if (dst_bounds) to = *dst_bounds;
+     else { to.Width = dst->width; to.Height = dst->height; }
+-    if (!from.Width || !from.Height || from.X + from.Width > src->width || from.Y + from.Height > src->height ||
+-        !to.Width || !to.Height || to.X + to.Width > dst->width || to.Y + to.Height > dst->height)
++    if (!from.Width || !from.Height || from.Width > src->width || from.X > src->width - from.Width ||
++        from.Height > src->height || from.Y > src->height - from.Height ||
++        !to.Width || !to.Height || to.Width > dst->width || to.X > dst->width - to.Width ||
++        to.Height > dst->height || to.Y > dst->height - to.Height)
+         return E_INVALIDARG;
+     if (!src_bounds && !dst_bounds && src->format == dst->format && src->width == dst->width &&
+         src->height == dst->height && (src->alpha == dst->alpha || !format_has_alpha( dst->format )))
+diff --git a/dlls/twinapi.appcore/resource_manager.c b/dlls/twinapi.appcore/resource_manager.c
+--- a/dlls/twinapi.appcore/resource_manager.c
++++ b/dlls/twinapi.appcore/resource_manager.c
+@@ -658,7 +658,7 @@
+ 
+ /* a framework package's resources (WinUI's "Microsoft.UI.Xaml.2.8"), which Windows merges into the app's: its
+  * resources.pri linked into the package as <name>.pri, or in its folder on WINE_UWP_PACKAGE_PATH */
+-static struct pri_file *frameworks[16];
++static struct { WCHAR *name; struct pri_file *file; } frameworks[16];   /* by the name asked for */
+ static UINT32 framework_count;
+ static CRITICAL_SECTION frameworks_cs;
+ static CRITICAL_SECTION_DEBUG frameworks_cs_debug =
+@@ -678,7 +678,7 @@
+     if (!name || !*name || wcschr( name, '\\' ) || wcschr( name, '/' ) || wcslen( name ) > 128) return NULL;
+     EnterCriticalSection( &frameworks_cs );
+     for (i = 0; i < framework_count; i++)
+-        if (!wcsicmp( frameworks[i]->package, name )) { file = frameworks[i]; break; }
++        if (!wcsicmp( frameworks[i].name, name ) || !wcsicmp( frameworks[i].file->package, name )) { file = frameworks[i].file; break; }
+     if (!file && framework_count < ARRAY_SIZE(frameworks))
+     {
+         if (app)
+@@ -699,7 +699,7 @@
+         }
+         if (file && wcsicmp( file->package, name ))
+             WARN( "%s's resources are package %s.\n", debugstr_w(name), debugstr_w(file->package) );
+-        if (file) frameworks[framework_count++] = file;
++        if (file && (frameworks[framework_count].name = wcsdup( name ))) frameworks[framework_count++].file = file;
+     }
+     LeaveCriticalSection( &frameworks_cs );
+     TRACE( "%s: %p.\n", debugstr_w(name), file );
+diff --git a/dlls/windows.applicationmodel/package.c b/dlls/windows.applicationmodel/package.c
+--- a/dlls/windows.applicationmodel/package.c
++++ b/dlls/windows.applicationmodel/package.c
+@@ -887,7 +887,7 @@
+     if (data && !GetCurrentPackagePath( &len, path ) && (p = strstr( data, "Executable=\"" )) && (e = strchr( p + 12, '"' )))
+     {
+         *e = 0;
+-        wcscpy( exe, path );
++        lstrcpynW( exe, path, ARRAY_SIZE(exe) - 1 );
+         wcscat( exe, L"\\" );
+         if (!MultiByteToWideChar( CP_UTF8, 0, p + 12, -1, exe + wcslen( exe ), MAX_PATH - wcslen( exe ) ))
+             exe[ARRAY_SIZE(exe) - 1] = 0;
+@@ -1154,8 +1154,7 @@
+     if (!GetCurrentPackagePath( &len, path ) && (p = strstr( data, "<Logo>" )) && (e = strstr( p, "</Logo>" )))
+     {
+         *e = 0;
+-        wcscat( path, L"\\" );
+-        len = wcslen( path );
++        if ((len = wcslen( path )) + 1 < size) wcscpy( path + len++, L"\\" );
+         if (!MultiByteToWideChar( CP_UTF8, 0, p + 6, -1, path + len, size - len ))
+         {
+             free( data );
+@@ -1171,9 +1170,12 @@
+             wcscat( pattern, dot );
+             if ((handle = FindFirstFileW( pattern, &find )) != INVALID_HANDLE_VALUE)
+             {
+-                if ((slash = wcsrchr( path, '\\' ))) wcscpy( slash + 1, find.cFileName );
++                if ((slash = wcsrchr( path, '\\' )) && slash + 1 - path + wcslen( find.cFileName ) < size)
++                {
++                    wcscpy( slash + 1, find.cFileName );
++                    found = TRUE;
++                }
+                 FindClose( handle );
+-                found = TRUE;
+             }
+         }
+     }
+diff --git a/dlls/mfmediaengine/main.c b/dlls/mfmediaengine/main.c
+--- a/dlls/mfmediaengine/main.c
++++ b/dlls/mfmediaengine/main.c
+@@ -3580,7 +3580,7 @@
+ 
+     src_stride = frame_width * format_size;
+     src += src_rect.top * src_stride + src_rect.left * format_size;
+-    MFCopyImage(dst, dst_stride, src, src_stride, dst_stride, wic_rect.Height);
++    MFCopyImage(dst, dst_stride, src, src_stride, wic_rect.Width * format_size, wic_rect.Height);
+ 
+     IMFMediaBuffer_Unlock(media_buffer);
+ 
+diff --git a/dlls/gameinput/gameinput.c b/dlls/gameinput/gameinput.c
+--- a/dlls/gameinput/gameinput.c
++++ b/dlls/gameinput/gameinput.c
+@@ -1638,6 +1638,7 @@
+     UINT32 count = 0;
+     int vk;
+ 
++    memset( keys, 0, sizeof(keys) );   /* its padding is compared too */
+     for (vk = 1; focus && vk < 255 && count < MAX_KEYS; vk++)
+     {
+         UINT scan, ch;
+diff --git a/dlls/olesvr.dll16/olesvr.c b/dlls/olesvr.dll16/olesvr.c
+--- a/dlls/olesvr.dll16/olesvr.c
++++ b/dlls/olesvr.dll16/olesvr.c
+@@ -158,6 +158,7 @@
+     unsigned int i;
+     SEGPTR object;
+ 
++    if (!handle) return 0;   /* a free place */
+     for (i = 0; i < ARRAY_SIZE(registered); i++)
+         if (registered[i].handle == handle)
+         {
