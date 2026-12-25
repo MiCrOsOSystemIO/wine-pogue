@@ -1,0 +1,66 @@
+Subject: ws2_32: The GameSpy stand-in goes by where a message came from.
+
+A host's address is the one its message came from, not one it names. An id sent with a login is cut to what fits the
+answer. The programs waiting to take the service over wait for the one that has it, without trying every second.
+
+diff --git a/dlls/ws2_32/gamespy.c b/dlls/ws2_32/gamespy.c
+--- a/dlls/ws2_32/gamespy.c
++++ b/dlls/ws2_32/gamespy.c
+@@ -732,9 +732,8 @@
+     *next++ = 0;
+     memcpy( owner, line, 16 );
+     owner[16] = 0;
+-    /* the sender names the address of its interface this came through; the source address is the same for a real one */
++    /* where it came from: the address the sender names for itself is the same for a real one */
+     ip = from.sin_addr.s_addr;
+-    if (line[16] == ' ' && inet_addr( line + 17 ) != INADDR_NONE) ip = inet_addr( line + 17 );
+     for (line = next; *line; line = next)
+     {
+         char game[32];
+@@ -856,14 +855,14 @@
+         char lt[24];
+         const char *user = tok_get( tok, n, "user" );
+         random_text( lt, 22, FALSE );
+-        sprintf( reply, "\\lc\\2\\sesskey\\%u\\userid\\%u\\profileid\\%u\\uniquenick\\%s\\lt\\%s\\proof\\00000000000000000000000000000000\\id\\%s\\final\\",
++        sprintf( reply, "\\lc\\2\\sesskey\\%u\\userid\\%u\\profileid\\%u\\uniquenick\\%s\\lt\\%s\\proof\\00000000000000000000000000000000\\id\\%.16s\\final\\",
+                  profile_id( name ) % 1000000, profile_id( name ), profile_id( name ), name, lt, id ? id : "1" );
+         TRACE( "login of %s as %s\n", debugstr_a(user), debugstr_a(name) );
+         send_all( c->s, reply, strlen( reply ));
+     }
+     else if (tok_get( tok, n, "newuser" ))
+     {
+-        sprintf( reply, "\\nur\\\\userid\\%u\\profileid\\%u\\id\\%s\\final\\", profile_id( name ), profile_id( name ), id ? id : "1" );
++        sprintf( reply, "\\nur\\\\userid\\%u\\profileid\\%u\\id\\%.16s\\final\\", profile_id( name ), profile_id( name ), id ? id : "1" );
+         send_all( c->s, reply, strlen( reply ));
+     }
+     else if (tok_get( tok, n, "logout" )) return FALSE;
+@@ -926,12 +925,16 @@
+     WSADATA data;
+     unsigned int i;
+     int on = 1;
++    HANDLE owner;
++    BOOL mine = FALSE;
+ 
+     SetThreadDescription( GetCurrentThread(), L"wine_pogue_gamespy" );
+     if (WSAStartup( MAKEWORD(2, 2), &data )) return 0;
+     for (i = 0; i < MAX_CLIENTS; i++) clients[i].s = INVALID_SOCKET;
+ 
+-    /* the first to take the availability port answers; the others wait for it to end */
++    /* the first to take the availability port answers; the others wait for it to end: on the mutex it holds,
++     * and by trying again when the port is held from outside this prefix */
++    owner = CreateMutexA( NULL, FALSE, "__wine_pogue_gamespy_owner" );
+     for (;;)
+     {
+         if ((avail = socket( AF_INET, SOCK_DGRAM, 0 )) == INVALID_SOCKET) return 0;
+@@ -941,8 +944,10 @@
+         if (!bind( avail, (struct sockaddr *)&addr, sizeof(addr) )) break;
+         closesocket( avail );
+         ready = 1;
+-        Sleep( 1000 );
++        if (!mine && owner && WaitForSingleObject( owner, INFINITE ) != WAIT_FAILED) mine = TRUE;
++        else Sleep( 1000 );
+     }
++    if (!mine && owner) WaitForSingleObject( owner, 0 );
+     TRACE( "answering on this computer\n" );
+     list = listen_on( PORT_LIST );
+     gp = listen_on( PORT_GP );
