@@ -1,0 +1,188 @@
+Subject: windows.networking: A listener can be released while it waits, and what is local is told by address.
+
+The accepting thread keeps no reference while it waits, and a handler may close or release its own listener. A host name
+that only starts like a loopback address isn't taken for this computer. The network's state is looked at when an address
+changes and every 15 seconds, not every 3.
+
+diff --git a/dlls/windows.networking/streamsocketlistener.c b/dlls/windows.networking/streamsocketlistener.c
+--- a/dlls/windows.networking/streamsocketlistener.c
++++ b/dlls/windows.networking/streamsocketlistener.c
+@@ -144,31 +144,50 @@
+ 
+ typedef HRESULT (WINAPI *handler_invoke)( IUnknown *handler, IInspectable *sender, IInspectable *args );
+ 
+-/* the accepting thread: each connection becomes a StreamSocket handed to every ConnectionReceived handler */
++struct accept_params { struct listener *impl; SOCKET s; };
++
++/* a reference, unless the last one is gone already */
++static BOOL listener_try_addref( struct listener *impl )
++{
++    LONG ref = impl->ref, prev;
++
++    while (ref)
++    {
++        if ((prev = InterlockedCompareExchange( &impl->ref, ref + 1, ref )) == ref) return TRUE;
++        ref = prev;
++    }
++    return FALSE;
++}
++
++/* the accepting thread: each connection becomes a StreamSocket handed to every ConnectionReceived handler. It holds
++ * no reference while it waits, so that the last Release ends it, and one while it works on a connection. */
+ static DWORD CALLBACK accept_thread( void *param )
+ {
+-    struct listener *impl = param;
++    struct listener *impl = ((struct accept_params *)param)->impl;
++    SOCKET listening = ((struct accept_params *)param)->s;
+ 
++    free( param );
+     for (;;)
+     {
+         struct sockaddr_storage addr;
+         int len = sizeof(addr);
+-        SOCKET c = accept( impl->s, (struct sockaddr *)&addr, &len );
++        SOCKET c = accept( listening, (struct sockaddr *)&addr, &len );
+         IStreamSocket *socket;
+         struct received_args *args;
+         IUnknown **handlers;
+         UINT32 i, count;
++        BOOL stale;
+ 
+         if (c == INVALID_SOCKET)
+         {
+-            if (impl->s == INVALID_SOCKET || WSAGetLastError() == WSAENOTSOCK || WSAGetLastError() == WSAEINTR ||
+-                WSAGetLastError() == WSAEINVAL) break;
++            if (WSAGetLastError() == WSAENOTSOCK || WSAGetLastError() == WSAEINTR || WSAGetLastError() == WSAEINVAL) break;
+             Sleep( 50 );
+             continue;
+         }
++        if (!listener_try_addref( impl )) { closesocket( c ); break; }
+         listener_apply_options( impl, c );
+-        if (FAILED(streamsocket_from_socket( c, &socket ))) { closesocket( c ); continue; }
+-        if (!(args = calloc( 1, sizeof(*args) ))) { IStreamSocket_Release( socket ); continue; }
++        if (FAILED(streamsocket_from_socket( c, &socket ))) { closesocket( c ); goto next; }
++        if (!(args = calloc( 1, sizeof(*args) ))) { IStreamSocket_Release( socket ); goto next; }
+         args->IStreamSocketListenerConnectionReceivedEventArgs_iface.lpVtbl = &args_vtbl;
+         args->ref = 1;
+         args->socket = socket;
+@@ -188,11 +207,15 @@
+         }
+         free( handlers );
+         IStreamSocketListenerConnectionReceivedEventArgs_Release( &args->IStreamSocketListenerConnectionReceivedEventArgs_iface );
++    next:
++        /* closed or bound again in the meantime: this socket's thread is done */
++        stale = impl->s != listening;
++        if (!IStreamSocketListener_Release( &impl->IStreamSocketListener_iface ) || stale) break;
+     }
+     return 0;
+ }
+ 
+-static void listener_stop( struct listener *impl )
++static void listener_stop( struct listener *impl, DWORD timeout )
+ {
+     SOCKET s;
+     HANDLE thread;
+@@ -206,7 +229,8 @@
+     if (s != INVALID_SOCKET) closesocket( s );
+     if (thread)
+     {
+-        if (GetCurrentThreadId() != 0) WaitForSingleObject( thread, 1000 );
++        /* a handler on that thread may be the one closing or releasing the listener */
++        if (GetThreadId( thread ) != GetCurrentThreadId()) WaitForSingleObject( thread, timeout );
+         CloseHandle( thread );
+     }
+ }
+@@ -217,6 +241,7 @@
+     SOCKET s = INVALID_SOCKET;
+     struct sockaddr_storage name;
+     int error = 0, len = sizeof(name);
++    struct accept_params *params;
+     WCHAR port[16];
+ 
+     hints.ai_family = AF_INET6;
+@@ -245,7 +270,7 @@
+     FreeAddrInfoW( list );
+     if (s == INVALID_SOCKET) return HRESULT_FROM_WIN32( error ? error : WSAEADDRNOTAVAIL );
+ 
+-    listener_stop( impl );
++    listener_stop( impl, 1000 );
+     if (!getsockname( s, (struct sockaddr *)&name, &len ))
+     {
+         USHORT p = name.ss_family == AF_INET6 ? ((struct sockaddr_in6 *)&name)->sin6_port : ((struct sockaddr_in *)&name)->sin_port;
+@@ -254,7 +279,12 @@
+         WindowsCreateString( port, wcslen( port ), &impl->port );
+     }
+     impl->s = s;
+-    impl->thread = CreateThread( NULL, 0, accept_thread, impl, 0, NULL );
++    if ((params = malloc( sizeof(*params) )))
++    {
++        params->impl = impl;
++        params->s = s;
++        if (!(impl->thread = CreateThread( NULL, 0, accept_thread, params, 0, NULL ))) free( params );
++    }
+     TRACE( "listening on port %s.\n", debugstr_w( port ) );
+     return S_OK;
+ }
+@@ -308,7 +338,7 @@
+     {
+         UINT32 i;
+ 
+-        listener_stop( impl );
++        listener_stop( impl, INFINITE );   /* without a reference the thread only waits to accept */
+         for (i = 0; i < impl->handler_count; i++) if (impl->handlers[i]) IUnknown_Release( impl->handlers[i] );
+         free( impl->handlers );
+         WindowsDeleteString( impl->port );
+@@ -488,7 +518,7 @@
+ static HRESULT WINAPI closable_Close( IClosable *iface )
+ {
+     TRACE( "iface %p.\n", iface );
+-    listener_stop( impl_from_IClosable( iface ) );
++    listener_stop( impl_from_IClosable( iface ), 1000 );
+     return S_OK;
+ }
+ 
+diff --git a/dlls/windows.networking/websocket.c b/dlls/windows.networking/websocket.c
+--- a/dlls/windows.networking/websocket.c
++++ b/dlls/windows.networking/websocket.c
+@@ -566,7 +566,11 @@
+ 
+ static BOOL is_loopback( const WCHAR *host )
+ {
+-    return !wcsicmp( host, L"localhost" ) || !wcsncmp( host, L"127.", 4 ) || !wcscmp( host, L"[::1]" ) ||
++    IN_ADDR addr;
++
++    /* an address, not a name that starts like one */
++    if (InetPtonW( AF_INET, host, &addr ) == 1) return *(BYTE *)&addr == 127;
++    return !wcsicmp( host, L"localhost" ) || !wcscmp( host, L"[::1]" ) ||
+            !wcscmp( host, L"::1" );
+ }
+ 
+diff --git a/dlls/windows.networking.connectivity/network_information.c b/dlls/windows.networking.connectivity/network_information.c
+--- a/dlls/windows.networking.connectivity/network_information.c
++++ b/dlls/windows.networking.connectivity/network_information.c
+@@ -1220,11 +1220,23 @@
+ {
+     UINT64 last = network_signature(), now;
+     INetworkStatusChangedEventHandler **copy;
+-    UINT32 i, count;
++    OVERLAPPED ov = { .hEvent = CreateEventW( NULL, FALSE, FALSE, NULL ) };
++    BOOL pending = FALSE;
++    UINT32 i, count, soon = 0;
++    HANDLE handle;
+ 
+     for (;;)
+     {
+-        Sleep( 3000 );
++        /* woken when an IPv4 address comes or goes; looking now and then covers the other changes,
++         * and more often where there is no such notice */
++        if (!pending) pending = ov.hEvent && NotifyAddrChange( &handle, &ov ) == ERROR_IO_PENDING;
++        if (!pending) Sleep( 3000 );
++        else if (WaitForSingleObject( ov.hEvent, soon ? 3000 : 15000 ) == WAIT_OBJECT_0)
++        {
++            pending = FALSE;
++            soon = 10;   /* the rest of the same change can take a little longer */
++        }
++        else if (soon) soon--;
+         if ((now = network_signature()) == last) continue;
+         last = now;
+         EnterCriticalSection( &status_cs );
