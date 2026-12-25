@@ -1,0 +1,143 @@
+Subject: winhlp32: Keyword topics are read only inside their data.
+
+A damaged help file could name topics past the end of its keyword data. The pictures of the Contents page are freed with
+it.
+
+diff --git a/programs/winhlp32/hlpfile.c b/programs/winhlp32/hlpfile.c
+--- a/programs/winhlp32/hlpfile.c
++++ b/programs/winhlp32/hlpfile.c
+@@ -2261,7 +2261,8 @@
+  *
+  * Loads a keyword B+ tree and its topic lists: |KWBTREE/|KWDATA (the Index) or |AWBTREE/|AWDATA (ALink keywords).
+  */
+-static void HLPFILE_LoadKeywordIndex(HLPFILE *hlpfile, char type, BYTE **tree, BYTE **data)
++static void HLPFILE_LoadKeywordIndex(HLPFILE *hlpfile, char type, BYTE **tree, BYTE **data,
++                                     unsigned *data_size)
+ {
+     char                tree_name[] = "|?WBTREE", data_name[] = "|?WDATA";
+     BYTE                *cbuf, *cend, *dbuf, *dend;
+@@ -2282,6 +2283,7 @@
+     }
+     memcpy(*tree, cbuf, cend - cbuf);
+     memcpy(*data, dbuf, dend - dbuf);
++    *data_size = dend - dbuf;
+ }
+ 
+ /***********************************************************************
+@@ -2290,8 +2292,8 @@
+  */
+ static void HLPFILE_GetKeywords(HLPFILE *hlpfile)
+ {
+-    HLPFILE_LoadKeywordIndex(hlpfile, 'K', &hlpfile->kwbtree, &hlpfile->kwdata);
+-    HLPFILE_LoadKeywordIndex(hlpfile, 'A', &hlpfile->awbtree, &hlpfile->awdata);
++    HLPFILE_LoadKeywordIndex(hlpfile, 'K', &hlpfile->kwbtree, &hlpfile->kwdata, &hlpfile->kwdata_size);
++    HLPFILE_LoadKeywordIndex(hlpfile, 'A', &hlpfile->awbtree, &hlpfile->awdata, &hlpfile->awdata_size);
+ }
+ 
+ /* keywords are sorted without regard to case */
+@@ -2309,6 +2311,23 @@
+ 
+ /***********************************************************************
+  *
++ *           HLPFILE_KeywordOffsets
++ *
++ * The count topic offsets (little-endian DWORDs) at that place in the K or A keyword data, or NULL if the data
++ * doesn't hold them all.
++ */
++const BYTE* HLPFILE_KeywordOffsets(HLPFILE* hlpfile, char type, unsigned offset, unsigned count)
++{
++    const BYTE *data = type == 'A' ? hlpfile->awdata : hlpfile->kwdata;
++    unsigned size = type == 'A' ? hlpfile->awdata_size : hlpfile->kwdata_size;
++
++    /* a 9 byte header comes first */
++    if (!data || size < 9 || offset > size - 9 || count > (size - 9 - offset) / 4) return NULL;
++    return data + 9 + offset;
++}
++
++/***********************************************************************
++ *
+  *           HLPFILE_FindKeyword
+  *
+  * Looks a keyword up in the K (index) or A (ALink) keywords. Returns the number of topics it names, and in
+@@ -2317,13 +2336,12 @@
+ unsigned HLPFILE_FindKeyword(HLPFILE* hlpfile, char type, LPCSTR keyword, const BYTE** offsets)
+ {
+     BYTE *tree = type == 'A' ? hlpfile->awbtree : hlpfile->kwbtree;
+-    BYTE *data = type == 'A' ? hlpfile->awdata : hlpfile->kwdata;
+     BYTE *entry;
+ 
+     if (!tree || !keyword || !keyword[0]) return 0;
+     if (!(entry = HLPFILE_BPTreeSearch(tree, keyword, comp_Keyword))) return 0;
+     entry += strlen((char *)entry) + 1;
+-    *offsets = data + 9 + GET_UINT(entry, 2);
++    if (!(*offsets = HLPFILE_KeywordOffsets(hlpfile, type, GET_UINT(entry, 2), GET_USHORT(entry, 0)))) return 0;
+     return GET_USHORT(entry, 0);
+ }
+ 
+diff --git a/programs/winhlp32/hlpfile.h b/programs/winhlp32/hlpfile.h
+--- a/programs/winhlp32/hlpfile.h
++++ b/programs/winhlp32/hlpfile.h
+@@ -110,6 +110,8 @@
+     BYTE*                       kwdata;
+     BYTE*                       awbtree;    /* A-keywords, for ALink */
+     BYTE*                       awdata;
++    unsigned                    kwdata_size;
++    unsigned                    awdata_size;
+     unsigned                    wMapLen;
+     HLPFILE_MAP*                Map;
+     unsigned                    wTOMapLen;
+@@ -187,6 +189,7 @@
+ 
+ void  HLPFILE_BPTreeEnum(BYTE*, HLPFILE_BPTreeCallback cb, void *cookie);
+ unsigned HLPFILE_FindKeyword(HLPFILE* hlpfile, char type, LPCSTR keyword, const BYTE** offsets);
++const BYTE* HLPFILE_KeywordOffsets(HLPFILE* hlpfile, char type, unsigned offset, unsigned count);
+ 
+ struct RtfData {
+     BOOL        in_text;
+diff --git a/programs/winhlp32/winhelp.c b/programs/winhlp32/winhelp.c
+--- a/programs/winhlp32/winhelp.c
++++ b/programs/winhlp32/winhelp.c
+@@ -1658,6 +1658,10 @@
+         if (sel) SendMessageW(tree, TVM_SELECTITEM, TVGN_CARET, (LPARAM)sel);
+         return TRUE;
+     }
++    case WM_DESTROY:
++        /* a tree view doesn't destroy the image list it was given */
++        ImageList_Destroy((HIMAGELIST)SendMessageW(tree, TVM_GETIMAGELIST, TVSIL_NORMAL, 0));
++        break;
+     case WM_NOTIFY:
+         if (((NMHDR*)lParam)->idFrom == IDC_CONTENTSTREE)
+         {
+@@ -1953,6 +1957,7 @@
+             sel = SendDlgItemMessageW(hWnd, IDC_INDEXLIST, LB_GETCURSEL, 0, 0);
+             if (sel != LB_ERR)
+             {
++                const BYTE *list;
+                 BYTE *p;
+                 int count;
+ 
+@@ -1964,7 +1969,8 @@
+                     /* the keyword is in several topics: choose one in Topics Found */
+                     struct topic_choice tc = { id->hlpfile, NULL, 0, 0 };
+ 
+-                    add_topics(&tc.offsets, &tc.count, id->hlpfile->kwdata + 9 + id->offset, count);
++                    if ((list = HLPFILE_KeywordOffsets(id->hlpfile, 'K', id->offset, count)))
++                        add_topics(&tc.offsets, &tc.count, list, count);
+                     if (!tc.count || DialogBoxParamA(Globals.hInstance, MAKEINTRESOURCEA(IDD_TOPICS), hWnd,
+                                                      WINHELP_TopicsDlgProc, (LPARAM)&tc) != IDOK)
+                     {
+@@ -1975,8 +1981,13 @@
+                     free(tc.offsets);
+                     id->offset = tc.chosen;
+                 }
++                else if ((list = HLPFILE_KeywordOffsets(id->hlpfile, 'K', id->offset, 1)))
++                    id->offset = *(long*)list;
+                 else
+-                    id->offset = *(long*)(id->hlpfile->kwdata + id->offset + 9);
++                {
++                    SetWindowLongPtrW(hWnd, DWLP_MSGRESULT, PSNRET_INVALID);
++                    return TRUE;
++                }
+                 if (id->offset == 0xFFFFFFFF)
+                 {
+                     MessageBoxA(hWnd, "macro keywords not supported yet", "Error", MB_OK | MB_ICONSTOP);
