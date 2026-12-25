@@ -1,0 +1,296 @@
+Subject: mshtml: What a wrapped address reads, and what a request may carry.
+
+An mhtml: address counts as the one it wraps, for the page and for what it asks for, and a page of the Internet sends
+XMLHttpRequests only to web servers and to addresses that hold their data themselves. The method and headers of a request
+can't have line breaks in them.
+
+A frame whose page's script removes it while the next page loads stays until that is done. A program told to quit during
+a synchronous request gets to know it, and the request fails. The numbers a page's process sends for groups of objects
+are held to their range.
+
+diff --git a/dlls/mshtml/mshtml_private.h b/dlls/mshtml/mshtml_private.h
+--- a/dlls/mshtml/mshtml_private.h
++++ b/dlls/mshtml/mshtml_private.h
+@@ -1769,6 +1769,7 @@
+ void set_statustext(HTMLDocumentObj*,INT,LPCWSTR);
+ IInternetSecurityManager *get_security_manager(void);
+ BOOL is_kept_from_page(HTMLOuterWindow*,IUri*,BOOL);
++IUri *get_read_uri(IUri*);
+ BOOL is_hta_window(HTMLOuterWindow*);
+ HWND get_hta_hwnd(HTMLOuterWindow*);
+ 
+diff --git a/dlls/mshtml/nsbridge.c b/dlls/mshtml/nsbridge.c
+--- a/dlls/mshtml/nsbridge.c
++++ b/dlls/mshtml/nsbridge.c
+@@ -1405,10 +1405,15 @@
+     if(data) {
+         nsreader r = { data + 8, data + size };
+         if(!rd_u32(&r) && (ret = (void*)rd_bytes(&r, &size)) && size == cnt * sizeof(*ret)) {
+-            UINT32 n = 0;
++            UINT32 n;
++            /* ids are 0, 1, ... in the order they first appear: the page's process is held to that */
++            for(i = n = 0; i < cnt; i++) {
++                if(ret[i].id > n) ret[i].id = n;
++                if(ret[i].id == n) n++;
++            }
++            n = 0;
+             groups = realloc(groups, cnt * sizeof(*groups));
+             for(i = 0; i < cnt; i++) {
+-                /* ids are 0, 1, ... in the order they first appear */
+                 if(ret[i].id >= n) {
+                     n = ret[i].id + 1;
+                     memset(&groups[ret[i].id], 0, sizeof(*groups));
+diff --git a/dlls/mshtml/nsio.c b/dlls/mshtml/nsio.c
+--- a/dlls/mshtml/nsio.c
++++ b/dlls/mshtml/nsio.c
+@@ -1024,37 +1024,96 @@
+     return scheme == URL_SCHEME_HTTP || scheme == URL_SCHEME_HTTPS || scheme == URL_SCHEME_FTP;
+ }
+ 
++/* What an address really reads, with a reference. An mhtml: one reads what it wraps, up to a '!', and inetcomm takes
++ * many things for a file there: NULL for one that doesn't wrap a web address, to be treated as a file. */
++IUri *get_read_uri(IUri *uri)
++{
++    const WCHAR *ptr, *end;
++    BSTR name, str;
++    WCHAR *inner;
++    IUri *ret = NULL;
++    DWORD scheme;
++    BOOL wrapped;
++
++    if(FAILED(IUri_GetSchemeName(uri, &name)))
++        name = NULL;
++    wrapped = name && !wcsicmp(name, L"mhtml");
++    SysFreeString(name);
++    if(!wrapped) {
++        IUri_AddRef(uri);
++        return uri;
++    }
++
++    if(FAILED(IUri_GetAbsoluteUri(uri, &str)) || !str)
++        return NULL;
++    for(ptr = str; !wcsnicmp(ptr, L"mhtml:", 6); ptr += 6);
++    if(!(end = wcschr(ptr, '!')))
++        end = ptr + wcslen(ptr);
++    if((inner = strndupW(ptr, end - ptr))) {
++        if(SUCCEEDED(create_uri(inner, 0, &ret)) && (FAILED(IUri_GetScheme(ret, &scheme)) || !is_web_scheme(scheme))) {
++            IUri_Release(ret);
++            ret = NULL;
++        }
++        free(inner);
++    }
++    SysFreeString(str);
++    return ret;
++}
++
++static BOOL is_local_uri(IUri *uri, BOOL is_document)
++{
++    DWORD scheme;
++    BSTR str;
++    BOOL ret;
++
++    if(FAILED(IUri_GetScheme(uri, &scheme)))
++        return FALSE;
++    if(scheme == URL_SCHEME_FILE || scheme == URL_SCHEME_MK || (scheme == URL_SCHEME_RES && is_document))
++        return TRUE;
++    if(scheme != URL_SCHEME_WILDCARD && scheme != URL_SCHEME_UNKNOWN)
++        return FALSE;
++    if(FAILED(IUri_GetSchemeName(uri, &str)))
++        return FALSE;
++    ret = !wcsicmp(str, L"its") || !wcsicmp(str, L"ms-its");
++    SysFreeString(str);
++    return ret;
++}
++
+ /* The user's files are not for pages of the Internet: what such a page (or a page without an address in its frames) loads
+  * can't be one of them, and neither can what it puts in a frame or goes to, whose contents it could read. Resources of
+  * programs it may only show. Pages from elsewhere and those of apps, which are local themselves, load what they like. */
+ BOOL is_kept_from_page(HTMLOuterWindow *window, IUri *uri, BOOL is_document)
+ {
+-    DWORD scheme, page_scheme, zone;
++    DWORD page_scheme, zone;
++    IUri *read, *page;
+     BSTR str;
+     BOOL ret;
+ 
+-    if(FAILED(IUri_GetScheme(uri, &scheme)))
+-        return FALSE;
+-    if(scheme != URL_SCHEME_FILE && scheme != URL_SCHEME_MK && (scheme != URL_SCHEME_RES || !is_document)) {
+-        if(scheme != URL_SCHEME_WILDCARD && scheme != URL_SCHEME_UNKNOWN)
+-            return FALSE;
+-        if(FAILED(IUri_GetSchemeName(uri, &str)))
+-            return FALSE;
+-        ret = !wcsicmp(str, L"its") || !wcsicmp(str, L"ms-its");
+-        SysFreeString(str);
++    if((read = get_read_uri(uri))) {
++        ret = is_local_uri(read, is_document);
++        IUri_Release(read);
+         if(!ret)
+             return FALSE;
+     }
+ 
+     for(; window; window = window->parent) {
+-        if(!window->uri || FAILED(IUri_GetScheme(window->uri, &page_scheme)))
++        if(!window->uri)
+             continue;
++        if(!(page = get_read_uri(window->uri)))
++            return FALSE;   /* a saved page of the user's */
++        if(FAILED(IUri_GetScheme(page, &page_scheme))) {
++            IUri_Release(page);
++            continue;
++        }
+         if(!is_web_scheme(page_scheme)) {
++            IUri_Release(page);
+             if(page_scheme == URL_SCHEME_ABOUT)
+                 continue;
+             return FALSE;
+         }
+-        if(FAILED(IUri_GetDisplayUri(window->uri, &str)))
++        ret = FAILED(IUri_GetDisplayUri(page, &str));
++        IUri_Release(page);
++        if(ret)
+             return TRUE;
+         ret = FAILED(IInternetSecurityManager_MapUrlToZone(get_security_manager(), str, &zone, 0)) || zone >= URLZONE_INTERNET;
+         if(ret)
+diff --git a/dlls/mshtml/nsshell.c b/dlls/mshtml/nsshell.c
+--- a/dlls/mshtml/nsshell.c
++++ b/dlls/mshtml/nsshell.c
+@@ -460,7 +460,8 @@
+     return nsres == NS_SUCCESS_DEFAULT_ACTION ? NS_ERROR_UNKNOWN_PROTOCOL : nsres;
+ }
+ 
+-static nsresult start_load(struct docshell *ds, nsIURI *uri, nsIInputStream *post_data, nsIURI *referrer, UINT32 load_type)
++static nsresult load_in_docshell(struct docshell *ds, nsIURI *uri, nsIInputStream *post_data, nsIURI *referrer,
++        UINT32 load_type)
+ {
+     struct doc_loader *loader;
+     nsIHttpChannel *channel;
+@@ -526,6 +527,18 @@
+     return nsres;
+ }
+ 
++static nsresult start_load(struct docshell *ds, nsIURI *uri, nsIInputStream *post_data, nsIURI *referrer, UINT32 load_type)
++{
++    nsobj *obj = ds->obj;
++    nsresult nsres;
++
++    /* a script told that the page is going may remove the frame, which would free the docshell under us */
++    nsproxy_AddRef((nsISupports*)&obj->tear[0]);
++    nsres = load_in_docshell(ds, uri, post_data, referrer, load_type);
++    nsproxy_Release((nsISupports*)&obj->tear[0]);
++    return nsres;
++}
++
+ nsresult NSAPI nsIDocShell_LoadURI_local(nsIDocShell *iface, nsIURI *uri, nsIDocShellLoadInfo *load_info, UINT32 flags, cpp_bool first_party)
+ {
+     struct load_info *info = load_info ? obj_data(load_info) : NULL;
+@@ -958,7 +971,11 @@
+ {
+     MSG msg;
+ 
+-    while(!*done && GetMessageW(&msg, NULL, 0, 0)) {
++    while(!*done) {
++        if(!GetMessageW(&msg, NULL, 0, 0)) {
++            PostQuitMessage(msg.wParam);    /* for the app's own loop */
++            break;
++        }
+         TranslateMessage(&msg);
+         DispatchMessageW(&msg);
+     }
+diff --git a/dlls/mshtml/nsxhr.c b/dlls/mshtml/nsxhr.c
+--- a/dlls/mshtml/nsxhr.c
++++ b/dlls/mshtml/nsxhr.c
+@@ -285,9 +285,12 @@
+     BSTR scheme = NULL, host = NULL;
+     DWORD type = 0, port = 0;
+     WCHAR buf[512];
+-    IUri *uri;
++    IUri *uri, *read;
+ 
+     if(FAILED(CreateUri(url, Uri_CREATE_ALLOW_RELATIVE, 0, &uri))) return strdup("null");
++    read = get_read_uri(uri);
++    IUri_Release(uri);
++    if(!(uri = read)) return strdup("null");
+     IUri_GetScheme(uri, &type);
+     IUri_GetSchemeName(uri, &scheme);
+     IUri_GetHost(uri, &host);
+@@ -316,6 +319,17 @@
+     return ret;
+ }
+ 
++/* whether a page of the Internet may ask for this: servers, and what is in the address itself. Whatever else there is a
++ * protocol for would be read without the other side's say. */
++static BOOL is_for_any_page(const WCHAR *url)
++{
++    char *origin = origin_of(url);
++    BOOL ret = strcmp(origin, "null") || !_wcsnicmp(url, L"data:", 5) || !_wcsnicmp(url, L"about:", 6) ||
++        !_wcsnicmp(url, L"blob:", 5);
++    free(origin);
++    return ret;
++}
++
+ static BOOL in_token_list(const char *list, const char *token)
+ {
+     size_t len = strlen(token);
+@@ -436,6 +450,7 @@
+ 
+     if(req->generation != xhr->generation) return NS_ERROR_FAILURE;
+     if(xhr->preflight) return NS_OK;
++    if(size > 0x7fffffff - xhr->data_size) return NS_ERROR_OUT_OF_MEMORY;
+     if(xhr->data_size + size > xhr->data_alloc) {
+         UINT32 alloc = max(xhr->data_size + size, xhr->data_alloc * 2);
+         char *mem = realloc(xhr->data, alloc);
+@@ -574,8 +589,12 @@
+     char *origin;
+     nsresult nsres;
+     unsigned i;
++    UINT32 len;
+ 
+-    nsACString_GetData(method, &str);
++    /* it goes into the request's first line */
++    len = nsACString_GetData(method, &str);
++    for(i = 0; i < len; i++)
++        if(!str[i] || str[i] == ' ' || str[i] == '\r' || str[i] == '\n') return NS_ERROR_DOM_SYNTAX_ERR;
+     new_method = strdupUtoW(str);
+     for(i = 0; i < ARRAY_SIZE(known); i++) if(!_wcsicmp(new_method, known[i])) wcscpy(new_method, known[i]);
+     if(!_wcsicmp(new_method, L"TRACE") || !_wcsicmp(new_method, L"CONNECT") || !_wcsicmp(new_method, L"TRACK")) {
+@@ -596,7 +615,9 @@
+         WCHAR *spec;
+         nsIHttpChannel_GetURI(http, &uri);
+         spec = get_uri_spec(uri);
+-        if(!spec || !window_may_read((nsISupports*)xhr->global, spec)) {
++        /* window_may_read() of a file says whether the page is one of the Internet */
++        if(!spec || !window_may_read((nsISupports*)xhr->global, spec) ||
++           (!is_for_any_page(spec) && !window_may_read((nsISupports*)xhr->global, L"file:///c:/"))) {
+             nsIHttpChannel_Release(http);
+             nsres = NS_ERROR_DOM_SECURITY;
+         }
+@@ -654,11 +675,15 @@
+     const char *name_str, *value_str, *c;
+     struct xhr_header *header;
+     unsigned i;
++    UINT32 len;
+ 
+     if(xhr->state != XHR_OPENED || xhr->sent) return NS_ERROR_DOM_INVALID_STATE_ERR;
+-    nsACString_GetData(name, &name_str);
+-    nsACString_GetData(value, &value_str);
+-    if(!*name_str) return NS_ERROR_DOM_SYNTAX_ERR;
++    len = nsACString_GetData(name, &name_str);
++    if(!len || memchr(name_str, 0, len)) return NS_ERROR_DOM_SYNTAX_ERR;
++    /* a line break in the value would add headers of its own to the request */
++    len = nsACString_GetData(value, &value_str);
++    for(i = 0; i < len; i++)
++        if(!value_str[i] || value_str[i] == '\r' || value_str[i] == '\n') return NS_ERROR_DOM_SYNTAX_ERR;
+     for(c = name_str; *c; c++) if(*c <= ' ' || strchr("()<>@,;:\\\"/[]?={}", *c)) return NS_ERROR_DOM_SYNTAX_ERR;
+     for(i = 0; i < ARRAY_SIZE(forbidden); i++) if(!_stricmp(name_str, forbidden[i])) return NS_OK;
+     if(!_strnicmp(name_str, "proxy-", 6) || !_strnicmp(name_str, "sec-", 4)) return NS_OK;
+@@ -805,7 +830,8 @@
+         fire_event(xhr, L"loadstart", TRUE, FALSE, 0, 18446744073709551616.0);
+     }else {
+         wait_with_messages(&xhr->finished);
+-        if(generation == xhr->generation || !xhr->channel) nsres = xhr->error ? NS_ERROR_FAILURE : NS_OK;
++        /* not finished: the thread is being told to quit */
++        if(generation == xhr->generation || !xhr->channel) nsres = xhr->error || !xhr->finished ? NS_ERROR_FAILURE : NS_OK;
+     }
+     nsISupports_Release(xhr_unk(xhr));
+     return nsres;
