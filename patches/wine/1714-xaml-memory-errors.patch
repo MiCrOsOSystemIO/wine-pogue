@@ -1,0 +1,535 @@
+Subject: windows.ui.xaml: Memory is not read or written after its end or after it is gone.
+
+Damaged compiled markup, and a picture larger than its memory can be, are refused: every size and offset in them is
+compared with what there is. A character reference that is not finished stays the text it is.
+
+Handlers that change the list they are called from, that close the dialog or menu they belong to or that drop the last
+reference to the object no longer make the DLL use what they freed. Hyperlink.Click, LayoutUpdated and the handlers of
+AddHandler go with their element: LayoutUpdated's was called after its element was gone, and a window it happened in was
+not drawn any more.
+
+A boxed TypeName has a string of its own, and an anchor of a ScrollViewer is held.
+diff --git a/dlls/windows.ui.xaml/animation.c b/dlls/windows.ui.xaml/animation.c
+index 68bcdc4..358e383 100644
+--- a/dlls/windows.ui.xaml/animation.c
++++ b/dlls/windows.ui.xaml/animation.c
+@@ -467,6 +467,7 @@ static void owner_completed( IInspectable *owner )
+ 
+     for (sb = storyboards; sb && sb->bag != owner; sb = sb->next);
+     if (!sb) return;
++    IInspectable_AddRef( owner );   /* a handler may drop the app's last reference to it */
+     sb->state = ClockState_Filling;
+     TRACE( "storyboard %p completed.\n", sb );
+     for (i = 0; i < sb->completed.count; i++)
+@@ -475,6 +476,7 @@ static void owner_completed( IInspectable *owner )
+         if (handler) IEventHandler_IInspectable_Invoke( handler, (IInspectable *)&sb->IStoryboard_iface, NULL );
+     }
+     for (i = 0; i < bag_get_item_count( sb->bag, L"Children" ); i++) anim_raise_completed( bag_get_item( sb->bag, L"Children", i ) );
++    IInspectable_Release( owner );
+ }
+ 
+ DEFINE_IINSPECTABLE_( storyboard_iface, IStoryboard, struct storyboard, impl_from_IStoryboard, IStoryboard_iface, impl->bag )
+diff --git a/dlls/windows.ui.xaml/box.c b/dlls/windows.ui.xaml/box.c
+index 0e2ec7e..1596587 100644
+--- a/dlls/windows.ui.xaml/box.c
++++ b/dlls/windows.ui.xaml/box.c
+@@ -71,6 +71,7 @@ struct value_box
+     GUID iid;
+     WCHAR *class_name;                 /* "Windows.Foundation.IReference`1<T>" */
+     UINT32 size;
++    BOOL type_name;                    /* a TypeName: it starts with a string, which is the box's own */
+     BYTE data[32];
+ };
+ 
+@@ -105,6 +106,7 @@ static ULONG WINAPI box_Release( IInspectable *iface )
+ 
+     if (!ref)
+     {
++        if (impl->type_name) WindowsDeleteString( ((TypeName *)impl->data)->Name );
+         free( impl->class_name );
+         free( impl );
+     }
+@@ -139,6 +141,8 @@ static HRESULT WINAPI box_get_Value( IInspectable *iface, void *value )
+ 
+     if (!value) return E_POINTER;
+     memcpy( value, impl->data, impl->size );
++    /* the caller deletes the string it gets */
++    if (impl->type_name) return WindowsDuplicateString( ((TypeName *)impl->data)->Name, &((TypeName *)value)->Name );
+     return S_OK;
+ }
+ 
+@@ -451,14 +455,14 @@ HRESULT box_thickness( const Thickness *value, IInspectable **out )
+                        sizeof(*value), out );
+ }
+ 
+-/* IReference<TypeName>: Windows types are Metadata, an app's own (.NET) types Custom. The name's string stays for
+- * the box's life (boxes copy the struct as it is). */
++/* IReference<TypeName>: Windows types are Metadata, an app's own (.NET) types Custom. */
+ HRESULT box_type_name( const WCHAR *full_name, IInspectable **out )
+ {
+     IXamlMetadataProvider *provider;
+     IXamlType *type = NULL;
+     TypeName value = {0};
+     HSTRING name;
++    HRESULT hr;
+ 
+     /* an app's type: as its metadata names it (.NET wants its assembly-qualified name), as Windows does */
+     if (wcsncmp( full_name, L"Windows.", 8 ) && (provider = app_metadata_provider()))
+@@ -480,8 +484,11 @@ HRESULT box_type_name( const WCHAR *full_name, IInspectable **out )
+         value.Kind = !wcsncmp( full_name, L"Windows.", 8 ) ? TypeKind_Metadata : TypeKind_Custom;
+     }
+     TRACE( "%s -> %s, kind %d.\n", debugstr_w(full_name), debugstr_hstring(value.Name), value.Kind );
+-    return box_create( "struct(Windows.UI.Xaml.Interop.TypeName;string;enum(Windows.UI.Xaml.Interop.TypeKind;i4))",
+-                       L"Windows.UI.Xaml.Interop.TypeName", &value, sizeof(value), out );
++    hr = box_create( "struct(Windows.UI.Xaml.Interop.TypeName;string;enum(Windows.UI.Xaml.Interop.TypeKind;i4))",
++                     L"Windows.UI.Xaml.Interop.TypeName", &value, sizeof(value), out );
++    if (SUCCEEDED(hr)) impl_from_IInspectable( *out )->type_name = TRUE;
++    else WindowsDeleteString( value.Name );
++    return hr;
+ }
+ 
+ HRESULT box_font_weight( const FontWeight *value, IInspectable **out )
+diff --git a/dlls/windows.ui.xaml/definitions.c b/dlls/windows.ui.xaml/definitions.c
+index 176d0cb..bf2188d 100644
+--- a/dlls/windows.ui.xaml/definitions.c
++++ b/dlls/windows.ui.xaml/definitions.c
+@@ -79,7 +79,11 @@ static HRESULT definition_query_interface( struct definition *def, REFIID iid, v
+ static ULONG definition_release( struct definition *def )
+ {
+     ULONG ref = InterlockedDecrement( &def->ref );
+-    if (!ref) free( def );
++    if (!ref)
++    {
++        dp_store_free( &def->IDependencyObject_iface );
++        free( def );
++    }
+     return ref;
+ }
+ 
+diff --git a/dlls/windows.ui.xaml/dialog.c b/dlls/windows.ui.xaml/dialog.c
+index ef91b86..ff8e247 100644
+--- a/dlls/windows.ui.xaml/dialog.c
++++ b/dlls/windows.ui.xaml/dialog.c
+@@ -938,6 +938,7 @@ static void dialog_close( struct dialog_state *dialog, ContentDialogResult resul
+         if (cancel || !dialog->open) return;
+     }
+     dialog->open = FALSE;
++    dialog->async = NULL;   /* a Closed handler may show the dialog again, with an operation of its own */
+     shown_dialog = NULL;
+     window_popup_hide( &dialog->layer->element );
+     free_layer( dialog );
+@@ -956,7 +957,6 @@ static void dialog_close( struct dialog_state *dialog, ContentDialogResult resul
+         args_release( args );
+     }
+     /* last: the app's await continues, and may show a dialog again */
+-    dialog->async = NULL;
+     if (async)
+     {
+         async->result = result;
+diff --git a/dlls/windows.ui.xaml/documents.c b/dlls/windows.ui.xaml/documents.c
+index 8a76010..0799546 100644
+--- a/dlls/windows.ui.xaml/documents.c
++++ b/dlls/windows.ui.xaml/documents.c
+@@ -260,7 +260,7 @@ static void link_open_uri( IInspectable *link );
+ /* Hyperlink.Click handlers, by the Hyperlink they were added to */
+ struct link_handler
+ {
+-    IInspectable *link;   /* its identity, not referenced: handlers are kept until removed */
++    IInspectable *link;   /* its identity, not referenced: its handlers go when it does */
+     IUnknown *handler;
+     INT64 token;
+ };
+@@ -519,6 +519,23 @@ HRESULT documents_query_hook( IInspectable *object, REFIID iid, void **out )
+ void documents_release_hook( IInspectable *object )
+ {
+     struct text_dependency **prev, *impl = NULL;
++    IUnknown *handler;
++    UINT32 i;
++
++    do   /* released outside the lock: that may run the app's code */
++    {
++        handler = NULL;
++        EnterCriticalSection( &links_cs );
++        for (i = 0; i < link_handler_count && !handler; i++)
++        {
++            if (link_handlers[i].link != object) continue;
++            handler = link_handlers[i].handler;
++            memmove( &link_handlers[i], &link_handlers[i + 1], (link_handler_count - i - 1) * sizeof(*link_handlers) );
++            link_handler_count--;
++        }
++        LeaveCriticalSection( &links_cs );
++        if (handler) IUnknown_Release( handler );
++    } while (handler);
+ 
+     EnterCriticalSection( &text_dependencies_cs );
+     for (prev = &text_dependencies; *prev; prev = &(*prev)->next)
+diff --git a/dlls/windows.ui.xaml/element.c b/dlls/windows.ui.xaml/element.c
+index dd5bf82..d69441e 100644
+--- a/dlls/windows.ui.xaml/element.c
++++ b/dlls/windows.ui.xaml/element.c
+@@ -344,6 +344,9 @@ static ULONG WINAPI inner_AddRef( IInspectable *iface )
+     return ref;
+ }
+ 
++static void added_handlers_free( IUIElement *iface );
++static void layout_updated_free( struct xaml_element *element );
++
+ static ULONG WINAPI inner_Release( IInspectable *iface )
+ {
+     struct xaml_element *impl = impl_from_inner( iface );
+@@ -354,6 +357,8 @@ static ULONG WINAPI inner_Release( IInspectable *iface )
+     if (!ref)
+     {
+         xaml_weak_source_free( &impl->weak );
++        if (impl->has_added_handlers) added_handlers_free( &impl->IUIElement_iface );
++        if (impl->has_layout_updated) layout_updated_free( impl );
+         element_ext_free( impl );
+         xaml_generated_free_tearoffs( impl->tearoffs );
+         element_events_free( impl );
+@@ -1336,9 +1341,25 @@ static HRESULT WINAPI uielement_AddHandler(IUIElement *iface, __x_ABI_CWindows_C
+     EnterCriticalSection( &added_handlers_cs );
+     list_add_tail( &added_handlers, &added->entry );
+     LeaveCriticalSection( &added_handlers_cs );
++    impl_from_IUIElement( iface )->has_added_handlers = TRUE;
+     return S_OK;
+ }
+ 
++/* the element goes: another one may get its address */
++static void added_handlers_free( IUIElement *iface )
++{
++    struct added_handler *added, *next;
++
++    EnterCriticalSection( &added_handlers_cs );
++    LIST_FOR_EACH_ENTRY_SAFE( added, next, &added_handlers, struct added_handler, entry )
++    {
++        if (added->element != iface) continue;
++        list_remove( &added->entry );
++        free( added );
++    }
++    LeaveCriticalSection( &added_handlers_cs );
++}
++
+ static HRESULT WINAPI uielement_RemoveHandler(IUIElement *iface, __x_ABI_CWindows_CUI_CXaml_CIRoutedEvent *routedEvent, IInspectable *handler)
+ {
+     struct routed_event *event = routed_event_from( routedEvent );
+@@ -1957,6 +1978,7 @@ static HRESULT WINAPI framework_element_remove_SizeChanged( IFrameworkElement *i
+ /* LayoutUpdated: raised, with no sender, after a layout pass that changed something, to every element's handlers */
+ struct layout_updated_handler
+ {
++    struct xaml_element *element;   /* not referenced: its handlers go when it does */
+     __FIEventHandler_1_IInspectable *handler;
+     INT64 token;
+     BOOL fresh;         /* not raised yet */
+@@ -1978,6 +2000,8 @@ static HRESULT WINAPI framework_element_add_LayoutUpdated(IFrameworkElement *ifa
+     __FIEventHandler_1_IInspectable_AddRef( (grow->handler = handler) );
+     grow->token = value->value = ++layout_updated_token;
+     grow->fresh = TRUE;
++    grow->element = impl_from_IFrameworkElement( iface );
++    grow->element->has_layout_updated = TRUE;
+     window_invalidate();
+     return S_OK;
+ }
+@@ -1998,6 +2022,22 @@ static HRESULT WINAPI framework_element_remove_LayoutUpdated(IFrameworkElement *
+     return S_OK;
+ }
+ 
++static void layout_updated_free( struct xaml_element *element )
++{
++    __FIEventHandler_1_IInspectable *handler;
++    UINT32 i;
++
++    for (i = 0; i < layout_updated_count; )
++    {
++        if (layout_updated[i].element != element) { i++; continue; }
++        handler = layout_updated[i].handler;
++        memmove( &layout_updated[i], &layout_updated[i + 1], (layout_updated_count - i - 1) * sizeof(*layout_updated) );
++        layout_updated_count--;
++        __FIEventHandler_1_IInspectable_Release( handler );
++        i = 0;   /* releasing it may run the app's code */
++    }
++}
++
+ static void raise_layout_updated( BOOL changed )
+ {
+     __FIEventHandler_1_IInspectable **handlers;
+diff --git a/dlls/windows.ui.xaml/image.c b/dlls/windows.ui.xaml/image.c
+index e707bf4..a4dff00 100644
+--- a/dlls/windows.ui.xaml/image.c
++++ b/dlls/windows.ui.xaml/image.c
+@@ -133,6 +133,14 @@ static HRESULT decode( struct bitmap_image *bitmap, IWICBitmapDecoder *decoder )
+     source = (IWICBitmapSource *)converter;
+     IWICBitmapSource_GetSize( source, &width, &height );
+     decode_size( bitmap->decode_width, bitmap->decode_height, width, height, &out_w, &out_h );
++    /* the size is the file's word: what doesn't fit in the 32-bit buffer sizes below must not be tried */
++    if (!width || !height || !out_w || !out_h || (UINT64)width * height > 0x40000000 / 4 ||
++        (UINT64)out_w * out_h > 0x40000000 / 4)
++    {
++        WARN( "can't decode a picture of %ux%u to %ux%u.\n", width, height, out_w, out_h );
++        hr = E_OUTOFMEMORY;
++        goto done;
++    }
+     if (out_w != width || out_h != height)
+     {
+         if (FAILED(hr = IWICImagingFactory_CreateBitmapScaler( factory, &scaler ))) goto done;
+@@ -404,6 +412,7 @@ static BOOL bitmap_realize( struct bitmap_image *bitmap )
+     tmp.decode_height = bitmap->height;
+     hr = decode( &tmp, decoder );
+     IWICBitmapDecoder_Release( decoder );
++    cache = NULL;
+     if (FAILED(hr) || !(cache = calloc( 1, sizeof(*cache) )) || !(cache->file = wcsdup( bitmap->file )))
+     {
+         WARN( "can't decode %s, hr %#lx.\n", debugstr_w(bitmap->file), hr );
+@@ -832,11 +841,36 @@ static void unlisten( IInspectable *sender )
+     }
+ }
+ 
++/* the handlers may set any Image's Source or drop an Image, which changes the list: the senders are collected first,
++ * and one that no longer shows the bitmap when its turn comes doesn't hear of it */
++static void raise_to_listeners( struct bitmap_image *bitmap, BOOL failed )
++{
++    struct image_listener *l;
++    IInspectable **senders;
++    UINT32 i, count = 0;
++
++    LIST_FOR_EACH_ENTRY( l, &listeners, struct image_listener, entry ) if (l->bitmap == bitmap) count++;
++    if (!count || !(senders = calloc( count, sizeof(*senders) ))) return;
++    count = 0;
++    LIST_FOR_EACH_ENTRY( l, &listeners, struct image_listener, entry )
++        if (l->bitmap == bitmap) IInspectable_AddRef( (senders[count++] = l->sender) );
++    for (i = 0; i < count; i++)
++    {
++        LIST_FOR_EACH_ENTRY( l, &listeners, struct image_listener, entry )
++        {
++            if (l->bitmap != bitmap || l->sender != senders[i]) continue;
++            raise_image_event( failed ? l->failed : l->opened, l->sender, failed, bitmap->error );
++            break;
++        }
++        IInspectable_Release( senders[i] );
++    }
++    free( senders );
++}
++
+ static void CALLBACK notify_proc( HWND hwnd, UINT msg, UINT_PTR id, DWORD time )
+ {
+     struct bitmap_image **list = pending;
+     UINT32 i, count = pending_count;
+-    struct image_listener *l, *next;
+ 
+     KillTimer( NULL, notify_timer );
+     notify_timer = 0;
+@@ -852,9 +886,7 @@ static void CALLBACK notify_proc( HWND hwnd, UINT msg, UINT_PTR id, DWORD time )
+         {
+             raise_image_event( failed ? &bitmap->failed : &bitmap->opened, (IInspectable *)&bitmap->IBitmapImage_iface,
+                                failed, bitmap->error );
+-            LIST_FOR_EACH_ENTRY_SAFE( l, next, &listeners, struct image_listener, entry )
+-                if (l->bitmap == bitmap)
+-                    raise_image_event( failed ? l->failed : l->opened, l->sender, failed, bitmap->error );
++            raise_to_listeners( bitmap, failed );
+         }
+         IBitmapImage_Release( &bitmap->IBitmapImage_iface );
+     }
+diff --git a/dlls/windows.ui.xaml/media.c b/dlls/windows.ui.xaml/media.c
+index 3cb7cdd..e8c1c5c 100644
+--- a/dlls/windows.ui.xaml/media.c
++++ b/dlls/windows.ui.xaml/media.c
+@@ -455,19 +455,20 @@ static HRESULT WINAPI prefix##_put_##name( Iface *iface, type value ) \
+ 
+ DEFINE_IINSPECTABLE( general_transform, IGeneralTransform, struct media, IInspectable_inner )
+ 
++static HRESULT media_create( enum media_kind kind, IInspectable **out );
++
+ static HRESULT WINAPI general_transform_get_Inverse( IGeneralTransform *iface, IGeneralTransform **value )
+ {
+-    struct media *impl = impl_from_IGeneralTransform( iface ), *inverse;
++    struct media *inverse;
++    IInspectable *object;
+     float m[6];
++    HRESULT hr;
+ 
+     *value = NULL;
+     transform_matrix( (IInspectable *)iface, m );
+     if (!matrix_invert( m, m )) return E_FAIL;
+-    if (!(inverse = calloc( 1, sizeof(*inverse) ))) return E_OUTOFMEMORY;
+-    *inverse = *impl;
+-    inverse->ref = 1;
+-    inverse->kind = MEDIA_MATRIX;
+-    inverse->stops = NULL;
++    if (FAILED(hr = media_create( MEDIA_MATRIX, &object ))) return hr;
++    inverse = CONTAINING_RECORD( object, struct media, IInspectable_inner );
+     inverse->matrix.M11 = m[0]; inverse->matrix.M12 = m[1]; inverse->matrix.M21 = m[2]; inverse->matrix.M22 = m[3];
+     inverse->matrix.OffsetX = m[4]; inverse->matrix.OffsetY = m[5];
+     *value = &inverse->IGeneralTransform_iface;
+diff --git a/dlls/windows.ui.xaml/menu.c b/dlls/windows.ui.xaml/menu.c
+index 185d9e6..c9cfa72 100644
+--- a/dlls/windows.ui.xaml/menu.c
++++ b/dlls/windows.ui.xaml/menu.c
+@@ -434,10 +434,14 @@ static void menu_pointer( struct xaml_element *element, UINT msg, float x, float
+         window_invalidate();
+         break;
+     case WM_LBUTTONUP:
+-        if (menu->pressed && row >= 0) menu_choose( menu, row );
++    {
++        BOOL pressed = menu->pressed;
++
+         menu->pressed = FALSE;
++        if (pressed && row >= 0) menu_choose( menu, row );   /* last: a Click handler may free the menu */
+         break;
+     }
++    }
+ }
+ 
+ static BOOL menu_focusable( struct xaml_element *element )
+diff --git a/dlls/windows.ui.xaml/private.h b/dlls/windows.ui.xaml/private.h
+index 37b41b3..bb62cf6 100644
+--- a/dlls/windows.ui.xaml/private.h
++++ b/dlls/windows.ui.xaml/private.h
+@@ -930,6 +930,7 @@ struct xaml_element
+     Visibility visibility;
+     BOOL deferred;                             /* x:Load="False": kept collapsed until realized */
+     Visibility deferred_visibility;            /* its own Visibility meanwhile */
++    BOOL has_added_handlers, has_layout_updated;        /* entries of its own in element.c's AddHandler and LayoutUpdated lists */
+     struct deferred_connections *deferred_connections;  /* the app's Connect calls for it and its content, made when realized */
+     double opacity;
+     boolean hit_test_visible;
+diff --git a/dlls/windows.ui.xaml/scroll.c b/dlls/windows.ui.xaml/scroll.c
+index 1c5717c..80a4832 100644
+--- a/dlls/windows.ui.xaml/scroll.c
++++ b/dlls/windows.ui.xaml/scroll.c
+@@ -63,7 +63,7 @@ struct scroll_state
+     IUIElement *top_left_header, *left_header, *top_header;
+     IUIElement **candidates;     /* RegisterAnchorCandidate's elements (referenced) */
+     UINT32 candidate_count, candidate_size;
+-    struct xaml_element *anchor; /* the one the view keeps in place, one of them */
++    struct xaml_element *anchor; /* the one the view keeps in place, one of them or AnchorRequested's (referenced) */
+     double anchor_x, anchor_y;   /* where it was in the content (so that scrolling doesn't count as moving) */
+ 
+     double h_offset, v_offset;
+@@ -304,6 +304,16 @@ static double rect_distance( double lo, double size, double point )
+     return 0;
+ }
+ 
++static void set_anchor( struct scroll_state *s, struct xaml_element *anchor )
++{
++    struct xaml_element *old = s->anchor;
++
++    if (anchor == old) return;
++    if (anchor) IUIElement_AddRef( &anchor->IUIElement_iface );
++    s->anchor = anchor;
++    if (old) IUIElement_Release( &old->IUIElement_iface );
++}
++
+ /* AnchorRequested: the handlers see the candidates (AnchorCandidates) and may name the anchor themselves; the element
+  * they name, or NULL */
+ static struct xaml_element *requested_anchor( struct scroll_state *s )
+@@ -359,7 +369,7 @@ static void choose_anchor( struct scroll_state *s, const struct layout_rect *vie
+ 
+     if ((found = requested_anchor( s )))
+     {
+-        s->anchor = found;
++        set_anchor( s, found );
+         s->anchor_x = found->bounds.x - view->x + arranged_h;
+         s->anchor_y = found->bounds.y - view->y + arranged_v;
+         return;
+@@ -382,7 +392,7 @@ static void choose_anchor( struct scroll_state *s, const struct layout_rect *vie
+             s->anchor_y = y;
+         }
+     }
+-    s->anchor = found;
++    set_anchor( s, found );
+ }
+ 
+ /* the view is scrolled to (h, v): the anchor is the candidate there now */
+@@ -1108,7 +1118,7 @@ static HRESULT WINAPI anchor_provider_UnregisterAnchorCandidate( IScrollAnchorPr
+     for (i = 0; i < s->candidate_count; i++)
+     {
+         if (s->candidates[i] != element) continue;
+-        if (s->anchor == element_from_object( (IInspectable *)element )) s->anchor = NULL;
++        if (s->anchor == element_from_object( (IInspectable *)element )) set_anchor( s, NULL );
+         memmove( &s->candidates[i], &s->candidates[i + 1], (s->candidate_count - i - 1) * sizeof(*s->candidates) );
+         s->candidate_count--;
+         IUIElement_Release( element );
+@@ -1190,6 +1200,7 @@ void scroll_destroy( struct button *impl )
+     if (s->top_left_header) IUIElement_Release( s->top_left_header );
+     if (s->left_header) IUIElement_Release( s->left_header );
+     if (s->top_header) IUIElement_Release( s->top_header );
++    set_anchor( s, NULL );
+     while (s->candidate_count) IUIElement_Release( s->candidates[--s->candidate_count] );
+     free( s->candidates );
+     free( s );
+diff --git a/dlls/windows.ui.xaml/webview.c b/dlls/windows.ui.xaml/webview.c
+index 20a5082..e117f2a 100644
+--- a/dlls/windows.ui.xaml/webview.c
++++ b/dlls/windows.ui.xaml/webview.c
+@@ -322,7 +322,7 @@ static void raise_load_completed( struct webview *impl, IUriRuntimeClass *uri )
+     }
+ }
+ 
+-static void web_callback( void *context, enum uwpweb_event event, struct uwpweb_event_args *a )
++static void handle_web_event( void *context, enum uwpweb_event event, struct uwpweb_event_args *a )
+ {
+     struct webview *impl = context;
+     struct webview_args *args;
+@@ -437,6 +437,15 @@ static void web_callback( void *context, enum uwpweb_event event, struct uwpweb_
+     }
+ }
+ 
++static void web_callback( void *context, enum uwpweb_event event, struct uwpweb_event_args *a )
++{
++    IInspectable *outer = ((struct webview *)context)->element.outer;
++
++    IInspectable_AddRef( outer );   /* a handler may drop the app's last reference to the view */
++    handle_web_event( context, event, a );
++    IInspectable_Release( outer );
++}
++
+ /* ---- NavigateToLocalStreamUri: the app's IUriToStreamResolver answers ms-local-stream: ---- */
+ 
+ /* waits for an operation, running the thread's messages: the resolver's work may need this thread */
+diff --git a/dlls/windows.ui.xaml/xbf.c b/dlls/windows.ui.xaml/xbf.c
+index 1941d7e..12293cc 100644
+--- a/dlls/windows.ui.xaml/xbf.c
++++ b/dlls/windows.ui.xaml/xbf.c
+@@ -534,6 +534,7 @@ HRESULT xbf_parse( BYTE *data, SIZE_T size, struct xbf **out )
+     for (i = 0; i < count; i++) xbf->xmlns[i] = read_u32( &r );
+ 
+     /* node streams */
++    if (metadata_size > data + size - metadata) goto bad;
+     r.p = metadata + metadata_size;
+     if (xbf->major == 1)
+     {
+@@ -550,12 +551,14 @@ HRESULT xbf_parse( BYTE *data, SIZE_T size, struct xbf **out )
+     if (r.error || count > size / 8 || !(xbf->streams = calloc( max( 1, count ), sizeof(*xbf->streams) ))) goto bad;
+     xbf->stream_count = count;
+     {
+-        const BYTE *table = r.p, *base = table + count * 8;
++        const BYTE *table = r.p, *base;
++        if (count > (SIZE_T)(data + size - table) / 8) goto bad;
++        base = table + count * 8;
+         for (i = 0; i < count; i++)
+         {
+             memcpy( &a, table + i * 8, 4 );       /* node stream offset */
+             memcpy( &b, table + i * 8 + 4, 4 );   /* line stream offset = end of the node stream */
+-            if (table + count * 8 > data + size || a > b || base + b > data + size) goto bad;
++            if (a > b || b > data + size - base) goto bad;
+             xbf->streams[i].start = base + a;
+             xbf->streams[i].end = base + b;
+         }
+@@ -917,6 +920,7 @@ static void read_conditional_keys( struct reader *r, struct conditional_key **ke
+         if (hashed) read_u64( r );
+         k->implicit = implicit;
+         k->count = read_7bit( r );
++        k->tokens = NULL;
+         if (k->count > 256 || !(k->tokens = calloc( max( 1, k->count ), sizeof(*k->tokens) ))) { r->error = TRUE; k->count = 0; }
+         for (j = 0; j < k->count && !r->error; j++) k->tokens[j] = read_7bit( r );
+         (*count)++;
+@@ -7655,7 +7659,9 @@ static WCHAR *xml_decode( const WCHAR *str, SIZE_T len )
+         {
+             WCHAR *stop;
+             c = str[1] == 'x' ? wcstoul( str + 2, &stop, 16 ) : wcstoul( str + 1, &stop, 10 );
+-            if (stop < end && *stop == ';') str = stop + 1;
++            if (stop >= end || *stop != ';') { *d++ = '&'; continue; }  /* unfinished: stays as text */
++            str = stop + 1;
++            if (c > 0x10ffff) c = 0xfffd;
+             if (c >= 0x10000) { c -= 0x10000; *d++ = 0xd800 | (c >> 10); *d++ = 0xdc00 | (c & 0x3ff); }
+             else *d++ = c;
+             continue;

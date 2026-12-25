@@ -1,0 +1,267 @@
+Subject: windows.ui.xaml: Elements out of the window are freed when nothing holds them.
+
+An element whose visual states change a property of its own, one that another binds to by ElementName, and one that
+ElementCompositionPreview gave a visual held a reference to themselves, and stayed with their children, pictures and
+handlers for as long as the app ran.
+
+A binding holds its source weakly when the target is in the source's tree, an applied value does not hold the element
+that owns it, and the visuals are found by element without holding it.
+diff --git a/dlls/windows.ui.xaml/binding.c b/dlls/windows.ui.xaml/binding.c
+index 86a3d09..0d94d9b 100644
+--- a/dlls/windows.ui.xaml/binding.c
++++ b/dlls/windows.ui.xaml/binding.c
+@@ -63,7 +63,8 @@ struct data_binding
+     BOOL self;                         /* {RelativeSource Self}: the target is the source */
+     BOOL templated;                    /* {RelativeSource TemplatedParent}: the control whose template made the target */
+     IWeakReference *templated_parent;  /* that control, when the template instantiation said which */
+-    IInspectable *leaf;                /* holds the last path member; referenced */
++    IInspectable *leaf;                /* holds the last path member; referenced, unless it is an element: */
++    BOOL leaf_weak;                    /* that may be the target itself or an ancestor, which would never go; cleared as it does */
+     WCHAR leaf_member[96];
+     INotifyPropertyChanged *notify;    /* the leaf's, while subscribed */
+     EventRegistrationToken token;
+@@ -224,8 +225,9 @@ static void unsubscribe( struct data_binding *b )
+         INotifyPropertyChanged_Release( b->notify );
+         b->notify = NULL;
+     }
+-    if (b->leaf) IInspectable_Release( b->leaf );
++    if (b->leaf && !b->leaf_weak) IInspectable_Release( b->leaf );
+     b->leaf = NULL;
++    b->leaf_weak = FALSE;
+     b->source_element = NULL;
+ }
+ 
+@@ -1320,7 +1322,7 @@ static IInspectable *context_binding_source( struct data_binding *b )
+ 
+ static void evaluate( struct data_binding *b )
+ {
+-    IInspectable *source, *object, *next, *value = NULL, *converted, *owned = NULL;
++    IInspectable *source, *object, *next, *value = NULL, *converted, *owned = NULL, *held = NULL;
+     WCHAR segment[96];
+     const WCHAR *p, *dot;
+     struct xaml_element *element;
+@@ -1378,7 +1380,12 @@ static void evaluate( struct data_binding *b )
+         lstrcpynW( b->leaf_member, p, ARRAY_SIZE(b->leaf_member) );
+         b->leaf = object;
+         value = read_member( object, p, &found );
+-        if ((element = element_from_object( object ))) b->source_element = element;
++        if ((element = element_from_object( object )))
++        {
++            b->source_element = element;
++            b->leaf_weak = TRUE;
++            held = object;
++        }
+         else if (SUCCEEDED(IInspectable_QueryInterface( object, &IID_INotifyPropertyChanged, (void **)&b->notify )) &&
+                  FAILED(INotifyPropertyChanged_add_PropertyChanged( b->notify, &b->IPropertyChangedEventHandler_iface, &b->token )))
+         {
+@@ -1389,11 +1396,13 @@ static void evaluate( struct data_binding *b )
+     if (!found)
+     {
+         if (value) IInspectable_Release( value );
++        if (held) IInspectable_Release( held );
+         set_fallback( b, L"FallbackValue" );
+         return;
+     }
+     TRACE( "%s from %s%s of %p (%s): %p.\n", debugstr_w(b->property), debugstr_w(b->element_name), debugstr_w(b->path),
+            object, element_from_object( object ) ? debugstr_w(element_from_object( object )->class_name) : "-", value );
++    if (held) IInspectable_Release( held );
+     converted = convert( b, value, FALSE );
+     if (value) IInspectable_Release( value );
+     TRACE( "%p: %s.%s = %p.\n", b, debugstr_w(b->target->class_name), debugstr_w(b->property), converted );
+@@ -1580,6 +1589,21 @@ void element_bindings_refresh( struct xaml_element *element )
+     }
+ }
+ 
++/* the element is going: bindings that read it let go of it, before anything of it is freed */
++void binding_source_gone( struct xaml_element *element )
++{
++    struct data_binding *b;
++
++    for (b = bindings; b; b = b->next)
++    {
++        if (b->source_element != element) continue;
++        b->source_element = NULL;
++        if (!b->leaf_weak) continue;
++        b->leaf = NULL;
++        b->leaf_weak = FALSE;
++    }
++}
++
+ void binding_detach_element( struct xaml_element *element )
+ {
+     struct data_binding **p = &bindings, *b;
+diff --git a/dlls/windows.ui.xaml/composition_preview.c b/dlls/windows.ui.xaml/composition_preview.c
+index 65612d4..e1d9bf6 100644
+--- a/dlls/windows.ui.xaml/composition_preview.c
++++ b/dlls/windows.ui.xaml/composition_preview.c
+@@ -56,7 +56,8 @@ static const GUID IID_IElementCompositionPreviewStatics3_local = {0x843bc4c3,0xc
+ struct element_composition
+ {
+     struct list entry;
+-    IUnknown *identity;     /* the element (referenced: its visual lives as long) */
++    struct xaml_element *element;   /* not referenced: the entry goes with it */
++    IUnknown *identity;             /* what isn't one of our elements, referenced */
+     IInspectable *visual, *child, *show, *hide, *pointer_set, *scroll_set;
+     boolean translation;
+ };
+@@ -107,9 +108,21 @@ HRESULT xaml_get_compositor( void **out )
+ /* the element's entry, made when asked for */
+ static struct element_composition *element_entry( IInspectable *element )
+ {
++    struct xaml_element *xe = element_from_object( element );
+     struct element_composition *entry;
+     IUnknown *identity;
+ 
++    if (xe)
++    {
++        if (xe->comp_entry)
++            LIST_FOR_EACH_ENTRY( entry, &elements, struct element_composition, entry )
++                if (entry->element == xe) return entry;
++        if (!(entry = calloc( 1, sizeof(*entry) ))) return NULL;
++        entry->element = xe;
++        xe->comp_entry = TRUE;
++        list_add_tail( &elements, &entry->entry );
++        return entry;
++    }
+     if (!element || FAILED(IInspectable_QueryInterface( element, &IID_IUnknown, (void **)&identity ))) return NULL;
+     LIST_FOR_EACH_ENTRY( entry, &elements, struct element_composition, entry )
+     {
+@@ -127,6 +140,30 @@ static struct element_composition *element_entry( IInspectable *element )
+     return entry;
+ }
+ 
++/* the element goes: a visual the app still holds lives on by its own references */
++void composition_preview_free( struct xaml_element *element )
++{
++    struct element_composition *entry, *found = NULL;
++
++    EnterCriticalSection( &preview_cs );
++    LIST_FOR_EACH_ENTRY( entry, &elements, struct element_composition, entry )
++    {
++        if (entry->element != element) continue;
++        list_remove( &entry->entry );
++        found = entry;
++        break;
++    }
++    LeaveCriticalSection( &preview_cs );
++    if (!found) return;
++    if (found->visual) IInspectable_Release( found->visual );
++    if (found->child) IInspectable_Release( found->child );
++    if (found->show) IInspectable_Release( found->show );
++    if (found->hide) IInspectable_Release( found->hide );
++    if (found->pointer_set) IInspectable_Release( found->pointer_set );
++    if (found->scroll_set) IInspectable_Release( found->scroll_set );
++    free( found );
++}
++
+ static HRESULT property_set_create( IInspectable **out )
+ {
+     void *comp = get_compositor();
+diff --git a/dlls/windows.ui.xaml/element.c b/dlls/windows.ui.xaml/element.c
+index 1e84339..00060e3 100644
+--- a/dlls/windows.ui.xaml/element.c
++++ b/dlls/windows.ui.xaml/element.c
+@@ -357,6 +357,8 @@ static ULONG WINAPI inner_Release( IInspectable *iface )
+     if (!ref)
+     {
+         xaml_weak_source_free( &impl->weak );
++        binding_source_gone( impl );
++        if (impl->comp_entry) composition_preview_free( impl );
+         if (impl->has_added_handlers) added_handlers_free( &impl->IUIElement_iface );
+         if (impl->has_layout_updated) layout_updated_free( impl );
+         element_ext_free( impl );
+diff --git a/dlls/windows.ui.xaml/private.h b/dlls/windows.ui.xaml/private.h
+index 3f001fb..87c7c5b 100644
+--- a/dlls/windows.ui.xaml/private.h
++++ b/dlls/windows.ui.xaml/private.h
+@@ -651,6 +651,8 @@ BOOL state_trigger_has_name( IInspectable *object, const WCHAR *name );
+ void state_triggers_update( struct xaml_element *element, float width, float height, UINT32 depth );
+ RelativeSourceMode binding_relative_source( IInspectable *binding );
+ void binding_detach_element( struct xaml_element *element );
++void binding_source_gone( struct xaml_element *element );   /* first of all as it is freed */
++void composition_preview_free( struct xaml_element *element );
+ void element_bindings_refresh( struct xaml_element *element );
+ void template_root_set_item( IInspectable *root, IInspectable *item );
+ void element_property_changed( IInspectable *object, const WCHAR *property );
+@@ -960,6 +962,7 @@ struct xaml_element
+     struct theme_ref *theme_refs;             /* {ThemeResource} values set on the element (xbf.c) */
+     UINT32 theme_ref_count;
+     IInspectable *data_context;               /* FrameworkElement.DataContext, or NULL to inherit */
++    BOOL comp_entry;                          /* composition_preview.c has an entry for it */
+     BOOL comp_visual;                         /* an app has its composition visual (composition_preview.c) */
+     IInspectable *template_item;              /* a data template's root that binds its own DataContext: the item the
+                                                * template shows, which that binding reads; referenced */
+diff --git a/dlls/windows.ui.xaml/xbf.c b/dlls/windows.ui.xaml/xbf.c
+index 12293cc..24ecc2e 100644
+--- a/dlls/windows.ui.xaml/xbf.c
++++ b/dlls/windows.ui.xaml/xbf.c
+@@ -9906,6 +9906,7 @@ struct applied_value
+ {
+     IInspectable *group;      /* the visual state group that changed it */
+     IInspectable *target;
++    BOOL owner;               /* the target owns the instance: not referenced, it would never go */
+     struct xprop prop;
+     struct xvalue old;
+ };
+@@ -9913,6 +9914,7 @@ struct applied_value
+ struct template_instance
+ {
+     IInspectable *root;
++    BOOL root_is_owner;               /* the element's own visual states: root is templated_parent */
+     IInspectable *templated_parent;   /* not referenced: it owns the instance */
+     struct binding *bindings;
+     UINT32 binding_count;
+@@ -10020,12 +10022,12 @@ void template_free( struct template_instance *instance )
+     if (!instance) return;
+     for (i = 0; i < instance->applied_count; i++)
+     {
+-        IInspectable_Release( instance->applied[i].target );
++        if (!instance->applied[i].owner) IInspectable_Release( instance->applied[i].target );
+         xvalue_clear( &instance->applied[i].old );
+     }
+     for (i = 0; i < instance->name_count; i++) IInspectable_Release( instance->names[i].object );
+     for (i = 0; i < instance->binding_count; i++) IInspectable_Release( instance->bindings[i].target );
+-    if (instance->root) IInspectable_Release( instance->root );
++    if (instance->root && !instance->root_is_owner) IInspectable_Release( instance->root );
+     free( instance->bindings );
+     free( instance->applied );
+     free( instance->names );
+@@ -10240,7 +10242,9 @@ static void state_record_owner( struct template_instance *instance, IInspectable
+         {
+             applied->group = group;
+             applied->target = target;
+-            IInspectable_AddRef( target );
++            applied->owner = element && instance->templated_parent &&
++                             element == element_from_object( instance->templated_parent );
++            if (!applied->owner) IInspectable_AddRef( target );
+             applied->prop = prop;
+             instance->applied_count++;
+         }
+@@ -10573,7 +10577,8 @@ BOOL element_go_to_state( struct xaml_element *control, const WCHAR *state )
+         {
+             if (!(control->state_instance = calloc( 1, sizeof(*control->state_instance) ))) return FALSE;
+             control->state_instance->root = root->outer;
+-            IInspectable_AddRef( root->outer );
++            if (root == control) control->state_instance->root_is_owner = TRUE;
++            else IInspectable_AddRef( root->outer );
+             control->state_instance->templated_parent = control->outer;
+         }
+         instance = control->state_instance;
+@@ -10603,7 +10608,7 @@ static void group_apply_state( struct template_instance *instance, struct bag *g
+         if (a->group != &group->IInspectable_iface) continue;
+         set_property( NULL, a->target, &a->prop, &a->old, SET_STATE );
+         binding_override( a->target, a->prop.name, FALSE );
+-        IInspectable_Release( a->target );
++        if (!a->owner) IInspectable_Release( a->target );
+         xvalue_clear( &a->old );
+         memmove( a, a + 1, (instance->applied + instance->applied_count - a - 1) * sizeof(*a) );
+         instance->applied_count--;
+@@ -10748,7 +10753,7 @@ static void group_update_triggers( struct xaml_element *element, struct bag *gro
+     {
+         if (!(element->state_instance = calloc( 1, sizeof(*element->state_instance) ))) return;
+         element->state_instance->root = element->outer;
+-        IInspectable_AddRef( element->outer );
++        element->state_instance->root_is_owner = TRUE;
+         element->state_instance->templated_parent = element->outer;
+     }
+     v.object = best ? &best->IInspectable_iface : NULL;
