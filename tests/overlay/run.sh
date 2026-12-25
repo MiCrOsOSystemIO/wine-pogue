@@ -11,7 +11,7 @@ EXES="$BUILD/tests/overlay"
 TMP="${1:-$(mktemp -d)}"
 mkdir -p "$TMP"
 export WINEPREFIX="$TMP/prefix" WINEARCH=win64 PATH="$WINE_ROOT/bin:$PATH"
-export WINEDLLOVERRIDES="mscoree,mshtml=d" WINEDEBUG="${WINEDEBUG:--all}"
+export WINEDLLOVERRIDES="mscoree,mshtml,winemenubuilder.exe=d" WINEDEBUG="${WINEDEBUG:--all}"
 [ -d "$WINEPREFIX" ] || { info "Creating a test prefix in $WINEPREFIX"; wineboot -i >/dev/null 2>&1; wineserver -w; }
 cd "$EXES" || exit 1
 RC=0
