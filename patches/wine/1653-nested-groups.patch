@@ -1,0 +1,87 @@
+Subject: dplayx: A group that goes leaves the groups it was added to.
+
+The parent's list kept an entry for it, now that groups are linked where they belong.
+
+diff --git a/dlls/dplayx/dplay.c b/dlls/dplayx/dplay.c
+--- a/dlls/dplayx/dplay.c
++++ b/dlls/dplayx/dplay.c
+@@ -3123,7 +3123,7 @@
+ {
+   lpGroupData lpGData;
+   lpPlayerList plist, nextPlayer;
+-  lpGroupList glist, nextGroup;
++  lpGroupList glist, nextGroup, link;
+   DPRGOPContext context;
+ 
+   FIXME( "(%p)->(%p,0x%08lx,%u): semi stub\n",
+@@ -3161,6 +3161,15 @@
+   if( ( idGroup != DPID_SYSTEM_GROUP ) && ( lpGData->parent != DPID_SYSTEM_GROUP ) )
+     IDirectPlayX_DeleteGroupFromGroup( &This->IDirectPlay4_iface, lpGData->parent, idGroup );
+ 
++  /* and from the groups it was added to */
++  for( glist = DPQ_FIRST( This->dp2->lpSysGroup->groups ); glist; glist = DPQ_NEXT( glist->groups ) )
++  {
++    DPQ_REMOVE_ENTRY( glist->lpGData->groups, groups, lpGData, ==, lpGData, link );
++    if( !link ) continue;
++    lpGData->uRef--;
++    free( link );
++  }
++
+   /* Now delete this group data and list from the system group */
+   DP_DeleteGroup( This, idGroup );
+ 
+diff --git a/dlls/dplayx/tests/session.c b/dlls/dplayx/tests/session.c
+--- a/dlls/dplayx/tests/session.c
++++ b/dlls/dplayx/tests/session.c
+@@ -78,6 +78,12 @@
+     IDirectPlayLobby_Release(pDPL);
+ }
+ 
++static BOOL CALLBACK count_groups( DPID id, DWORD type, const DPNAME *name, DWORD flags, void *context )
++{
++    ++*(DWORD *)context;
++    return TRUE;
++}
++
+ /* a session of our own with two players: what they and their groups leave behind */
+ static void test_hosted_session(void)
+ {
+@@ -85,10 +91,10 @@
+     DPNAME names[2] = { { sizeof(DPNAME) }, { sizeof(DPNAME) } };
+     DPSESSIONDESC2 desc = { sizeof(desc) };
+     DPMSG_DESTROYPLAYERORGROUP *destroyed = (DPMSG_DESTROYPLAYERORGROUP *)message;
+-    DPID players[2], group, from, to;
++    DPID players[2], group, child, from, to;
+     IDirectPlay4A *dp;
+     BOOL found = FALSE;
+-    DWORD size;
++    DWORD size, count;
+     HRESULT hr;
+ 
+     hr = CoCreateInstance( &CLSID_DirectPlay, NULL, CLSCTX_ALL, &IID_IDirectPlay4A, (void **)&dp );
+@@ -153,6 +159,25 @@
+     ok( hr == DP_OK, "got %#lx.\n", hr );
+     hr = IDirectPlayX_DestroyGroup( dp, group );
+     ok( hr == DP_OK, "got %#lx.\n", hr );
++
++    /* a group in another one, which goes first */
++    hr = IDirectPlayX_CreateGroup( dp, &group, NULL, NULL, 0, 0 );
++    ok( hr == DP_OK, "got %#lx.\n", hr );
++    hr = IDirectPlayX_CreateGroup( dp, &child, NULL, NULL, 0, 0 );
++    ok( hr == DP_OK, "got %#lx.\n", hr );
++    hr = IDirectPlayX_AddGroupToGroup( dp, group, child );
++    ok( hr == DP_OK, "got %#lx.\n", hr );
++    count = 0;
++    IDirectPlayX_EnumGroupsInGroup( dp, group, NULL, count_groups, &count, 0 );
++    ok( count == 1, "got %lu groups.\n", count );
++    hr = IDirectPlayX_DestroyGroup( dp, child );
++    ok( hr == DP_OK, "got %#lx.\n", hr );
++    count = 0;
++    IDirectPlayX_EnumGroupsInGroup( dp, group, NULL, count_groups, &count, 0 );
++    ok( !count, "got %lu groups.\n", count );
++    hr = IDirectPlayX_DestroyGroup( dp, group );
++    ok( hr == DP_OK, "got %#lx.\n", hr );
++
+     hr = IDirectPlayX_DestroyPlayer( dp, players[1] );
+     ok( hr == DP_OK, "got %#lx.\n", hr );
+ 
