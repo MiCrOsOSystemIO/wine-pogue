@@ -1,0 +1,1216 @@
+Subject: windows.ui.xaml: Translation, Scale, Rotation and the transitions between them, and XamlRoot.
+
+An element's Translation, Rotation, Scale, CenterPoint, RotationAxis and TransformMatrix were refused or kept without
+being drawn. The element is drawn and hit with them, in markup and styles too. With a TranslationTransition,
+RotationTransition, ScaleTransition or OpacityTransition the element goes from the old value to the new one in the
+transition's Duration.
+
+XamlRoot tells the window's Content, Size, RasterizationScale and visibility and raises Changed; ActualOffset and
+ActualSize are the layout's. An element outside the window has none of them yet.
+
+RenderTransform, Transitions and Triggers are there to use when nothing was set, as an app expects that adds to them.
+Opacity is kept as it was set and limited only when drawn.
+diff --git a/dlls/windows.ui.xaml/Makefile.in b/dlls/windows.ui.xaml/Makefile.in
+index be252c2..81920e3 100644
+--- a/dlls/windows.ui.xaml/Makefile.in
++++ b/dlls/windows.ui.xaml/Makefile.in
+@@ -49,6 +49,7 @@ SOURCES = \
+ 	generic_gen.c \
+ 	gestures.c \
+ 	font_family.c \
++	facade.c \
+ 	focus.c \
+ 	helpers.c \
+ 	hyperlink.c \
+diff --git a/dlls/windows.ui.xaml/element.c b/dlls/windows.ui.xaml/element.c
+index c4957ff..30d7edf 100644
+--- a/dlls/windows.ui.xaml/element.c
++++ b/dlls/windows.ui.xaml/element.c
+@@ -586,7 +586,8 @@ static HRESULT WINAPI uielement_put_Opacity( IUIElement *iface, DOUBLE value )
+     struct xaml_element *impl = impl_from_IUIElement( iface );
+ 
+     TRACE( "iface %p, value %f.\n", iface, value );
+-    impl->opacity = min( 1.0, max( 0.0, value ) );
++    element_opacity_changes( impl, value );
++    impl->opacity = value;   /* kept as it is; drawn as 0 to 1 */
+     element_property_changed_later( impl->outer, L"Opacity" );
+     window_invalidate_render();
+     return S_OK;
+@@ -652,9 +653,17 @@ DP_SETTER( uielement_put_Clip, IUIElement, __x_ABI_CWindows_CUI_CXaml_CMedia_CIR
+ static HRESULT WINAPI uielement_get_RenderTransform(IUIElement *iface, __x_ABI_CWindows_CUI_CXaml_CMedia_CITransform **value)
+ {
+     IInspectable *transform = impl_from_IUIElement( iface )->render_transform;
++    IInspectable *identity;
++    HRESULT hr;
++
++    if (!value) return E_POINTER;
+     *value = NULL;
+-    if (transform) IInspectable_QueryInterface( transform, &IID_ITransform, (void **)value );
+-    return S_OK;
++    if (transform) return IInspectable_QueryInterface( transform, &IID_ITransform, (void **)value );
++    /* none: an identity transform, which isn't kept */
++    if (FAILED(hr = IActivationFactory_ActivateInstance( matrix_transform_factory, &identity ))) return hr;
++    hr = IInspectable_QueryInterface( identity, &IID_ITransform, (void **)value );
++    IInspectable_Release( identity );
++    return hr;
+ }
+ 
+ static HRESULT WINAPI uielement_put_RenderTransform(IUIElement *iface, __x_ABI_CWindows_CUI_CXaml_CMedia_CITransform *value)
+@@ -1707,10 +1716,13 @@ static HRESULT WINAPI framework_element_get_Parent( IFrameworkElement *iface, ID
+ 
+ static HRESULT WINAPI framework_element_get_Triggers(IFrameworkElement *iface, __FIVector_1_Windows__CUI__CXaml__CTriggerBase **value)
+ {
+-    TRACE( "iface %p: default.\n", iface );
++    IInspectable *triggers;
++
++    TRACE( "iface %p.\n", iface );
+     if (!value) return E_POINTER;
+-    memset( value, 0, sizeof(*value) );
+-    return S_OK;
++    *value = NULL;
++    if (!(triggers = element_triggers( impl_from_IFrameworkElement( iface ) ))) return E_OUTOFMEMORY;
++    return IInspectable_QueryInterface( triggers, &IID___FIVector_1_Windows__CUI__CXaml__CTriggerBase, (void **)value );
+ }
+ 
+ static HRESULT WINAPI framework_element_get_Resources(IFrameworkElement *iface, __x_ABI_CWindows_CUI_CXaml_CIResourceDictionary **value)
+@@ -3180,7 +3192,7 @@ void element_arrange( struct xaml_element *element, struct layout_context *ctx,
+ /* group opacity: draw the subtree over a copy of what is under it, then blend that copy back at the opacity */
+ static void render_with_opacity( struct xaml_element *element, struct layout_context *ctx )
+ {
+-    BLENDFUNCTION blend = { AC_SRC_OVER, 0, (BYTE)(element->opacity * 255 + 0.5), 0 };
++    BLENDFUNCTION blend = { AC_SRC_OVER, 0, (BYTE)(min( 1.0, max( 0.0, element->opacity ) ) * 255 + 0.5), 0 };
+     HDC target = ctx->hdc, mem;
+     struct xaml_element *saved;
+     HBITMAP bitmap, old;
+@@ -3326,16 +3338,26 @@ static void project_point( const double *m, double x, double y, float *out_x, fl
+ 
+ /* the element's projection as an affine transform in window coordinates: the 3D mapping is fitted around the
+  * element's middle, which is exact without perspective; FALSE if it has none */
++static void element_fit_matrix( struct xaml_element *element, const double *m, float *out );
++
+ static BOOL element_projection( struct xaml_element *element, float *out )
+ {
+     struct bag_entry *e = element_bag_find( element, BAG_PROJECTION );
+-    float x0, y0, x1, y1, x2, y2, cx = element->bounds.width / 2, cy = element->bounds.height / 2;
+     double m[16];
+ 
+     if (!e || !e->p) return FALSE;
+     if (!projection_matrix( (IInspectable *)e->p, m ) &&
+         !plane_projection_matrix( (IInspectable *)e->p, element->bounds.width, element->bounds.height, m ))
+         return FALSE;
++    element_fit_matrix( element, m, out );
++    return TRUE;
++}
++
++/* a 3D mapping of the element's own coordinates, as the affine transform nearest it in window coordinates */
++static void element_fit_matrix( struct xaml_element *element, const double *m, float *out )
++{
++    float x0, y0, x1, y1, x2, y2, cx = element->bounds.width / 2, cy = element->bounds.height / 2;
++
+     project_point( m, cx, cy, &x0, &y0 );
+     project_point( m, cx + 100, cy, &x1, &y1 );
+     project_point( m, cx, cy + 100, &x2, &y2 );
+@@ -3346,7 +3368,6 @@ static BOOL element_projection( struct xaml_element *element, float *out )
+     /* local (x, y) = window - bounds origin; the result is local again */
+     out[4] = x0 - (out[0] * cx + out[2] * cy) + element->bounds.x - (out[0] * element->bounds.x + out[2] * element->bounds.y);
+     out[5] = y0 - (out[1] * cx + out[3] * cy) + element->bounds.y - (out[1] * element->bounds.x + out[3] * element->bounds.y);
+-    return TRUE;
+ }
+ 
+ /* the element's RenderTransform about its RenderTransformOrigin, then a Viewbox's scale of it, in window
+@@ -3356,8 +3377,16 @@ static BOOL element_matrix_2d( struct xaml_element *element, float *m );
+ static BOOL element_matrix( struct xaml_element *element, float *m )
+ {
+     float p[6];
++    double facade[16];
+     BOOL has = element_matrix_2d( element, m );
+ 
++    if (element->facade && element_facade_matrix( element, facade ))
++    {
++        element_fit_matrix( element, facade, p );
++        if (has) matrix_multiply( m, p, m );
++        else memcpy( m, p, sizeof(p) );
++        has = TRUE;
++    }
+     if (!element->bag_count || !element_projection( element, p )) return has;
+     if (has) matrix_multiply( m, p, m );
+     else memcpy( m, p, sizeof(p) );
+@@ -3490,7 +3519,7 @@ void element_render( struct xaml_element *element, struct layout_context *ctx )
+     void *saved_rt;
+     Rect r;
+ 
+-    float opacity = element->opacity, entering_dx = 0, entering_dy = 0, entering_alpha = 1, visual_alpha = 1, visual_m[6];
++    float opacity = min( 1.0f, max( 0.0f, element_drawn_opacity( element ) )), entering_dx = 0, entering_dy = 0, entering_alpha = 1, visual_alpha = 1, visual_m[6];
+     BOOL entering = element->transition_start && transitions_render_state( element, &entering_alpha, &entering_dx, &entering_dy );
+     BOOL visual_transform = element->comp_visual && element_visual_render_state( element, &visual_alpha, visual_m );
+ 
+diff --git a/dlls/windows.ui.xaml/element_ext.c b/dlls/windows.ui.xaml/element_ext.c
+index c66c756..cd76862 100644
+--- a/dlls/windows.ui.xaml/element_ext.c
++++ b/dlls/windows.ui.xaml/element_ext.c
+@@ -627,7 +627,7 @@ void element_ext_init( struct xaml_element *element )
+     element->IFrameworkElement7_iface.lpVtbl = (const void *)framework_element7_vtbl;
+     element->IFrameworkElementProtected7_iface.lpVtbl = (const void *)framework_element_protected7_vtbl;
+     element->IFrameworkElementOverrides2_iface.lpVtbl = (const void *)framework_element_overrides2_vtbl;
+-    element->ext5_enum[EXT5_HIGH_CONTRAST] = 0x7fffffff;   /* ElementHighContrastAdjustment.Application */
++    element->ext5_enum[EXT5_HIGH_CONTRAST] = 0x80000000;   /* ElementHighContrastAdjustment.Application */
+ }
+ 
+ BOOL element_ext_query( struct xaml_element *element, REFIID iid, void **out )
+@@ -649,4 +649,5 @@ void element_ext_free( struct xaml_element *element )
+     if (element->access_key_scope_owner) IInspectable_Release( element->access_key_scope_owner );
+     WindowsDeleteString( element->access_key );
+     WindowsDeleteString( element->language );
++    free( element->facade );
+ }
+diff --git a/dlls/windows.ui.xaml/facade.c b/dlls/windows.ui.xaml/facade.c
+new file mode 100644
+index 0000000..d4dc520
+--- /dev/null
++++ b/dlls/windows.ui.xaml/facade.c
+@@ -0,0 +1,620 @@
++/* UIElement's Translation, Rotation, Scale, CenterPoint, RotationAxis and TransformMatrix (IUIElement9) with their
++ * transitions, OpacityTransition, ActualOffset and ActualSize (IUIElement10), and XamlRoot
++ *
++ * The six say how the element is drawn, over its RenderTransform, and leave the layout alone. They aren't dependency
++ * properties: nothing is told when they change. With a transition (TranslationTransition, RotationTransition,
++ * ScaleTransition, OpacityTransition) the element goes to a new value over the transition's Duration, from where it
++ * is drawn at the time; the property has the new value at once. Only what the element's middle shows of a perspective
++ * in TransformMatrix is drawn, like Projection.
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 3 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * An attribution must be kept, under section 7(b) of the GNU General
++ * Public License 3 (see NOTICE in wine-pogue): "Based on wine-pogue by
++ * Geoff Woollams, https://github.com/geoffwoollams/wine-pogue"
++ */
++
++#include <math.h>
++#include "private.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(xaml);
++
++enum { ANIM_TRANSLATION, ANIM_ROTATION, ANIM_SCALE, ANIM_OPACITY, ANIM_COUNT };
++
++struct facade
++{
++    float translation[3], rotation, scale[3], center[3], axis[3], matrix[16];
++    BOOL moved;                 /* one of them isn't what it is at first */
++    struct { DWORD start, duration; float from[3]; } anims[ANIM_COUNT];
++};
++
++BOOL facade_transitions;        /* a ScalarTransition or Vector3Transition was made: setters look for the element's */
++
++static const struct { const WCHAR *name; SIZE_T offset; UINT32 count; int anim; const WCHAR *transition; } properties[] =
++{
++    { L"Translation", offsetof( struct facade, translation ), 3, ANIM_TRANSLATION, L"TranslationTransition" },
++    { L"Rotation", offsetof( struct facade, rotation ), 1, ANIM_ROTATION, L"RotationTransition" },
++    { L"Scale", offsetof( struct facade, scale ), 3, ANIM_SCALE, L"ScaleTransition" },
++    { L"CenterPoint", offsetof( struct facade, center ), 3, -1 },
++    { L"RotationAxis", offsetof( struct facade, axis ), 3, -1 },
++    { L"TransformMatrix", offsetof( struct facade, matrix ), 16, -1 },
++};
++
++static const struct facade initial =
++{
++    { 0, 0, 0 }, 0, { 1, 1, 1 }, { 0, 0, 0 }, { 0, 0, 1 }, { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 },
++};
++
++static struct facade *facade_of( struct xaml_element *element )
++{
++    if (!element->facade && (element->facade = malloc( sizeof(*element->facade) ))) *element->facade = initial;
++    return element->facade;
++}
++
++HRESULT element_facade_get( IInspectable *object, enum facade_property property, float *value )
++{
++    struct xaml_element *element = element_from_object( object );
++    const struct facade *facade = element && element->facade ? element->facade : &initial;
++
++    if (!value) return E_POINTER;
++    memcpy( value, (const char *)facade + properties[property].offset, properties[property].count * sizeof(float) );
++    return S_OK;
++}
++
++/* how far an animation that is playing has come, 0 to 1, or -1 for none; the frames go on while there is one */
++static float anim_position( struct facade *facade, int anim )
++{
++    DWORD now = GetTickCount(), elapsed = now - facade->anims[anim].start;
++    float x;
++
++    if (!facade->anims[anim].duration) return -1;
++    if (elapsed >= facade->anims[anim].duration)
++    {
++        facade->anims[anim].duration = 0;
++        return -1;
++    }
++    x = 1 - (float)elapsed / facade->anims[anim].duration;
++    return 1 - x * x * x;   /* decelerating */
++}
++
++/* the values an animated property is drawn with now, from the ones it has */
++static void drawn_values( struct facade *facade, int anim, const float *value, UINT32 count, float *out )
++{
++    float x = anim_position( facade, anim );
++    UINT32 i;
++
++    for (i = 0; i < count; i++)
++        out[i] = x < 0 ? value[i] : facade->anims[anim].from[i] + (value[i] - facade->anims[anim].from[i]) * x;
++}
++
++/* the property is about to go from its value to another: play the element's transition for it, if it has one */
++static void start_transition( struct xaml_element *element, int anim, const WCHAR *name, const float *from,
++                              const float *to, UINT32 count )
++{
++    static const GUID iid_scalar = {0x4cb68238,0xe15d,0x524e,{0xa7,0x3c,0x9d,0x4d,0xcf,0xbe,0xa2,0x26}};
++    static const GUID iid_vector3 = {0xd2e209dc,0xc4a2,0x5101,{0x9a,0x68,0xfa,0x01,0x50,0x50,0x55,0x89}};
++    struct duration_vtbl { IInspectableVtbl inspectable; HRESULT (WINAPI *get_Duration)( void *, INT64 * );
++                           void *put_Duration; HRESULT (WINAPI *get_Components)( void *, UINT32 * ); };
++    IInspectable *object, *transition = NULL;
++    INT64 duration = 0;   /* a TimeSpan */
++    UINT32 components = 7, i;
++    struct facade *facade;
++    float drawn[3];
++    BOOL same = TRUE;
++
++    if (!facade_transitions || !window_tree_live( element )) return;
++    if (!(object = markup_get_generated( element->outer, L"UIElement", name ))) return;
++    if (SUCCEEDED(IInspectable_QueryInterface( object, &iid_vector3, (void **)&transition )))
++        ((const struct duration_vtbl *)transition->lpVtbl)->get_Components( transition, &components );
++    else if (FAILED(IInspectable_QueryInterface( object, &iid_scalar, (void **)&transition ))) transition = NULL;
++    IInspectable_Release( object );
++    if (!transition) return;
++    ((const struct duration_vtbl *)transition->lpVtbl)->get_Duration( transition, &duration );
++    IInspectable_Release( transition );
++    if (duration < 10000 || !(facade = facade_of( element ))) return;
++
++    drawn_values( facade, anim, from, count, drawn );
++    for (i = 0; i < count; i++)
++    {
++        if (count == 3 && !(components & (1 << i))) drawn[i] = to[i];   /* goes there at once */
++        if (drawn[i] != to[i]) same = FALSE;
++    }
++    facade->anims[anim].duration = 0;
++    if (same) return;
++    memcpy( facade->anims[anim].from, drawn, count * sizeof(float) );
++    facade->anims[anim].start = GetTickCount();
++    facade->anims[anim].duration = min( duration / 10000, 0x7fffffff );
++    transitions_keep_drawing( facade->anims[anim].duration );
++    TRACE( "%s %p: %s over %lu ms.\n", debugstr_w(element->class_name), element, debugstr_w(name),
++           facade->anims[anim].duration );
++}
++
++/* value NULL: what it is at first */
++HRESULT element_facade_put( IInspectable *object, enum facade_property property, const float *value )
++{
++    struct xaml_element *element = element_from_object( object );
++    SIZE_T offset = properties[property].offset, size = properties[property].count * sizeof(float);
++    struct facade *facade;
++    float *own;
++
++    if (!element) return E_INVALIDARG;
++    if (!value) value = (const float *)((const char *)&initial + offset);
++    if (!(facade = facade_of( element ))) return E_OUTOFMEMORY;
++    own = (float *)((char *)facade + offset);
++    TRACE( "%s %p: %s %g...\n", debugstr_w(element->class_name), element, debugstr_w(properties[property].name), value[0] );
++    if (!memcmp( own, value, size )) return S_OK;
++    if (properties[property].anim >= 0)
++        start_transition( element, properties[property].anim, properties[property].transition, own, value,
++                          properties[property].count );
++    memcpy( own, value, size );
++    facade->moved = memcmp( facade, &initial, offsetof( struct facade, moved ) ) != 0;
++    window_invalidate_render();
++    return S_OK;
++}
++
++/* Opacity goes to another value */
++void element_opacity_changes( struct xaml_element *element, float to )
++{
++    float from = element->opacity;
++
++    if (facade_transitions && from != to) start_transition( element, ANIM_OPACITY, L"OpacityTransition", &from, &to, 1 );
++}
++
++/* the opacity the element is drawn with */
++float element_drawn_opacity( struct xaml_element *element )
++{
++    float opacity = element->opacity;
++
++    if (element->facade) drawn_values( element->facade, ANIM_OPACITY, &opacity, 1, &opacity );
++    return opacity;
++}
++
++/* an IReference<Vector3> or IReference<Matrix4x4> */
++static BOOL unbox_floats( IInspectable *object, UINT32 count, float *value )
++{
++    static const GUID vector3 = {0x1ee770ff,0xc954,0x59ca,{0xa7,0x54,0x61,0x99,0xa9,0xbe,0x28,0x2c}};
++    static const GUID matrix = {0xdacbffdc,0x68ef,0x5fd0,{0xb6,0x57,0x78,0x2d,0x0a,0xc9,0x80,0x7e}};
++    struct { const struct { IInspectableVtbl inspectable; HRESULT (WINAPI *get_Value)( void *, void * ); } *vtbl; } *ref;
++    HRESULT hr;
++
++    if (FAILED(IInspectable_QueryInterface( object, count == 16 ? &matrix : &vector3, (void **)&ref ))) return FALSE;
++    hr = ref->vtbl->get_Value( ref, value );
++    IInspectable_Release( (IInspectable *)ref );
++    return SUCCEEDED(hr);
++}
++
++/* a property by its name, from markup or a style: numbers with commas between them, a boxed value, or NULL for what it
++ * is at first; FALSE if it is another property or the value isn't one of its */
++BOOL element_facade_set_markup( IInspectable *target, const WCHAR *name, const WCHAR *str, IInspectable *object )
++{
++    UINT32 i, count = 0;
++    float value[16];
++    WCHAR *end;
++
++    for (i = 0; i < ARRAY_SIZE(properties); i++) if (!wcscmp( properties[i].name, name )) break;
++    if (i == ARRAY_SIZE(properties)) return FALSE;
++    if (str)
++    {
++        while (count < properties[i].count)
++        {
++            value[count] = wcstof( str, &end );
++            if (end == str) break;
++            count++;
++            for (str = end; *str == ' ' || *str == ','; str++) ;
++        }
++        if (*str) return FALSE;
++        /* one number for a Vector3 is all of its three */
++        if (count == 1 && properties[i].count == 3) { value[1] = value[2] = value[0]; count = 3; }
++        if (count != properties[i].count) return FALSE;
++    }
++    else if (object && properties[i].count == 1)
++    {
++        IPropertyValue *pv;
++        HRESULT hr;
++
++        if (FAILED(IInspectable_QueryInterface( object, &IID_IPropertyValue, (void **)&pv ))) return FALSE;
++        hr = IPropertyValue_GetSingle( pv, value );
++        IPropertyValue_Release( pv );
++        if (FAILED(hr)) return FALSE;
++    }
++    else if (object && !unbox_floats( object, properties[i].count, value ))
++        return FALSE;
++    return SUCCEEDED(element_facade_put( target, i, str || object ? value : NULL ));
++}
++
++static void multiply( double *m, const double *b )
++{
++    double r[16];
++    int i, j, k;
++
++    for (i = 0; i < 4; i++)
++        for (j = 0; j < 4; j++)
++            for (r[i * 4 + j] = 0, k = 0; k < 4; k++) r[i * 4 + j] += m[i * 4 + k] * b[k * 4 + j];
++    memcpy( m, r, sizeof(r) );
++}
++
++static void translate( double *m, double x, double y, double z )
++{
++    double t[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1 };
++    multiply( m, t );
++}
++
++/* what the six do to the element, in its own coordinates (from its corner), for row vectors; FALSE for nothing */
++BOOL element_facade_matrix( struct xaml_element *element, double *m )
++{
++    struct facade *facade = element->facade;
++    float translation[3], rotation, scale[3];
++    double length;
++    int i, j;
++
++    if (!facade) return FALSE;
++    if (!facade->moved && !facade->anims[ANIM_TRANSLATION].duration && !facade->anims[ANIM_ROTATION].duration &&
++        !facade->anims[ANIM_SCALE].duration) return FALSE;
++    drawn_values( facade, ANIM_TRANSLATION, facade->translation, 3, translation );
++    drawn_values( facade, ANIM_ROTATION, &facade->rotation, 1, &rotation );
++    drawn_values( facade, ANIM_SCALE, facade->scale, 3, scale );
++
++    for (i = 0; i < 16; i++) m[i] = facade->matrix[i];
++    translate( m, -facade->center[0], -facade->center[1], -facade->center[2] );
++    {
++        double s[16] = { scale[0], 0, 0, 0, 0, scale[1], 0, 0, 0, 0, scale[2], 0, 0, 0, 0, 1 };
++        multiply( m, s );
++    }
++    length = sqrt( facade->axis[0] * facade->axis[0] + facade->axis[1] * facade->axis[1] + facade->axis[2] * facade->axis[2] );
++    if (rotation && length)
++    {
++        double a[3] = { facade->axis[0] / length, facade->axis[1] / length, facade->axis[2] / length };
++        double c = cos( rotation * M_PI / 180 ), s = sin( rotation * M_PI / 180 ), r[16] = { 0 };
++        double cross[9] = { 0, a[2], -a[1], -a[2], 0, a[0], a[1], -a[0], 0 };
++
++        for (i = 0; i < 3; i++)
++            for (j = 0; j < 3; j++) r[i * 4 + j] = (i == j ? c : 0) + (1 - c) * a[i] * a[j] + s * cross[i * 3 + j];
++        r[15] = 1;
++        multiply( m, r );
++    }
++    translate( m, facade->center[0] + translation[0], facade->center[1] + translation[1], facade->center[2] + translation[2] );
++    return TRUE;
++}
++
++/* ---- ActualOffset, ActualSize ---- */
++
++HRESULT element_actual_offset( IInspectable *object, float *value )
++{
++    struct xaml_element *element = element_from_object( object );
++
++    if (!value) return E_POINTER;
++    memset( value, 0, 3 * sizeof(*value) );
++    if (!element) return S_OK;
++    value[0] = element->bounds.x - (element->parent ? element->parent->bounds.x : 0);
++    value[1] = element->bounds.y - (element->parent ? element->parent->bounds.y : 0);
++    return S_OK;
++}
++
++HRESULT element_actual_size( IInspectable *object, float *value )
++{
++    struct xaml_element *element = element_from_object( object );
++
++    if (!value) return E_POINTER;
++    value[0] = element ? element->bounds.width : 0;
++    value[1] = element ? element->bounds.height : 0;
++    return S_OK;
++}
++
++/* ---- XamlRoot: the window's content ---- */
++
++struct xaml_root
++{
++    IXamlRoot IXamlRoot_iface;
++    IInspectable *self;
++    struct xaml_weak_source weak;
++    LONG ref;
++    struct event_list changed;
++    float width, height, scale;     /* when Changed was last raised */
++    BOOL visible;
++};
++
++static struct xaml_root *the_root;   /* of the app's one window; kept */
++
++static struct xaml_root *impl_from_IXamlRoot( IXamlRoot *iface )
++{
++    return CONTAINING_RECORD( iface, struct xaml_root, IXamlRoot_iface );
++}
++
++/* an object with nothing of its own but its class: UIContext and XamlRootChangedEventArgs */
++struct plain
++{
++    IInspectable IInspectable_iface;
++    LONG ref;
++    const GUID *iid;
++    const WCHAR *class_name;
++};
++
++static HRESULT WINAPI plain_QueryInterface( IInspectable *iface, REFIID iid, void **out )
++{
++    struct plain *impl = CONTAINING_RECORD( iface, struct plain, IInspectable_iface );
++
++    if (!IsEqualGUID( iid, &IID_IUnknown ) && !IsEqualGUID( iid, &IID_IInspectable ) &&
++        !IsEqualGUID( iid, &IID_IAgileObject ) && !IsEqualGUID( iid, impl->iid ))
++    {
++        *out = NULL;
++        return E_NOINTERFACE;
++    }
++    IInspectable_AddRef( (*out = iface) );
++    return S_OK;
++}
++
++static ULONG WINAPI plain_AddRef( IInspectable *iface )
++{
++    return InterlockedIncrement( &CONTAINING_RECORD( iface, struct plain, IInspectable_iface )->ref );
++}
++
++static ULONG WINAPI plain_Release( IInspectable *iface )
++{
++    struct plain *impl = CONTAINING_RECORD( iface, struct plain, IInspectable_iface );
++    ULONG ref = InterlockedDecrement( &impl->ref );
++    if (!ref) free( impl );
++    return ref;
++}
++
++static HRESULT WINAPI plain_GetIids( IInspectable *iface, ULONG *count, IID **iids )
++{
++    struct plain *impl = CONTAINING_RECORD( iface, struct plain, IInspectable_iface );
++
++    *count = 0;
++    if (!(*iids = CoTaskMemAlloc( sizeof(**iids) ))) return E_OUTOFMEMORY;
++    **iids = *impl->iid;
++    *count = 1;
++    return S_OK;
++}
++
++static HRESULT WINAPI plain_GetRuntimeClassName( IInspectable *iface, HSTRING *value )
++{
++    const WCHAR *name = CONTAINING_RECORD( iface, struct plain, IInspectable_iface )->class_name;
++    return WindowsCreateString( name, wcslen( name ), value );
++}
++
++static HRESULT WINAPI plain_GetTrustLevel( IInspectable *iface, TrustLevel *level )
++{
++    *level = BaseTrust;
++    return S_OK;
++}
++
++static const IInspectableVtbl plain_vtbl =
++{
++    plain_QueryInterface, plain_AddRef, plain_Release, plain_GetIids, plain_GetRuntimeClassName, plain_GetTrustLevel,
++};
++
++static IInspectable *plain_create( const GUID *iid, const WCHAR *class_name )
++{
++    struct plain *impl;
++
++    if (!(impl = calloc( 1, sizeof(*impl) ))) return NULL;
++    impl->IInspectable_iface.lpVtbl = &plain_vtbl;
++    impl->ref = 1;
++    impl->iid = iid;
++    impl->class_name = class_name;
++    return &impl->IInspectable_iface;
++}
++
++/* the window's UIContext: the same object every time */
++HRESULT xaml_ui_context( void **value )
++{
++    static const GUID iid = {0xbb5cfacd,0x5bd8,0x59d0,{0xa5,0x9e,0x1c,0x17,0xa4,0xd6,0xd2,0x43}};
++    static IInspectable *context;
++    IInspectable *created;
++
++    if (!value) return E_POINTER;
++    *value = NULL;
++    if (!context)
++    {
++        if (!(created = plain_create( &iid, L"Windows.UI.UIContext" ))) return E_OUTOFMEMORY;
++        if (InterlockedCompareExchangePointer( (void **)&context, created, NULL )) IInspectable_Release( created );
++    }
++    IInspectable_AddRef( (*value = context) );
++    return S_OK;
++}
++
++static HRESULT WINAPI root_QueryInterface( IXamlRoot *iface, REFIID iid, void **out )
++{
++    struct xaml_root *impl = impl_from_IXamlRoot( iface );
++
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) ||
++        IsEqualGUID( iid, &IID_IAgileObject ) || IsEqualGUID( iid, &IID_IXamlRoot )) *out = iface;
++    else if (IsEqualGUID( iid, &IID_IWeakReferenceSource )) *out = &impl->weak.IWeakReferenceSource_iface;
++    else
++    {
++        FIXME( "%s not implemented.\n", debugstr_guid( iid ) );
++        *out = NULL;
++        return E_NOINTERFACE;
++    }
++    IXamlRoot_AddRef( iface );
++    return S_OK;
++}
++
++static ULONG WINAPI root_AddRef( IXamlRoot *iface )
++{
++    return InterlockedIncrement( &impl_from_IXamlRoot( iface )->ref );
++}
++
++static ULONG WINAPI root_Release( IXamlRoot *iface )
++{
++    return InterlockedDecrement( &impl_from_IXamlRoot( iface )->ref );   /* the_root is a reference */
++}
++
++static HRESULT WINAPI root_GetIids( IXamlRoot *iface, ULONG *count, IID **iids )
++{
++    *count = 0;
++    if (!(*iids = CoTaskMemAlloc( sizeof(**iids) ))) return E_OUTOFMEMORY;
++    **iids = IID_IXamlRoot;
++    *count = 1;
++    return S_OK;
++}
++
++static HRESULT WINAPI root_GetRuntimeClassName( IXamlRoot *iface, HSTRING *value )
++{
++    static const WCHAR name[] = L"Windows.UI.Xaml.XamlRoot";
++    return WindowsCreateString( name, ARRAY_SIZE(name) - 1, value );
++}
++
++static HRESULT WINAPI root_GetTrustLevel( IXamlRoot *iface, TrustLevel *level )
++{
++    *level = BaseTrust;
++    return S_OK;
++}
++
++static HRESULT WINAPI root_get_Content( IXamlRoot *iface, IUIElement **value )
++{
++    struct xaml_element *element = window_content_element();
++
++    if (!value) return E_POINTER;
++    *value = NULL;
++    return element ? IInspectable_QueryInterface( element->outer, &IID_IUIElement, (void **)value ) : S_OK;
++}
++
++static void root_state( float *width, float *height, BOOL *visible )
++{
++    HWND hwnd = window_current_hwnd();
++    RECT client = {0};
++
++    if (hwnd) GetClientRect( hwnd, &client );
++    *width = client.right / view_scale();
++    *height = client.bottom / view_scale();
++    *visible = hwnd && IsWindowVisible( hwnd ) && !IsIconic( hwnd );
++}
++
++static HRESULT WINAPI root_get_Size( IXamlRoot *iface, Size *value )
++{
++    BOOL visible;
++
++    if (!value) return E_POINTER;
++    root_state( &value->Width, &value->Height, &visible );
++    return S_OK;
++}
++
++static HRESULT WINAPI root_get_RasterizationScale( IXamlRoot *iface, DOUBLE *value )
++{
++    if (!value) return E_POINTER;
++    *value = view_scale();
++    return S_OK;
++}
++
++static HRESULT WINAPI root_get_IsHostVisible( IXamlRoot *iface, boolean *value )
++{
++    float width, height;
++    BOOL visible;
++
++    if (!value) return E_POINTER;
++    root_state( &width, &height, &visible );
++    *value = visible;
++    return S_OK;
++}
++
++static HRESULT WINAPI root_get_UIContext( IXamlRoot *iface, __x_ABI_CWindows_CUI_CIUIContext **value )
++{
++    return xaml_ui_context( (void **)value );
++}
++
++static HRESULT WINAPI root_add_Changed( IXamlRoot *iface,
++        __FITypedEventHandler_2_Windows__CUI__CXaml__CXamlRoot_Windows__CUI__CXaml__CXamlRootChangedEventArgs *handler,
++        EventRegistrationToken *token )
++{
++    TRACE( "iface %p, handler %p.\n", iface, handler );
++    return event_list_add( &impl_from_IXamlRoot( iface )->changed, (IUnknown *)handler, token );
++}
++
++static HRESULT WINAPI root_remove_Changed( IXamlRoot *iface, EventRegistrationToken token )
++{
++    return event_list_remove( &impl_from_IXamlRoot( iface )->changed, token );
++}
++
++static const IXamlRootVtbl root_vtbl =
++{
++    root_QueryInterface, root_AddRef, root_Release, root_GetIids, root_GetRuntimeClassName, root_GetTrustLevel,
++    root_get_Content, root_get_Size, root_get_RasterizationScale, root_get_IsHostVisible, root_get_UIContext,
++    root_add_Changed, root_remove_Changed,
++};
++
++/* the XamlRoot of an element in the window's tree; NULL for one that isn't, unless it was given it */
++HRESULT element_xaml_root( IInspectable *object, void **value )
++{
++    struct xaml_element *element = element_from_object( object );
++
++    if (!value) return E_POINTER;
++    *value = NULL;
++    if (!element || (!element->xaml_root_set && !window_tree_live( element ))) return S_OK;
++    if (!the_root)
++    {
++        if (!(the_root = calloc( 1, sizeof(*the_root) ))) return E_OUTOFMEMORY;
++        the_root->IXamlRoot_iface.lpVtbl = &root_vtbl;
++        the_root->ref = 1;
++        the_root->self = (IInspectable *)&the_root->IXamlRoot_iface;
++        xaml_weak_source_init( &the_root->weak, &the_root->self );
++        root_state( &the_root->width, &the_root->height, &the_root->visible );
++        the_root->scale = view_scale();
++    }
++    IXamlRoot_AddRef( &the_root->IXamlRoot_iface );
++    *value = &the_root->IXamlRoot_iface;
++    return S_OK;
++}
++
++/* a ContentDialog, Popup, ... is told which window it opens in: there is one */
++HRESULT element_set_xaml_root( IInspectable *object, IInspectable *value )
++{
++    struct xaml_element *element = element_from_object( object );
++
++    if (!element) return E_INVALIDARG;
++    element->xaml_root_set = !!value;
++    return S_OK;
++}
++
++HRESULT element_ui_context( IInspectable *object, void **value )
++{
++    struct xaml_element *element = element_from_object( object );
++
++    if (!value) return E_POINTER;
++    *value = NULL;
++    return element && window_tree_live( element ) ? xaml_ui_context( value ) : S_OK;
++}
++
++/* the window's size, scale or visibility may have changed: XamlRoot.Changed */
++void xaml_root_update(void)
++{
++    static const GUID iid = {0x92d71c21,0xd23c,0x5a17,{0xbc,0xb8,0x00,0x15,0x04,0xb6,0xbb,0x19}};
++    IInspectable *args;
++    float width, height;
++    IUnknown **handlers;
++    UINT32 i, count;
++    BOOL visible;
++
++    if (!the_root) return;
++    root_state( &width, &height, &visible );
++    if (width == the_root->width && height == the_root->height && visible == the_root->visible &&
++        view_scale() == the_root->scale) return;
++    the_root->width = width;
++    the_root->height = height;
++    the_root->visible = visible;
++    the_root->scale = view_scale();
++    if (!(count = the_root->changed.count)) return;
++    if (!(args = plain_create( &iid, L"Windows.UI.Xaml.XamlRootChangedEventArgs" ))) return;
++    if ((handlers = calloc( count, sizeof(*handlers) )))
++    {
++        for (i = 0; i < count; i++) if ((handlers[i] = the_root->changed.handlers[i])) IUnknown_AddRef( handlers[i] );
++        for (i = 0; i < count; i++)
++        {
++            typedef HRESULT (WINAPI *invoke_fn)( IUnknown *, IXamlRoot *, IInspectable * );
++            if (!handlers[i]) continue;
++            ((invoke_fn)(*(void ***)handlers[i])[3])( handlers[i], &the_root->IXamlRoot_iface, args );
++            IUnknown_Release( handlers[i] );
++        }
++        free( handlers );
++    }
++    IInspectable_Release( args );
++}
+diff --git a/dlls/windows.ui.xaml/private.h b/dlls/windows.ui.xaml/private.h
+index 4683a25..c301c5d 100644
+--- a/dlls/windows.ui.xaml/private.h
++++ b/dlls/windows.ui.xaml/private.h
+@@ -139,6 +139,7 @@ extern IActivationFactory *font_icon_factory;
+ extern IActivationFactory *path_icon_factory;
+ extern IActivationFactory *bitmap_icon_factory;
+ void element_run_triggers( struct xaml_element *element );
++IInspectable *element_triggers( struct xaml_element *element );   /* FrameworkElement.Triggers, not referenced */
+ void items_control_ensure_parts( struct xaml_element *element );   /* items.c */   /* xbf.c: EventTriggers' storyboards, at Loaded */
+ /* icon.c */
+ BOOL symbol_from_name( const WCHAR *name, Symbol *value );
+@@ -993,6 +994,8 @@ struct xaml_element
+     IInspectable *default_style_key;      /* Control.DefaultStyleKey: what a derived control (WinUI 2) picks its default style by */
+     IUriRuntimeClass *default_style_uri;  /* Control.DefaultStyleResourceUri: the file its default styles are in */
+     ElementTheme requested_theme;             /* FrameworkElement.RequestedTheme */
++    struct facade *facade;                    /* Translation, Scale, ... and their transitions (facade.c), or NULL */
++    BOOL xaml_root_set;                       /* it was given its XamlRoot before it is in the tree */
+     BOOL theme_dirty;                         /* re-resolve the subtree's theme resources on the next layout */
+     IInspectable *implicit_style;
+     struct theme_ref *theme_refs;             /* {ThemeResource} values set on the element (xbf.c) */
+@@ -1014,6 +1017,7 @@ struct xaml_element
+     struct ui_event *ui_events;               /* handlers of the events kept by name (uievents.c) */
+     INT32 manipulation_mode;                  /* UIElement.ManipulationMode (gestures.c) */
+     IInspectable *transitions[4];             /* TransitionCollections, by TRANSITIONS_* (transitions.c) */
++    BOOL transitions_null[4];                 /* set to null: no collection is made for the getter */
+     DWORD transition_start;                   /* an entrance playing: when it started, or 0 */
+     double transition_dx, transition_dy;
+     boolean allow_drop, can_drag;             /* UIElement.AllowDrop and CanDrag (dragdrop.c) */
+@@ -1365,6 +1369,25 @@ BOOL collection_view_group( IInspectable *view, UINT32 index, IInspectable **gro
+ HWND window_current_hwnd(void);   /* window.c */
+ HRESULT xaml_read_stream( __x_ABI_CWindows_CStorage_CStreams_CIRandomAccessStream *stream, BYTE **data, UINT32 *size );   /* image.c */
+ BOOL window_root_shown( struct xaml_element *root );
++/* facade.c: the properties that say how an element is drawn, and XamlRoot */
++enum facade_property
++{
++    FACADE_TRANSLATION, FACADE_ROTATION, FACADE_SCALE, FACADE_CENTER_POINT, FACADE_ROTATION_AXIS, FACADE_TRANSFORM_MATRIX,
++};
++extern BOOL facade_transitions;
++HRESULT element_facade_get( IInspectable *object, enum facade_property property, float *value );
++HRESULT element_facade_put( IInspectable *object, enum facade_property property, const float *value );
++BOOL element_facade_set_markup( IInspectable *target, const WCHAR *name, const WCHAR *str, IInspectable *object );
++BOOL element_facade_matrix( struct xaml_element *element, double *m );
++void element_opacity_changes( struct xaml_element *element, float to );
++float element_drawn_opacity( struct xaml_element *element );
++HRESULT element_actual_offset( IInspectable *object, float *value );
++HRESULT element_actual_size( IInspectable *object, float *value );
++HRESULT element_xaml_root( IInspectable *object, void **value );
++HRESULT element_set_xaml_root( IInspectable *object, IInspectable *value );
++HRESULT element_ui_context( IInspectable *object, void **value );
++void xaml_root_update(void);
++void transitions_keep_drawing( DWORD duration );   /* transitions.c: frames for this many ms */
+ BOOL window_tree_live( struct xaml_element *element );   /* in the window's content or an open popup */
+ void webview_update_windows( float scale );   /* webview.c: the web views' windows follow their elements */
+ void swapchain_overlay_start( struct swapchain_panel *panel, struct layout_context *ctx );   /* render.c collects */
+diff --git a/dlls/windows.ui.xaml/statics_gen.c b/dlls/windows.ui.xaml/statics_gen.c
+index 9ecb179..f8f886d 100644
+--- a/dlls/windows.ui.xaml/statics_gen.c
++++ b/dlls/windows.ui.xaml/statics_gen.c
+@@ -12996,6 +12996,19 @@ static HRESULT gen_get_vector( IInspectable *target, const WCHAR *owner, const W
+ #define GEN_M_GET_STRUCT( fn, owner, name, type, iid ) \
+     static HRESULT WINAPI fn( void *iface, type *result ) \
+     GEN_GET_BODY( GEN_TARGET, owner, name, gen_unbox_struct( value, &iid, result, sizeof(*result) ) )
++#define GEN_M_GET_STRUCT_DEFAULT( fn, owner, name, type, iid, ... ) \
++    static HRESULT WINAPI fn( void *iface, type *result ) \
++    { \
++        static const type def = __VA_ARGS__; \
++        IInspectable *value; \
++        HRESULT hr; \
++        if (!result) return E_POINTER; \
++        *result = def; \
++        if (FAILED(hr = gen_get( GEN_TARGET, L ## #owner, L ## #name, &value )) || !value) return hr; \
++        hr = gen_unbox_struct( value, &iid, result, sizeof(*result) ); \
++        IInspectable_Release( value ); \
++        return hr; \
++    }
+ #define GEN_M_PUT_OBJ( fn, owner, name ) \
+     static HRESULT WINAPI fn( void *iface, IInspectable *value ) \
+     { return gen_set( GEN_TARGET, L ## #owner, L ## #name, value ); }
+@@ -13068,7 +13081,7 @@ GEN_M_GET( gen_IBringIntoViewOptions2_get_VerticalOffset, BringIntoViewOptions,
+ 
+ GEN_M_PUT( gen_IBringIntoViewOptions2_put_VerticalOffset, BringIntoViewOptions, VerticalOffset, DOUBLE, Double )
+ 
+-GEN_M_GET( gen_IBrushTransition_get_Duration, BrushTransition, Duration, gen_TimeSpan, TimeSpan )
++GEN_M_GET_DEFAULT( gen_IBrushTransition_get_Duration, BrushTransition, Duration, gen_TimeSpan, TimeSpan, (gen_TimeSpan){ 1500000 } )
+ 
+ GEN_M_PUT( gen_IBrushTransition_put_Duration, BrushTransition, Duration, gen_TimeSpan, TimeSpan )
+ 
+@@ -19420,11 +19433,11 @@ GEN_M_GET_STRUCT( gen_IFrameworkElement4_get_FocusVisualMargin, FrameworkElement
+ 
+ GEN_M_PUT_STRUCT( gen_IFrameworkElement4_put_FocusVisualMargin, FrameworkElement, FocusVisualMargin, gen_Thickness, gen_PIID_a19f7ba8_d8cd_5df2_ab44_fefd26644484 )
+ 
+-GEN_M_GET_STRUCT( gen_IFrameworkElement4_get_FocusVisualSecondaryThickness, FrameworkElement, FocusVisualSecondaryThickness, gen_Thickness, gen_PIID_a19f7ba8_d8cd_5df2_ab44_fefd26644484 )
++GEN_M_GET_STRUCT_DEFAULT( gen_IFrameworkElement4_get_FocusVisualSecondaryThickness, FrameworkElement, FocusVisualSecondaryThickness, gen_Thickness, gen_PIID_a19f7ba8_d8cd_5df2_ab44_fefd26644484, { 1, 1, 1, 1 } )
+ 
+ GEN_M_PUT_STRUCT( gen_IFrameworkElement4_put_FocusVisualSecondaryThickness, FrameworkElement, FocusVisualSecondaryThickness, gen_Thickness, gen_PIID_a19f7ba8_d8cd_5df2_ab44_fefd26644484 )
+ 
+-GEN_M_GET_STRUCT( gen_IFrameworkElement4_get_FocusVisualPrimaryThickness, FrameworkElement, FocusVisualPrimaryThickness, gen_Thickness, gen_PIID_a19f7ba8_d8cd_5df2_ab44_fefd26644484 )
++GEN_M_GET_STRUCT_DEFAULT( gen_IFrameworkElement4_get_FocusVisualPrimaryThickness, FrameworkElement, FocusVisualPrimaryThickness, gen_Thickness, gen_PIID_a19f7ba8_d8cd_5df2_ab44_fefd26644484, { 2, 2, 2, 2 } )
+ 
+ GEN_M_PUT_STRUCT( gen_IFrameworkElement4_put_FocusVisualPrimaryThickness, FrameworkElement, FocusVisualPrimaryThickness, gen_Thickness, gen_PIID_a19f7ba8_d8cd_5df2_ab44_fefd26644484 )
+ 
+@@ -20102,7 +20115,7 @@ static HRESULT WINAPI gen_IPrintDocument_InvalidatePreview( void *iface )
+     return S_OK;
+ }
+ 
+-GEN_M_GET( gen_IScalarTransition_get_Duration, ScalarTransition, Duration, gen_TimeSpan, TimeSpan )
++GEN_M_GET_DEFAULT( gen_IScalarTransition_get_Duration, ScalarTransition, Duration, gen_TimeSpan, TimeSpan, (gen_TimeSpan){ 3000000 } )
+ 
+ GEN_M_PUT( gen_IScalarTransition_put_Duration, ScalarTransition, Duration, gen_TimeSpan, TimeSpan )
+ 
+@@ -20221,41 +20234,77 @@ GEN_M_GET_OBJ( gen_IUIElement9_get_OpacityTransition, UIElement, OpacityTransiti
+ 
+ GEN_M_PUT_OBJ( gen_IUIElement9_put_OpacityTransition, UIElement, OpacityTransition )
+ 
+-GEN_M_GET_STRUCT( gen_IUIElement9_get_Translation, UIElement, Translation, gen_Vector3, gen_PIID_1ee770ff_c954_59ca_a754_6199a9be282c )
++static HRESULT WINAPI gen_IUIElement9_get_Translation( void *iface, gen_Vector3 *result )
++{
++    return element_facade_get( GEN_TARGET, FACADE_TRANSLATION, (float *)result );
++}
+ 
+-GEN_M_PUT_STRUCT( gen_IUIElement9_put_Translation, UIElement, Translation, gen_Vector3, gen_PIID_1ee770ff_c954_59ca_a754_6199a9be282c )
++static HRESULT WINAPI gen_IUIElement9_put_Translation( void *iface, gen_Vector3 value )
++{
++    return element_facade_put( GEN_TARGET, FACADE_TRANSLATION, (const float *)&value );
++}
+ 
+ GEN_M_GET_OBJ( gen_IUIElement9_get_TranslationTransition, UIElement, TranslationTransition, &gen_IID_Windows_UI_Xaml_IVector3Transition )
+ 
+ GEN_M_PUT_OBJ( gen_IUIElement9_put_TranslationTransition, UIElement, TranslationTransition )
+ 
+-GEN_M_GET( gen_IUIElement9_get_Rotation, UIElement, Rotation, FLOAT, Single )
++static HRESULT WINAPI gen_IUIElement9_get_Rotation( void *iface, FLOAT *result )
++{
++    return element_facade_get( GEN_TARGET, FACADE_ROTATION, (float *)result );
++}
+ 
+-GEN_M_PUT( gen_IUIElement9_put_Rotation, UIElement, Rotation, FLOAT, Single )
++static HRESULT WINAPI gen_IUIElement9_put_Rotation( void *iface, FLOAT value )
++{
++    return element_facade_put( GEN_TARGET, FACADE_ROTATION, (const float *)&value );
++}
+ 
+ GEN_M_GET_OBJ( gen_IUIElement9_get_RotationTransition, UIElement, RotationTransition, &gen_IID_Windows_UI_Xaml_IScalarTransition )
+ 
+ GEN_M_PUT_OBJ( gen_IUIElement9_put_RotationTransition, UIElement, RotationTransition )
+ 
+-GEN_M_GET_STRUCT( gen_IUIElement9_get_Scale, UIElement, Scale, gen_Vector3, gen_PIID_1ee770ff_c954_59ca_a754_6199a9be282c )
++static HRESULT WINAPI gen_IUIElement9_get_Scale( void *iface, gen_Vector3 *result )
++{
++    return element_facade_get( GEN_TARGET, FACADE_SCALE, (float *)result );
++}
+ 
+-GEN_M_PUT_STRUCT( gen_IUIElement9_put_Scale, UIElement, Scale, gen_Vector3, gen_PIID_1ee770ff_c954_59ca_a754_6199a9be282c )
++static HRESULT WINAPI gen_IUIElement9_put_Scale( void *iface, gen_Vector3 value )
++{
++    return element_facade_put( GEN_TARGET, FACADE_SCALE, (const float *)&value );
++}
+ 
+ GEN_M_GET_OBJ( gen_IUIElement9_get_ScaleTransition, UIElement, ScaleTransition, &gen_IID_Windows_UI_Xaml_IVector3Transition )
+ 
+ GEN_M_PUT_OBJ( gen_IUIElement9_put_ScaleTransition, UIElement, ScaleTransition )
+ 
+-GEN_M_GET_STRUCT( gen_IUIElement9_get_TransformMatrix, UIElement, TransformMatrix, gen_Matrix4x4, gen_PIID_dacbffdc_68ef_5fd0_b657_782d0ac9807e )
++static HRESULT WINAPI gen_IUIElement9_get_TransformMatrix( void *iface, gen_Matrix4x4 *result )
++{
++    return element_facade_get( GEN_TARGET, FACADE_TRANSFORM_MATRIX, (float *)result );
++}
+ 
+-GEN_M_PUT_STRUCT( gen_IUIElement9_put_TransformMatrix, UIElement, TransformMatrix, gen_Matrix4x4, gen_PIID_dacbffdc_68ef_5fd0_b657_782d0ac9807e )
++static HRESULT WINAPI gen_IUIElement9_put_TransformMatrix( void *iface, gen_Matrix4x4 value )
++{
++    return element_facade_put( GEN_TARGET, FACADE_TRANSFORM_MATRIX, (const float *)&value );
++}
+ 
+-GEN_M_GET_STRUCT( gen_IUIElement9_get_CenterPoint, UIElement, CenterPoint, gen_Vector3, gen_PIID_1ee770ff_c954_59ca_a754_6199a9be282c )
++static HRESULT WINAPI gen_IUIElement9_get_CenterPoint( void *iface, gen_Vector3 *result )
++{
++    return element_facade_get( GEN_TARGET, FACADE_CENTER_POINT, (float *)result );
++}
+ 
+-GEN_M_PUT_STRUCT( gen_IUIElement9_put_CenterPoint, UIElement, CenterPoint, gen_Vector3, gen_PIID_1ee770ff_c954_59ca_a754_6199a9be282c )
++static HRESULT WINAPI gen_IUIElement9_put_CenterPoint( void *iface, gen_Vector3 value )
++{
++    return element_facade_put( GEN_TARGET, FACADE_CENTER_POINT, (const float *)&value );
++}
+ 
+-GEN_M_GET_STRUCT( gen_IUIElement9_get_RotationAxis, UIElement, RotationAxis, gen_Vector3, gen_PIID_1ee770ff_c954_59ca_a754_6199a9be282c )
++static HRESULT WINAPI gen_IUIElement9_get_RotationAxis( void *iface, gen_Vector3 *result )
++{
++    return element_facade_get( GEN_TARGET, FACADE_ROTATION_AXIS, (float *)result );
++}
+ 
+-GEN_M_PUT_STRUCT( gen_IUIElement9_put_RotationAxis, UIElement, RotationAxis, gen_Vector3, gen_PIID_1ee770ff_c954_59ca_a754_6199a9be282c )
++static HRESULT WINAPI gen_IUIElement9_put_RotationAxis( void *iface, gen_Vector3 value )
++{
++    return element_facade_put( GEN_TARGET, FACADE_ROTATION_AXIS, (const float *)&value );
++}
+ 
+ static HRESULT WINAPI gen_IUIElement9_StartAnimation( void *iface, IInspectable * p_animation )
+ {
+@@ -20267,15 +20316,30 @@ static HRESULT WINAPI gen_IUIElement9_StopAnimation( void *iface, IInspectable *
+     return S_OK;
+ }
+ 
+-GEN_M_GET_STRUCT( gen_IUIElement10_get_ActualOffset, UIElement, ActualOffset, gen_Vector3, gen_PIID_1ee770ff_c954_59ca_a754_6199a9be282c )
++static HRESULT WINAPI gen_IUIElement10_get_ActualOffset( void *iface, gen_Vector3 *result )
++{
++    return element_actual_offset( GEN_TARGET, (float *)result );
++}
+ 
+-GEN_M_GET_STRUCT( gen_IUIElement10_get_ActualSize, UIElement, ActualSize, gen_Vector2, gen_PIID_48f6a69e_8465_57ae_9400_9764087f65ad )
++static HRESULT WINAPI gen_IUIElement10_get_ActualSize( void *iface, gen_Vector2 *result )
++{
++    return element_actual_size( GEN_TARGET, (float *)result );
++}
+ 
+-GEN_M_GET_OBJ( gen_IUIElement10_get_XamlRoot, UIElement, XamlRoot, &gen_IID_Windows_UI_Xaml_IXamlRoot )
++static HRESULT WINAPI gen_IUIElement10_get_XamlRoot( void *iface, void **result )
++{
++    return element_xaml_root( GEN_TARGET, result );
++}
+ 
+-GEN_M_PUT_OBJ( gen_IUIElement10_put_XamlRoot, UIElement, XamlRoot )
++static HRESULT WINAPI gen_IUIElement10_put_XamlRoot( void *iface, IInspectable *value )
++{
++    return element_set_xaml_root( GEN_TARGET, value );
++}
+ 
+-GEN_M_GET_OBJ( gen_IUIElement10_get_UIContext, UIElement, UIContext, &gen_IID_Windows_UI_IUIContext )
++static HRESULT WINAPI gen_IUIElement10_get_UIContext( void *iface, void **result )
++{
++    return element_ui_context( GEN_TARGET, result );
++}
+ 
+ GEN_M_GET_OBJ( gen_IUIElement10_get_Shadow, UIElement, Shadow, &gen_IID_Windows_UI_Xaml_Media_IShadow )
+ 
+@@ -20293,11 +20357,11 @@ GEN_M_GET( gen_IUnhandledExceptionEventArgs_get_Handled, UnhandledExceptionEvent
+ 
+ GEN_M_PUT( gen_IUnhandledExceptionEventArgs_put_Handled, UnhandledExceptionEventArgs, Handled, boolean, Boolean )
+ 
+-GEN_M_GET( gen_IVector3Transition_get_Duration, Vector3Transition, Duration, gen_TimeSpan, TimeSpan )
++GEN_M_GET_DEFAULT( gen_IVector3Transition_get_Duration, Vector3Transition, Duration, gen_TimeSpan, TimeSpan, (gen_TimeSpan){ 3000000 } )
+ 
+ GEN_M_PUT( gen_IVector3Transition_put_Duration, Vector3Transition, Duration, gen_TimeSpan, TimeSpan )
+ 
+-GEN_M_GET( gen_IVector3Transition_get_Components, Vector3Transition, Components, UINT32, UInt32 )
++GEN_M_GET_DEFAULT( gen_IVector3Transition_get_Components, Vector3Transition, Components, UINT32, UInt32, 7 )
+ 
+ GEN_M_PUT( gen_IVector3Transition_put_Components, Vector3Transition, Components, UINT32, UInt32 )
+ 
+diff --git a/dlls/windows.ui.xaml/transitions.c b/dlls/windows.ui.xaml/transitions.c
+index 9d8ce52..fad242f 100644
+--- a/dlls/windows.ui.xaml/transitions.c
++++ b/dlls/windows.ui.xaml/transitions.c
+@@ -105,6 +105,9 @@ HRESULT element_get_transitions( struct xaml_element *element, int slot, void **
+ {
+     if (!value) return E_POINTER;
+     *value = NULL;
++    /* an empty collection to add to, unless null was set */
++    if (!element->transitions[slot] && !element->transitions_null[slot] &&
++        !(element->transitions[slot] = transition_collection_new())) return E_OUTOFMEMORY;
+     if (!element->transitions[slot]) return S_OK;
+     return IInspectable_QueryInterface( element->transitions[slot],
+                                         &IID___FIVector_1_Windows__CUI__CXaml__CMedia__CAnimation__CTransition, value );
+@@ -116,6 +119,7 @@ HRESULT element_put_transitions( struct xaml_element *element, int slot, IInspec
+     if (value) IInspectable_AddRef( value );
+     if (element->transitions[slot]) IInspectable_Release( element->transitions[slot] );
+     element->transitions[slot] = value;
++    element->transitions_null[slot] = !value;
+     return S_OK;
+ }
+ 
+@@ -163,6 +167,14 @@ static IInspectable *find_transition( IInspectable *collection, const WCHAR *cla
+     return NULL;
+ }
+ 
++void transitions_keep_drawing( DWORD duration )
++{
++    DWORD until = GetTickCount() + duration;
++
++    if (!frame_timer || (INT32)(until - frames_until) > 0) frames_until = until;
++    if (!frame_timer) frame_timer = SetTimer( NULL, 0, 16, frame_proc );
++}
++
+ static UINT32 index_in_parent( struct xaml_element *element )
+ {
+     struct xaml_element *parent = element->parent;
+@@ -183,8 +195,7 @@ static void start( struct xaml_element *element, double dx, double dy, UINT32 de
+     element->transition_dx = dx;
+     element->transition_dy = dy;
+     TRACE( "%s %p enters from %.0f,%.0f after %u ms.\n", debugstr_w(element->class_name), element, dx, dy, delay );
+-    if ((INT32)(now + delay + SLIDE_TIME - frames_until) > 0) frames_until = now + delay + SLIDE_TIME;
+-    if (!frame_timer) frame_timer = SetTimer( NULL, 0, 16, frame_proc );
++    transitions_keep_drawing( delay + SLIDE_TIME );
+ }
+ 
+ /* an element is arranged for the first time: the entrance that applies to it, if any */
+diff --git a/dlls/windows.ui.xaml/window.c b/dlls/windows.ui.xaml/window.c
+index 49e1c9a..2f50f01 100644
+--- a/dlls/windows.ui.xaml/window.c
++++ b/dlls/windows.ui.xaml/window.c
+@@ -1168,6 +1168,7 @@ static void window_raise_size_changed( struct xaml_window *window )
+     GetClientRect( window->hwnd, &client );
+     w = client.right / scale;
+     h = client.bottom / scale;
++    xaml_root_update();
+     if (window->size_w == w && window->size_h == h) return;
+     window->size_w = w;
+     window->size_h = h;
+@@ -1207,6 +1208,7 @@ static void window_raise_visibility( struct xaml_window *window, BOOL visible )
+ 
+     if (window->visible == visible) return;
+     window->visible = visible;
++    xaml_root_update();
+     TRACE( "window %p: visible %d, %u handler slots.\n", window, visible, count );
+     if (visible && window->core_window)
+     {
+diff --git a/dlls/windows.ui.xaml/xbf.c b/dlls/windows.ui.xaml/xbf.c
+index f32a6a4..96a248f 100644
+--- a/dlls/windows.ui.xaml/xbf.c
++++ b/dlls/windows.ui.xaml/xbf.c
+@@ -2106,6 +2106,10 @@ static HRESULT WINAPI bag_QueryInterface( IInspectable *iface, REFIID iid, void
+     if (!wcscmp( impl->type, L"AdaptiveTrigger" ) &&
+         xaml_generated_query( L"Windows.UI.Xaml.AdaptiveTrigger", iface, &impl->tearoffs, iid, out ))
+         return S_OK;
++    /* IEventTrigger, ITriggerBase */
++    if (!wcscmp( impl->type, L"EventTrigger" ) &&
++        xaml_generated_query( L"Windows.UI.Xaml.EventTrigger", iface, &impl->tearoffs, iid, out ))
++        return S_OK;
+     /* IBrushTransition, IScalarTransition, IVector3Transition */
+     if (!wcscmp( impl->type, L"BrushTransition" ) || !wcscmp( impl->type, L"ScalarTransition" ) ||
+         !wcscmp( impl->type, L"Vector3Transition" ))
+@@ -2193,6 +2197,7 @@ static IInspectable *bag_create( const WCHAR *type )
+     struct bag *impl;
+ 
+     if (!(impl = calloc( 1, sizeof(*impl) ))) return NULL;
++    if (!wcscmp( type, L"ScalarTransition" ) || !wcscmp( type, L"Vector3Transition" )) facade_transitions = TRUE;
+     impl->IInspectable_iface.lpVtbl = &bag_vtbl;
+     impl->ref = 1;
+     lstrcpynW( impl->type, type, ARRAY_SIZE(impl->type) );
+@@ -2295,19 +2300,33 @@ static BOOL is_bag_type( const WCHAR *name )
+     return FALSE;
+ }
+ 
++IInspectable *element_triggers( struct xaml_element *element )
++{
++    static const struct vector_iids iids =
++    {
++        &IID___FIVector_1_Windows__CUI__CXaml__CTriggerBase, &IID___FIVectorView_1_Windows__CUI__CXaml__CTriggerBase,
++        &IID___FIIterable_1_Windows__CUI__CXaml__CTriggerBase, &IID___FIIterator_1_Windows__CUI__CXaml__CTriggerBase,
++        &IID_ITriggerBase, L"Windows.UI.Xaml.TriggerCollection",
++    };
++    static const struct vector_callbacks none;
++
++    if (!element->triggers && FAILED(vector_create( &iids, &none, NULL, &element->triggers ))) element->triggers = NULL;
++    return element->triggers;
++}
++
+ /* Loaded: each EventTrigger's actions (BeginStoryboard) begin their storyboards; Windows raises only Loaded here */
+ void element_run_triggers( struct xaml_element *element )
+ {
+-    struct bag *triggers = bag_from_object( element->triggers ), *trigger, *actions, *action;
++    struct bag *trigger, *actions, *action;
+     struct xvalue *v;
+     IStoryboard *board;
+     UINT32 i, j;
+ 
+-    if (!triggers) return;
+-    TRACE( "%s %p: %u triggers.\n", debugstr_w(element->class_name), element, triggers->item_count );
+-    for (i = 0; i < triggers->item_count; i++)
++    TRACE( "%s %p: %u triggers.\n", debugstr_w(element->class_name), element, vector_size( element->triggers ) );
++    for (i = 0; i < vector_size( element->triggers ); i++)
+     {
+-        if (!(trigger = bag_from_object( triggers->items[i] )) || wcscmp( trigger->type, L"EventTrigger" )) continue;
++        if (!(trigger = bag_from_object( vector_get( element->triggers, i ) )) || wcscmp( trigger->type, L"EventTrigger" ))
++            continue;
+         if ((v = bag_get( trigger, L"RoutedEvent" )) && v->kind == XV_STRING && !wcsstr( v->s, L"Loaded" ))
+         {
+             FIXME( "EventTrigger for %s: only Loaded is raised.\n", debugstr_w(v->s) );
+@@ -5702,15 +5721,21 @@ static HRESULT do_set_property( struct writer *w, IInspectable *target, const st
+         if (set) return S_OK;
+     }
+ 
+-    /* UIElement's Vector3 and matrix properties (IUIElement9, generated: Translation, Scale ...), set by a style
+-     * (the ad control in Minesweeper): kept where the generated getters read them */
+-    if (!prop->owner_ns[0] && (!wcscmp( prop->owner, L"UIElement" ) || !prop->owner[0]) &&
+-        (prop_is( prop, L"Translation" ) || prop_is( prop, L"Scale" ) || prop_is( prop, L"Rotation" ) ||
+-         prop_is( prop, L"RotationAxis" ) || prop_is( prop, L"CenterPoint" ) || prop_is( prop, L"TransformMatrix" )) &&
+-        (value->kind == XV_OBJECT || value->kind == XV_NULL) && element_from_object( target ))
++    /* UIElement's Translation, Scale, ... (facade.c), also set by a style (the ad control in Minesweeper) */
++    if (!prop->owner_ns[0] && element_from_object( target ))
+     {
+-        markup_set_generated( target, L"UIElement", prop->name, value->kind == XV_OBJECT ? value->object : NULL );
+-        return S_OK;
++        WCHAR number[40];
++        const WCHAR *str = value->kind == XV_STRING ? value->s : NULL;
++        double d;
++
++        if ((value->kind == XV_FLOAT || value->kind == XV_SIGNED) && to_double( value, &d ))
++        {
++            swprintf( number, ARRAY_SIZE(number), L"%.9g", d );
++            str = number;
++        }
++        if ((str || value->kind == XV_OBJECT || value->kind == XV_NULL) &&
++            element_facade_set_markup( target, prop->name, str, value->kind == XV_OBJECT ? value->object : NULL ))
++            return S_OK;
+     }
+ 
+     /* FlyoutBase.AttachedFlyout: where FlyoutBase.GetAttachedFlyout and ShowAttachedFlyout read it (Calculator's
+@@ -5917,11 +5942,10 @@ static IInspectable *get_property( IInspectable *target, const struct xprop *pro
+     if (bag_from_object( target )) return bag_collection( bag_from_object( target ), prop->name );
+     if (prop_is( prop, L"Triggers" ) && element_from_object( target ))
+     {
+-        struct xaml_element *element = element_from_object( target );
++        IInspectable *triggers = element_triggers( element_from_object( target ) );
+ 
+-        if (!element->triggers) element->triggers = bag_create( L"Collection" );
+-        if (element->triggers) IInspectable_AddRef( element->triggers );
+-        return element->triggers;
++        if (triggers) IInspectable_AddRef( triggers );
++        return triggers;
+     }
+     if ((result = media_collection( target, prop->name )) || (result = path_collection( target, prop->name )))
+     {

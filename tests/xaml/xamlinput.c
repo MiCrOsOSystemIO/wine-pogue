@@ -141,6 +141,11 @@ static HRESULT WINAPI handler_QueryInterface(void *iface, REFIID iid, void **out
 static ULONG WINAPI handler_AddRef(void *iface) { return 2; }
 static ULONG WINAPI handler_Release(void *iface) { return 1; }
 
+static IUIElement *target;
+static BOOL capturing;                  /* the target captures each pointer pressed on it */
+static IPointer *pressed_pointers[2];
+static int captured_count;
+
 static HRESULT WINAPI handler_Invoke(void *iface, IInspectable *sender, IInspectable *args)
 {
     struct handler *handler = iface;
@@ -192,6 +197,13 @@ static HRESULT WINAPI handler_Invoke(void *iface, IInspectable *sender, IInspect
         {
             IPointer_get_PointerDeviceType(pointer, (PointerDeviceType *)&device);
             IPointer_get_PointerId(pointer, &id);
+            if (handler->kind == K_PRESSED && capturing && pressed_count < ARRAYSIZE(pressed_pointers))
+            {
+                boolean got = FALSE;
+                IUIElement_CapturePointer(target, pressed_pointers[pressed_count] = pointer, &got);
+                IPointer_AddRef(pointer);
+                captured_count += got;
+            }
             IPointer_Release(pointer);
         }
         IPointerRoutedEventArgs_Release(pargs);
@@ -419,7 +431,72 @@ static BOOL in_order(const char *const *events, int count)
 
 /* ---- the test ---- */
 
-static IUIElement *target;
+/* how many pointers PointerCaptures has, -1 for none at all; the ids of the first two */
+static int captures(UINT32 ids[2])
+{
+    IVectorView_Pointer *view = NULL;
+    IPointer *pointer;
+    UINT32 size = 0, i;
+
+    ids[0] = ids[1] = 0;
+    IUIElement_get_PointerCaptures(target, &view);
+    if (!view) return -1;
+    IVectorView_Pointer_get_Size(view, &size);
+    for (i = 0; i < size && i < 2; i++)
+    {
+        IVectorView_Pointer_GetAt(view, i, &pointer);
+        IPointer_get_PointerId(pointer, &ids[i]);
+        IPointer_Release(pointer);
+    }
+    IVectorView_Pointer_Release(view);
+    return size;
+}
+
+static void check_captures(void)
+{
+    struct contact both[2] = { { 3, 150, 150, DOWN }, { 4, 250, 250, DOWN } };
+    UINT32 ids[2];
+    char lost[32];
+    int count, i;
+
+    reset_log();
+    count = captures(ids);
+    check(count == -1, "PointerCaptures is null with none captured, %d", count);
+    capturing = TRUE;
+    mouse_input(200, 200, 0);
+    mouse_input(200, 200, MOUSEEVENTF_LEFTDOWN);
+    count = captures(ids);
+    check(captured_count == 1 && count == 1 && ids[0] == 1, "the captured mouse is in it, %d, id %u", count, ids[0]);
+    mouse_input(200, 200, MOUSEEVENTF_LEFTUP);
+    count = captures(ids);
+    check(count == -1, "until its button is up, %d", count);
+    mouse_input(500, 500, 0);
+    if (pressed_pointers[0]) IPointer_Release(pressed_pointers[0]);
+    pressed_pointers[0] = NULL;
+
+    captured_count = 0;
+    reset_log();
+    touch_input(both, 2);
+    count = captures(ids);
+    check(captured_count == 2 && count == 2 && ids[0] != ids[1], "two captured fingers, %d, ids %u and %u", count, ids[0], ids[1]);
+    if (pressed_pointers[1])
+    {
+        reset_log();
+        snprintf(lost, sizeof(lost), "Lost:T%u", pressed_ids[1]);
+        IUIElement_ReleasePointerCapture(target, pressed_pointers[1]);
+        count = captures(ids);
+        check(count == 1 && ids[0] == pressed_ids[0], "ReleasePointerCapture lets go of the one it is given, %d, id %u", count, ids[0]);
+        check(has(lost), "with its PointerCaptureLost (%s)", event_log);
+        IUIElement_ReleasePointerCaptures(target);
+        count = captures(ids);
+        check(count == -1, "ReleasePointerCaptures of all, %d", count);
+    }
+    both[0].options = both[1].options = UP;
+    touch_input(both, 2);
+    pump(300);
+    capturing = FALSE;
+    for (i = 0; i < 2; i++) if (pressed_pointers[i]) IPointer_Release(pressed_pointers[i]);
+}
 
 static void run_tests(void)
 {
@@ -514,6 +591,8 @@ static void run_tests(void)
         snprintf(released[1], sizeof(released[1]), "Released:T%u", pressed_count > 1 ? pressed_ids[1] : 0);
         check(has(released[0]) && has(released[1]), "two fingers: each released (%s)", event_log);
     }
+
+    check_captures();
 
     /* a pen */
     reset_log();

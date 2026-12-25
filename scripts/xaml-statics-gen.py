@@ -62,6 +62,23 @@ MEMBER_HAND = {('IControl', 'Focus'): 'control_focus', ('IControl', 'get_FocusSt
 # the out parameter, {0}, {1}... the others
 _OK = 'return S_OK;'
 CODE = {
+        ('IUIElement9', 'get_Translation'): 'return element_facade_get( GEN_TARGET, FACADE_TRANSLATION, (float *){result} );',
+        ('IUIElement9', 'put_Translation'): 'return element_facade_put( GEN_TARGET, FACADE_TRANSLATION, (const float *)&{0} );',
+        ('IUIElement9', 'get_Rotation'): 'return element_facade_get( GEN_TARGET, FACADE_ROTATION, (float *){result} );',
+        ('IUIElement9', 'put_Rotation'): 'return element_facade_put( GEN_TARGET, FACADE_ROTATION, (const float *)&{0} );',
+        ('IUIElement9', 'get_Scale'): 'return element_facade_get( GEN_TARGET, FACADE_SCALE, (float *){result} );',
+        ('IUIElement9', 'put_Scale'): 'return element_facade_put( GEN_TARGET, FACADE_SCALE, (const float *)&{0} );',
+        ('IUIElement9', 'get_CenterPoint'): 'return element_facade_get( GEN_TARGET, FACADE_CENTER_POINT, (float *){result} );',
+        ('IUIElement9', 'put_CenterPoint'): 'return element_facade_put( GEN_TARGET, FACADE_CENTER_POINT, (const float *)&{0} );',
+        ('IUIElement9', 'get_RotationAxis'): 'return element_facade_get( GEN_TARGET, FACADE_ROTATION_AXIS, (float *){result} );',
+        ('IUIElement9', 'put_RotationAxis'): 'return element_facade_put( GEN_TARGET, FACADE_ROTATION_AXIS, (const float *)&{0} );',
+        ('IUIElement9', 'get_TransformMatrix'): 'return element_facade_get( GEN_TARGET, FACADE_TRANSFORM_MATRIX, (float *){result} );',
+        ('IUIElement9', 'put_TransformMatrix'): 'return element_facade_put( GEN_TARGET, FACADE_TRANSFORM_MATRIX, (const float *)&{0} );',
+        ('IUIElement10', 'get_ActualOffset'): 'return element_actual_offset( GEN_TARGET, (float *){result} );',
+        ('IUIElement10', 'get_ActualSize'): 'return element_actual_size( GEN_TARGET, (float *){result} );',
+        ('IUIElement10', 'get_XamlRoot'): 'return element_xaml_root( GEN_TARGET, {result} );',
+        ('IUIElement10', 'put_XamlRoot'): 'return element_set_xaml_root( GEN_TARGET, {0} );',
+        ('IUIElement10', 'get_UIContext'): 'return element_ui_context( GEN_TARGET, {result} );',
         ('IAutomationPeerStatics', 'ListenerExists'): '*{result} = FALSE;   /* no screen reader listens */\n    return S_OK;',
         ('IAutomationPeerStatics3', 'GenerateRawElementProviderRuntimeId'):
             'static LONG next;\n    UINT32 id[2] = {{ 0x77696e65, (UINT32)InterlockedIncrement( &next ) }};\n'
@@ -205,6 +222,14 @@ CODE = {
             '    if (FAILED(hr = IInspectable_QueryInterface( GEN_TARGET, &IID_IFrame, (void **)&frame ))) return hr;\n'
             '    hr = IFrame_Navigate( frame, name, {1}, {result} );\n    IFrame_Release( frame );\n    return hr;'}
 # the values Windows gives properties nothing has set, where they aren't zero (Boolean, Int32 or Double)
+# (class, property) -> the text of a structure property nobody set
+STRUCT_DEFAULTS = {('FrameworkElement', 'FocusVisualPrimaryThickness'): '{ 2, 2, 2, 2 }',
+                   ('FrameworkElement', 'FocusVisualSecondaryThickness'): '{ 1, 1, 1, 1 }'}
+# the same of a TimeSpan (100 ns) or an unsigned number
+OTHER_DEFAULTS = {('ScalarTransition', 'Duration'): '(gen_TimeSpan){ 3000000 }',
+                  ('Vector3Transition', 'Duration'): '(gen_TimeSpan){ 3000000 }',
+                  ('BrushTransition', 'Duration'): '(gen_TimeSpan){ 1500000 }',
+                  ('Vector3Transition', 'Components'): '7'}
 DEFAULTS = {('SemanticZoom', 'IsZoomedInViewActive'): True, ('SemanticZoom', 'CanChangeViews'): True,
             ('SemanticZoom', 'IsZoomOutButtonEnabled'): True,
             ('NavigationView', 'IsPaneOpen'): True, ('NavigationView', 'IsSettingsVisible'): True,
@@ -604,10 +629,15 @@ class Gen:
             lit = ('TRUE' if default else 'FALSE') if isinstance(default, bool) else \
                   'INFINITY' if default == float('inf') else repr(default)
             return 'GEN_M_GET_DEFAULT( %s, %s, %s, %s, %s, %s )\n' % (fn, owner, prop, ct, kind, lit)
+        if kind and pfx == 'GEN_M' and (owner, prop) in OTHER_DEFAULTS:
+            return 'GEN_M_GET_DEFAULT( %s, %s, %s, %s, %s, %s )\n' % (fn, owner, prop, ct, kind, OTHER_DEFAULTS[(owner, prop)])
         if kind: return '%s_GET( %s, %s, %s, %s, %s )\n' % (pfx, fn, owner, prop, ct, kind)
         if t.kind == 'named' and self.kind_of(t.name) == 'struct':
             try: iid = self.reference_iid(t)
             except KeyError: return None
+            if pfx == 'GEN_M' and (owner, prop) in STRUCT_DEFAULTS:
+                return 'GEN_M_GET_STRUCT_DEFAULT( %s, %s, %s, %s, %s, %s )\n' % (fn, owner, prop, ct, iid,
+                                                                                 STRUCT_DEFAULTS[(owner, prop)])
             return '%s_GET_STRUCT( %s, %s, %s, %s, %s )\n' % (pfx, fn, owner, prop, ct, iid)
         return None
 
@@ -1367,6 +1397,19 @@ static HRESULT gen_get_vector( IInspectable *target, const WCHAR *owner, const W
 #define GEN_M_GET_STRUCT( fn, owner, name, type, iid ) \
     static HRESULT WINAPI fn( void *iface, type *result ) \
     GEN_GET_BODY( GEN_TARGET, owner, name, gen_unbox_struct( value, &iid, result, sizeof(*result) ) )
+#define GEN_M_GET_STRUCT_DEFAULT( fn, owner, name, type, iid, ... ) \
+    static HRESULT WINAPI fn( void *iface, type *result ) \
+    { \
+        static const type def = __VA_ARGS__; \
+        IInspectable *value; \
+        HRESULT hr; \
+        if (!result) return E_POINTER; \
+        *result = def; \
+        if (FAILED(hr = gen_get( GEN_TARGET, L ## #owner, L ## #name, &value )) || !value) return hr; \
+        hr = gen_unbox_struct( value, &iid, result, sizeof(*result) ); \
+        IInspectable_Release( value ); \
+        return hr; \
+    }
 #define GEN_M_PUT_OBJ( fn, owner, name ) \
     static HRESULT WINAPI fn( void *iface, IInspectable *value ) \
     { return gen_set( GEN_TARGET, L ## #owner, L ## #name, value ); }
