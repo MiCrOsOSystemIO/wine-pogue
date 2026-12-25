@@ -2,7 +2,8 @@ Subject: pogueoverlay, winex11.drv: The in-game menu shows in gamescope after an
 
 gamescope shows one overlay window, and one that has been unmapped may still be it. The popup of an unlocked
 achievement stayed marked as an overlay after it had gone, so from then on the in-game menu opened, and froze the game,
-without being seen. Every overlay but the menu now gives up its mark as it goes, as the title bar does.
+without being seen. The menu hid the next popup in the same way. Every overlay now gives up its mark as it goes, as the
+title bar does.
 
 A popup and the menu can't show together there either: one that shows goes when the menu opens, and it and those
 that come meanwhile show when the menu has closed. The title bar waits for them too.
@@ -16,8 +17,8 @@ diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
          else XWithdrawWindow( data->display, data->whole_window, data->vis.screen );
 -        /* gamescope shows one overlay, and an unmapped one may be it: the title bar leaves that to the menu */
 -        if ((ULONG_PTR)NtUserGetProp( data->hwnd, compositor_overlay_prop ) >= 3)
-+        /* gamescope shows one overlay, and an unmapped one may be it: all others leave that to the menu */
-+        if ((ULONG_PTR)NtUserGetProp( data->hwnd, compositor_overlay_prop ) >= 2)
++        /* gamescope shows one overlay, and an unmapped one may be it: that is left to the next one that shows */
++        if (NtUserGetProp( data->hwnd, compositor_overlay_prop ))
              XDeleteProperty( data->display, data->whole_window, XInternAtom( data->display, "STEAM_OVERLAY", False ) );
          break;
      case MAKELONG(NormalState, IconicState):
