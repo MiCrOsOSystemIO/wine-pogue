@@ -69,6 +69,7 @@
 """
 import base64
 import contextlib
+import functools
 import hashlib
 import html
 import io
@@ -232,6 +233,35 @@ def version_key(version):
     return tuple(int(p) if p.isdigit() else 0 for p in version.split("."))
 
 
+store_locks = set()   # the stores this process has locked
+
+
+def one_at_a_time(function):
+    """for a function (what, store) that puts something into the store: another process doing so is waited for, and what
+    it put there is found. Without locks (some network folders) it is as without this."""
+    @functools.wraps(function)
+    def locked(what, store):
+        import fcntl
+        path = os.path.join(os.path.realpath(store), ".lock")
+        if path in store_locks:
+            return function(what, store)
+        try:
+            os.makedirs(store, exist_ok=True)
+            lock = open(path, "a")
+        except OSError:
+            return function(what, store)
+        with lock:   # (closing it unlocks it)
+            with contextlib.suppress(OSError):
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            store_locks.add(path)
+            try:
+                return function(what, store)
+            finally:
+                store_locks.discard(path)
+    return locked
+
+
+@one_at_a_time
 def import_one(source, store):
     """Import one framework package (folder or .appx/.msix); returns its store folder name, or None."""
     if os.path.isdir(source):
@@ -844,6 +874,7 @@ def clr_offers(key):
     return offers
 
 
+@one_at_a_time
 def fetch_clr(key, store):
     """the checked NuGet package of one of CLR_DOWNLOADS in the store's clr folder, downloaded when it isn't there:
     (version, path); raises when no source gives it"""
@@ -967,6 +998,7 @@ def runtime_cached(name, store):
             if os.path.exists(runtime_path(name, v, store, srcs[0][0]))]
 
 
+@one_at_a_time
 def fetch_runtime(name, store):
     """the checked file of one of runtime_table() in the store, downloaded when it isn't there: (version, path,
     downloaded); raises when no source gives it"""
@@ -1825,6 +1857,7 @@ def codec_offers(name):
     return offers
 
 
+@one_at_a_time
 def fetch_codec(name, store):
     """one of CODEC_DOWNLOADS, checked and unpacked into the store's codecs folder unless it is there already:
     (version, path, downloaded); raises when no source gives it"""
@@ -3739,11 +3772,11 @@ def open_member(path, info, scratch):
             header = f.read(30)
             start = info.header_offset + 30 + int.from_bytes(header[26:28], "little") + int.from_bytes(header[28:30], "little")
         return FileSlice(path, start, info.file_size)
+    import tempfile
     os.makedirs(scratch, exist_ok=True)
-    tmp = open(os.path.join(scratch, ".bundle-member.tmp"), "w+b")
+    tmp = tempfile.TemporaryFile(dir=scratch)   # removed when closed
     with zipfile.ZipFile(path) as z, z.open(info) as src:
         shutil.copyfileobj(src, tmp, 1 << 20)
-    os.unlink(tmp.name)   # removed when closed
     tmp.seek(0)
     return tmp
 

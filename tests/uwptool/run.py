@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """uwptool.py with packages made to write outside their own folder. Needs nothing but Python; works in a temporary folder."""
-import os, subprocess, sys, tempfile, zipfile
+import concurrent.futures, os, subprocess, sys, tempfile, zipfile
 
 TOOL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts", "uwptool.py")
 failed = 0
@@ -37,6 +37,10 @@ def snapshot():
                   if not t.startswith((root, store, os.path.join(top, "in"))))
 
 
+def frameworks():
+    return [n for n in os.listdir(store) if n != ".lock"]
+
+
 with tempfile.TemporaryDirectory() as top:
     root, store, inputs, victim = (os.path.join(top, n) for n in ("apps", "store", "in", "victim"))
     for folder in (root, store, inputs, victim):
@@ -54,7 +58,7 @@ with tempfile.TemporaryDirectory() as top:
         check("GDK game %r refused" % name, r.returncode != 0 and "can't be a package's name" in r.stderr, r.stderr[-300:])
         framework = pack(os.path.join(inputs, "fw.appx"), {"AppxManifest.xml": manifest(name, framework=True), "a.dll": "a"})
         tool("import-frameworks", framework, store)
-        check("framework %r refused" % name, not os.listdir(store), os.listdir(store))
+        check("framework %r refused" % name, not frameworks(), frameworks())
     # a bundle's own name can be another than its package's
     inner = pack(os.path.join(inputs, "inner.appx"), {"AppxManifest.xml": manifest("../victim"), "a.txt": "a"})
     bundle = pack(os.path.join(inputs, "bad.appxbundle"), {
@@ -64,7 +68,7 @@ with tempfile.TemporaryDirectory() as top:
     check("bundle with a bad package refused", tool("extract-package", bundle, root).returncode != 0)
     framework = pack(os.path.join(inputs, "fw.appx"), {"AppxManifest.xml": manifest("Good.Framework", "../../victim", True), "a.dll": "a"})
     tool("import-frameworks", framework, store)
-    check("framework version with a path refused", not os.listdir(store), os.listdir(store))
+    check("framework version with a path refused", not frameworks(), frameworks())
     check("nothing else was touched", snapshot() == before, snapshot())
     check("nothing was unpacked", not os.listdir(root), os.listdir(root))
 
@@ -77,6 +81,17 @@ with tempfile.TemporaryDirectory() as top:
     framework = pack(os.path.join(inputs, "fw.appx"), {"AppxManifest.xml": manifest("Good.Framework.1.0", "1.2.3.4", True), "a.dll": "a"})
     tool("import-frameworks", framework, store)
     check("good framework", os.path.isfile(os.path.join(store, "Good.Framework.1.0_1.2.3.4_x64", "a.dll")), os.listdir(store))
+
+    # several at once: every one finds the framework whole, and nothing half made is left
+    files = {"AppxManifest.xml": manifest("Shared.Framework", "1.2.3.4", True)}
+    files.update({"%d.dll" % i: b"x" for i in range(3000)})
+    framework, made = pack(os.path.join(inputs, "fw.appx"), files), os.path.join(store, "Shared.Framework_1.2.3.4_x64")
+    def imported(_):
+        r = tool("import-frameworks", framework, store)
+        return r.returncode == 0 and len(os.listdir(made)) == 3001
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        check("imported by eight at once", all(pool.map(imported, range(8))))
+    check("nothing half made", not [n for n in os.listdir(store) if n.endswith(".tmp")], os.listdir(store))
 
     # links to a package unpacked by hand: encoded names stay in their folder
     source, links = os.path.join(root, "byhand"), os.path.join(root, "links")
