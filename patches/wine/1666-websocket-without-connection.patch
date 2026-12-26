@@ -1,0 +1,21 @@
+Subject: winhttp: A WebSocket isn't made from a request without a connection.
+
+A program that asked for one after the server couldn't be reached ended with a page fault. It gets an error now.
+
+diff --git a/dlls/winhttp/socket.c b/dlls/winhttp/socket.c
+--- a/dlls/winhttp/socket.c
++++ b/dlls/winhttp/socket.c
+@@ -144,6 +144,13 @@ HINTERNET WINAPI WinHttpWebSocketCompleteUpgrade( HINTERNET hrequest, DWORD_PTR
+         SetLastError( ERROR_WINHTTP_INVALID_SERVER_RESPONSE );
+         return NULL;
+     }
++    /* never sent, or the server couldn't be reached */
++    if (!request->netconn)
++    {
++        release_object( &request->hdr );
++        SetLastError( ERROR_WINHTTP_INCORRECT_HANDLE_STATE );
++        return NULL;
++    }
+     if (!(socket = calloc( 1, sizeof(*socket) )))
+     {
+         release_object( &request->hdr );
