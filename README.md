@@ -8,7 +8,7 @@
 
 <p align="center"><img src=".github/wine-pogue-vs-wine.svg" width="640" alt="wine-pogue vs Wine 12, feature by feature. Store licences, offline: Wine no, wine-pogue yes; Xbox Live, offline: Wine no, wine-pogue yes; Xbox achievements: Wine no, wine-pogue in progress; DOS games: Wine partly, wine-pogue yes, extended; Windows 3.x programs: Wine partly, wine-pogue yes, extended; Windows 8 apps: Wine no, wine-pogue yes; UWP apps: Wine no, wine-pogue yes; WinRT APIs: Wine partly, wine-pogue yes; Web pages in apps: Wine partly, wine-pogue yes; Live tiles: Wine no, wine-pogue yes; ARM apps on x86 PCs: Wine no, wine-pogue yes; Windows Phone 7 / 8.0: Wine no, wine-pogue yes; Phone 8.1 / 10 Mobile: Wine no, wine-pogue yes; Silverlight (phone): Wine no, wine-pogue yes; XNA (phone): Wine no, wine-pogue yes; WinUI 2: Wine no, wine-pogue yes; WinUI 3: Wine no, wine-pogue in progress; GDK games: Wine no, wine-pogue yes; Controller support: Wine yes, wine-pogue yes, extended"></p>
 
-<p align="center">The games and apps tried so far are listed in the wiki's <a href="https://github.com/geoffwoollams/wine-pogue/wiki/Tested-apps">tested apps</a>.<br>More in the <a href="https://github.com/geoffwoollams/wine-pogue/wiki">wiki</a>: other launchers, every option, offline machines, building from source.</p>
+<p align="center">The games and apps tried so far are listed in the wiki's <a href="https://github.com/geoffwoollams/wine-pogue/wiki/Tested-apps">tested apps</a>.<br>More in the <a href="https://github.com/geoffwoollams/wine-pogue/wiki">wiki</a>: other launchers, every option, web pages in apps, playing old games together, offline machines.</p>
 
 ## Quick start: Pogue (recommended)
 
@@ -33,16 +33,19 @@ Everything here is built into wine-pogue; nothing in a game's own files is chang
 
 - **Store licences, offline.** The app's own licence and its free add-ons are answered on your PC (`StoreContext`, `CurrentApp`), so Store games start with no Store, account or network. Encrypted Store downloads (`.eappx`, `.emsix`) can't be used, and you need to own the app.
 - **Xbox Live, offline.** You're signed in at once as your own Xbox player, with the gamertag and gamer picture you choose in Pogue. Games get profiles, presence, friends, achievements, leaderboards and multiplayer sessions answered on your PC, as for a signed-in, online player, and nothing reaches Microsoft. Xbox saves are kept on disk, and LAN and direct-connect play use real network sockets.
-- **Minecraft LAN.** Minecraft (Bedrock, GDK and UWP) signs in to a fake Microsoft account on your PC, so Multiplayer and "Visible to LAN Players" work, and wine-pogue players on your network can join each other's worlds. Other players with Minecraft open show as online friends (UWP versions; the newer GDK game's Social button still reads 0). Phones and consoles signed in to real accounts should be able to join a world you host, if their Minecraft version matches (not yet tested); you can't join theirs. The UWP game's Servers tab joins servers that don't check sign-ins (`online-mode=false`); the GDK game joins only those that run Mojang's own server software on your network, from its Worlds tab (not Geyser). Public servers that check for a real Microsoft account refuse the fake one. Marketplace, Realms and friends over the internet are not available.
+- **Minecraft LAN.** Minecraft (Bedrock, GDK and UWP) signs in to a fake Microsoft account on your PC, so Multiplayer and "Visible to LAN Players" work, and wine-pogue players on your network can join each other's worlds. Other players with Minecraft open show as online friends (UWP versions; the newer GDK game's Social button still reads 0). Phones and consoles signed in to real accounts should be able to join a world you host, if their Minecraft version matches; you can't join theirs. Your own skin is put in the game, for LAN players to see. The UWP game's Servers tab joins servers that don't check sign-ins (`online-mode=false`); the GDK game joins only those that run Mojang's own server software on your network, from its Worlds tab (not Geyser). Public servers that check for a real Microsoft account refuse the fake one. Marketplace, Realms and friends over the internet are not available.
 - **DOS games.** wine-pogue's own DOSBox-X, downloaded and checked for you, goes straight into the game, full screen with our title bar: a 4:3 CRT picture, Sound Blaster 16 and General MIDI music, a speed suited to the game's year, and IPX network games over the LAN or the internet.
 - **Windows 3.x programs.** Full screen and scaled up sharp, menus and dialogs too, on the 256-colour palette display they were written for, with MIDI music through a built-in synthesizer. The Visual Basic and Entertainment Pack runtimes they expect are downloaded, and bugs in Wine's 16-bit support that broke games are fixed.
-- **Whole old Windows.** Windows 1.0 to ME and Windows NT 3.1 to 4.0 boot in wine-pogue's DOSBox-X (`winevdm --boot`), in the same window with our title bar and in-game menu, whose Quit shuts Windows down properly; [Pogue](https://github.com/geoffwoollams/pogue) installs them from their floppies or CDs. A click in the window gives Windows the mouse and keyboard (its Windows key opens its own Start menu), and Ctrl+F10 lets them go. On a Wayland desktop Windows' pointer can drift away from the real one for now.
+- **Whole old Windows.** Windows 1.0 to ME and Windows NT 3.1 to 4.0 boot in wine-pogue's DOSBox-X (`winevdm --boot`), in the same window with our title bar and in-game menu, whose Quit shuts Windows down properly; [Pogue](https://github.com/geoffwoollams/pogue) installs them from their floppies or CDs. A click in the window gives Windows the mouse and keyboard (its Windows key opens its own Start menu), and Ctrl+F10 lets them go.
 - **Steam games, offline.** A game that calls Valve's Steamworks API (`steam_api.dll`, 32-bit or 64-bit) starts without Steam and without the internet: wine-pogue answers it itself as a signed-in, online Steam user with your offline gamertag, who owns the game and all its DLC. It never contacts a Steam client or Valve's servers, so it can't put an account at risk. Cloud saves, stats, achievements and leaderboards are kept on your PC (`~/.local/share/wine-pogue/steam/<appid>/`: `cloud/` and `stats.txt`); nothing is shown or sent, and a game's achievements are whatever names it unlocks (there is no list from the Store page). Other wine-pogue players on your network show up as online Steam friends (with their rich presence), and the game's lobbies, invitations, peer-to-peer packets and the older sockets (`ISteamNetworking`), messages and sockets (`ISteamNetworkingSockets`) work between them over the local network, with no Steam servers: a game that hosts or joins through Steam finds the other players' games on the LAN. There is no Steam overlay, so an invitation arrives as a question window (Join?). Players on other networks need a VPN or a tunnel that passes broadcasts. It doesn't remove or bypass any copy protection: a game whose exe is wrapped with SteamStub, or another protection that checks with Steam itself, still won't start.
 - **GOG games, offline.** A game that uses GOG Galaxy's SDK (`Galaxy.dll` / `Galaxy64.dll`, also through Unity's `GalaxyCSharp`) starts without the Galaxy client and without the internet: wine-pogue loads its own `galaxy.dll` / `galaxy64.dll` instead of the game's copy and answers the SDK itself, with you signed in and online under your offline gamertag. Stats and achievements are kept on your PC (`~/.local/share/wine-pogue/gog/<client id>/stats.txt`, as for Steam games), cloud saves do nothing, and DLC counts as installed only when its `goggame-<id>.info` file is in the game's folder (nothing is unlocked for you). Other wine-pogue players on your network can join a game's lobbies and exchange peer-to-peer packets with it over the local network (nothing goes to GOG). No overlay, no friends list, no leaderboards. A game that runs its own copy protection or checks the Galaxy DLL's signature still won't start.
+- **Games for Windows Live, offline.** PC games that use `xlive.dll` sign in to a local profile under your offline gamertag, keep their profile settings, achievements and protected saves on your PC, and find sessions other wine-pogue players host on your network.
+- **GameSpy and DirectPlay.** Old games' server browsers list what other wine-pogue players host on your network, in GameSpy's place, and DirectPlay games (the first DirectPlay to DirectPlay 8, DirectPlay Voice included) can be hosted, found and joined. See [Playing old games together](https://github.com/geoffwoollams/wine-pogue/wiki/Playing-old-games-together).
+- **What older games ask to have installed.** Microsoft's Visual C++ and Visual Basic runtimes, PhysX, Wine Mono and parts of DirectX are fetched from their publishers and checked when a game needs them, and OpenAL Soft is in the runner for games that expect Creative's OpenAL.
 - **Discord, offline.** A game that expects Discord to be running (Discord Game SDK `discord_game_sdk.dll`, or `discord-rpc`) finds one that answers: the game's presence updates and other calls succeed and do nothing, so nothing hangs or retries. Nothing is sent to Discord.
 - **Windows 8 apps.** Windows 8 and 8.1 Store apps and games, 32-bit ones included, with the Xbox LIVE SDK older games carry answered like Xbox Live.
 - **UWP apps.** The app host Windows 10 and 11 apps expect: full screen or windowed with the app's icon and splash screen, keyboard, mouse, touch and pen input, saves and settings, file pickers, toasts as desktop notifications, the camera, location, web views, and sound and video built in (FFmpeg), with Direct3D 11 and 12 through DXVK and vkd3d-proton.
-- **Web pages in apps.** WebView, WebView2 (in Windows programs too) and Windows Phone's WebBrowser show today's web, H.264 video included, with the Chromium in Electron, which runs unseen beside the app; no Edge is needed. Internet Explorer's control, in older programs, help files and installers, is drawn by it too, with Internet Explorer's own scripting, as in Windows.
+- **Web pages in apps.** WebView, WebView2 (in Windows programs too) and Windows Phone's WebBrowser show today's web, H.264 video included, with the Chromium in Electron, which runs unseen beside the app; no Edge is needed. Internet Explorer's control, in older programs, help files and installers, is drawn by it too, with Internet Explorer's own scripting, as in Windows. More in [Web pages in apps](https://github.com/geoffwoollams/wine-pogue/wiki/Web-pages-in-apps).
 - **WinRT APIs.** Thousands of Windows Runtime classes Wine lacks, from storage, networking and media to sensors, composition and XAML.
 - **Live tiles.** What apps send their Start tiles and badges is kept, read back when they start, and shown on the game's card in Pogue.
 - **ARM apps on x86 PCs.** Apps and games made only for ARM (Windows RT, phones) run through an ARM JIT, and their .NET code on the ARM .NET runtime.
@@ -54,6 +57,23 @@ Everything here is built into wine-pogue; nothing in a game's own files is chang
 - **WinUI 3.** Windows App SDK apps start on the Windows App Runtime and draw; in progress.
 - **GDK games.** The game runtime GDK games reach everything through (`xgameruntime.dll`: the signed-in Xbox user, licence, saves, networking) and GameInput for keyboard, mouse and controllers. Minecraft for Windows' GDK builds play; see the [tested apps](https://github.com/geoffwoollams/wine-pogue/wiki/Tested-apps#gdk-games-microsoft-game-development-kit) for adding one.
 - **Controller support.** Xbox, PlayStation and Switch controllers work in every kind of game: Store and phone games, DOS and Windows 3.x games, file dialogs, and old games that only know the keyboard and mouse (`WINE_PAD_INPUT=1`), with layouts per game in Pogue. A controller's gyro (DualSense, DualShock 4, Switch Pro and Joy-Con) becomes the motion sensors of games that steer by tilting.
+
+### Speed
+
+Much of this is about doing nothing when there is nothing to do:
+
+- A minimised Store app is told it can't be seen, so it can stop drawing, and apps that wait for their next event really wait.
+- The in-game menu, title bar, controller, network and XAML code redraw and look around much less while nothing changes.
+- HEVC, VP9 and AV1 video is decoded on several processor threads, as H.264 is.
+- Web pages in apps are drawn on the other graphics card of a laptop with an NVIDIA one, so it isn't woken for them.
+
+### Safety
+
+- Store apps' and programs' web pages run in a process of their own, in Chromium's sandbox where the system allows it, and pages from the internet don't get at your files or the app's data.
+- What the stand-ins for Steam, GOG Galaxy, GameSpy, Games for Windows Live and DirectPlay receive from the network is checked and limited.
+- Damaged or hostile game files (packages, pictures, video, subtitles, resource and compiled files) are refused instead of read past their end.
+- Saves and settings are written beside the old file and then take its place, so that a crash or power cut leaves the old one.
+- Telemetry servers that games are known to report to are blocked.
 
 ## Game overlay
 
@@ -93,10 +113,7 @@ More in [How to exit games](#how-to-exit-games); launchers can give it their own
 
 wine-pogue is also a Wine runner: add it to Lutris or Heroic like any other Wine version, and run a UWP game the way you run any Windows game. Each [release](https://github.com/geoffwoollams/wine-pogue/releases) has **`wine-pogue-runner-x86_64.tar.xz`**, the patched Wine with DXVK and vkd3d-proton built in. Nothing else needs setting up: Wine reads the app's `AppxManifest.xml` itself as it starts.
 
-| Runner | For |
-| --- | --- |
-| **`wine-pogue-runner-x86_64.tar.xz`** | x86-64 computers: 64-bit, 32-bit and ARM apps, with web pages in them |
-| `wine-pogue-runner-aarch64.tar.xz` | ARM64 (aarch64) computers: the same apps, x86 ones through FEX, and DOS games in an ARM64 build of our DOSBox-X; only Windows 3.x (16-bit) programs don't run there. Tested only under emulation so far, never on a real ARM64 computer. Its folder ends in `-aarch64` |
+It is for 64-bit Linux on x86-64, and runs 64-bit, 32-bit and ARM apps.
 
 Everything is in the runner, Electron for web pages included; no Wine Gecko is needed. Wine doesn't offer to download Mono when it's missing; `WINE_UWP_ADDON_DOWNLOAD=1` brings the dialog back.
 
@@ -108,7 +125,7 @@ mkdir -p ~/.config/heroic/tools/wine
 tar -xJf wine-pogue-runner-x86_64.tar.xz -C ~/.config/heroic/tools/wine             # Heroic
 ```
 
-The archive holds one folder, `wine-<version>` (for example `wine-12.0-rc3-pogue19`), which is the name Lutris and Heroic list it under; restart the launcher so it lists the new version. Step by step:
+The archive holds one folder, `wine-<version>` (for example `wine-12.0-rc3-pogue20`), which is the name Lutris and Heroic list it under; restart the launcher so it lists the new version. Step by step:
 
 **Lutris**
 
@@ -190,7 +207,7 @@ Games from before controllers were common know only the keyboard (and in Windows
 
 ## Requirements
 
-- x86-64 Linux (or ARM64, with the aarch64 runner) with glibc 2.35 or newer (Ubuntu 22.04, Linux Mint 21, Debian 12, Fedora 36 or anything newer)
+- 64-bit Linux on x86-64, with glibc 2.35 or newer (Ubuntu 22.04, Linux Mint 21, Debian 12, Fedora 36 or anything newer)
 - A Vulkan graphics card and driver: recent Mesa (RADV, ANV) or NVIDIA's proprietary driver
 - Python 3
 - Wine's usual libraries: Vulkan loader, FreeType, X11 or Wayland, PulseAudio or ALSA, GnuTLS
@@ -284,6 +301,8 @@ Fetching everything ahead of time for a computer without the internet, and mirro
 | `WINE_UWP_BLOCK_TELEMETRY=0` | Let apps reach `signals.minecraft.net` and `self.events.data.microsoft.com`, the telemetry servers Minecraft reports to. By default these names don't resolve in any app |
 | `WINE_UWP_WEB_BLOCK=name;name` | More web addresses web views refuse (a name matches its subdomains), added to the built-in telemetry list; `0` refuses nothing |
 | `WINE_UWP_WEB_USER_AGENT=...` | The user agent web views send and report (default: Windows' WebView's) |
+| `WINE_UWP_WEBVIEW2=package` | Leave WebView2 to the app's own library instead of wine-pogue's |
+| `WINE_UWP_ELECTRON=/path/folder` | Use another Electron: an unpacked official Linux build. Nothing is downloaded then |
 | `WINE_UWP_ADS=local` | Answer the Unity ad SDK of Microsoft's casual games in the process, as before: a rewarded video counts as watched at once and banners stay empty, with no ad shown |
 | `WINE_UWP_NO_MICROPHONE=1` | The app sees a computer without a microphone (its audio capture fails, as on Windows without one). Set for Forza Horizon 3 in its `apps/` file: its voice chat ends the game when the sign-in to its servers fails |
 | `WINE_REPORT_HOSTNAMES=1` | Report the PC's real IP addresses to the app (off by default) |
@@ -303,9 +322,10 @@ In Pogue, a game's sidebar has **Last log**, **Crash backtrace** (after a crash)
 
 ## Thanks
 
-Where the major parts of wine-pogue that aren't our own come from:
+Thank you first to the developers of **[Wine](https://www.winehq.org)**: everything here is built on their decades of work.
 
-- **Wine** ([winehq.org](https://www.winehq.org)): everything here is built on it.
+And to the people behind the other major parts that aren't our own:
+
 - **[GE-Proton](https://github.com/GloriousEggroll/proton-ge-custom)**: the FFmpeg media backend (ported from its video rework) and its later media fixes, controller and keyboard fixes, game fixes (Max Payne, Return to Krondor, Assetto Corsa, Star Citizen, MapleStory, and the `WINE_DDRAW_MAXGAMETICKS` and `WINE_CURSOR_SCALE` options), vkd3d-proton's D3D12 DLLs and the `wintypes.dll` and `windows.storage.dll` the runners ship.
 - **[xodus-gaming/wine](https://github.com/xodus-gaming/wine)**: the layout of the Microsoft Game Development Kit's runtime interfaces, which our GDK game support (`xgameruntime.dll`, for GDK builds of Minecraft) is written against.
 - **[DXVK](https://github.com/doitsujin/dxvk)** and **[vkd3d-proton](https://github.com/HansKristian-Work/vkd3d-proton)**: Direct3D 10 and 11, and Direct3D 12, on Vulkan.
@@ -315,6 +335,7 @@ Where the major parts of wine-pogue that aren't our own come from:
 - **[DOSBox-X](https://dosbox-x.com)**: DOS games, in our own build; the `crt-lottes-flat` shader gives them their CRT picture.
 - **[FFmpeg](https://ffmpeg.org)** and **[dav1d](https://code.videolan.org/videolan/dav1d)**: audio and video decoding.
 - **[Electron](https://www.electronjs.org)**: web pages in apps (WebView, WebView2, WebBrowser, Internet Explorer's control).
+- **[OpenAL Soft](https://openal-soft.org)**: 3D sound for games that expect OpenAL.
 - **[FluidSynth](https://www.fluidsynth.org)** (in Wine) and the **GeneralUser GS** SoundFont: MIDI music.
 - **[OpenH264](https://www.openh264.org)** (Cisco): software video recording.
 - **[SteamGridDB](https://www.steamgriddb.com)** and its contributors: the icons, covers and banners of Pogue's list of known games.
