@@ -1,0 +1,274 @@
+Subject: Several modules: the texts of our own that apps show, in the player's language
+
+The settings pane, the camera, invitations to a game, a Windows that shuts down in DOSBox-X, pickers' file types,
+switches and date pickers.
+
+diff --git a/dlls/steamclient/lan.c b/dlls/steamclient/lan.c
+--- a/dlls/steamclient/lan.c
++++ b/dlls/steamclient/lan.c
+@@ -10,6 +10,8 @@
+ #include <winsock2.h>
+ #include <ws2tcpip.h>
+ #include "private.h"
++#define POGUE_TEXT_SYSTEM
++#include "wine/poguetext.h"
+ 
+ #if defined(__x86_64__) || defined(__i386__)
+ 
+@@ -802,8 +804,8 @@
+     struct invite_ask *a = arg;
+     WCHAR text[512], who[64];
+     MultiByteToWideChar(CP_UTF8, 0, a->name, -1, who, ARRAY_SIZE(who));
+-    swprintf(text, ARRAY_SIZE(text), L"%s invites you to join their game.\n\nJoin?", who);
+-    if (MessageBoxW(NULL, text, L"Game invitation", MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) == IDYES)
++    swprintf(text, ARRAY_SIZE(text), pogue_text(L"%s invites you to join their game.\n\nJoin?"), who);
++    if (MessageBoxW(NULL, text, pogue_text(L"Game invitation"), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND | pogue_box_flags()) == IDYES)
+     {
+         if (a->lobby)
+         {
+diff --git a/dlls/twinapi.appcore/message_dialog.c b/dlls/twinapi.appcore/message_dialog.c
+--- a/dlls/twinapi.appcore/message_dialog.c
++++ b/dlls/twinapi.appcore/message_dialog.c
+@@ -19,6 +19,8 @@
+ 
+ #include "private.h"
+ #include "wine/iid_once.h"
++#define POGUE_TEXT_SYSTEM
++#include "wine/poguetext.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(twinapi);
+ 
+@@ -1159,7 +1161,7 @@
+     if (!count)
+     {
+         /* no commands: Windows shows a single "Close", and the operation's result is that implicit command */
+-        WindowsCreateString( L"Close", 5, &close );
++        WindowsCreateString( pogue_text( L"Close" ), wcslen( pogue_text( L"Close" ) ), &close );
+         if (SUCCEEDED(create_command( close, NULL, NULL, &op->commands[0] ))) count = op->count = 1;
+         WindowsDeleteString( close );
+     }
+diff --git a/dlls/windows.media.devices/camera_ui.c b/dlls/windows.media.devices/camera_ui.c
+--- a/dlls/windows.media.devices/camera_ui.c
++++ b/dlls/windows.media.devices/camera_ui.c
+@@ -22,6 +22,8 @@
+ #include "winuser.h"
+ #include "wingdi.h"
+ #include "xinput.h"
++#define POGUE_TEXT_SYSTEM
++#include "wine/poguetext.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(capture);
+ 
+@@ -111,8 +113,8 @@
+         SetTextColor( hdc, RGB( 255, 255, 255 ) );
+         font = CreateFontW( -20, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI" );
+         old = SelectObject( hdc, font );
+-        DrawTextW( hdc, ui->capture ? L"Starting the camera\x2026" : L"We can't find your camera.\nCheck that it's connected.",
+-                   -1, &rect, DT_CENTER | DT_VCENTER | (ui->capture ? DT_SINGLELINE : 0) );
++        DrawTextW( hdc, pogue_text( ui->capture ? L"Starting the camera\x2026" : L"We can't find your camera.\nCheck that it's connected." ),
++                   -1, &rect, (pogue_get_language() == POGUE_AR ? DT_RTLREADING : 0) | DT_CENTER | DT_VCENTER | (ui->capture ? DT_SINGLELINE : 0) );
+         SelectObject( hdc, old );
+         DeleteObject( font );
+         return;
+@@ -335,12 +337,12 @@
+     rect.top = max( work.top, rect.top + (rect.bottom - rect.top - cy) / 2 );
+     SetRect( &work, 0, 0, cx, cy );
+     AdjustWindowRectEx( &work, WS_OVERLAPPEDWINDOW, FALSE, 0 );
+-    ui.hwnd = CreateWindowExW( 0, class_name, L"Camera", WS_OVERLAPPEDWINDOW, rect.left, rect.top,
++    ui.hwnd = CreateWindowExW( 0, class_name, pogue_text( L"Camera" ), WS_OVERLAPPEDWINDOW, rect.left, rect.top,
+                                work.right - work.left, work.bottom - work.top, owner, NULL, wc.hInstance, &ui );
+     if (!ui.hwnd) goto done;
+-    ui.take = CreateWindowW( L"BUTTON", L"Take photo", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 0, 0, 0, 0,
++    ui.take = CreateWindowW( L"BUTTON", pogue_text( L"Take photo" ), WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 0, 0, 0, 0,
+                              ui.hwnd, (HMENU)ID_TAKE, wc.hInstance, NULL );
+-    ui.cancel = CreateWindowW( L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, ui.hwnd, (HMENU)ID_CANCEL,
++    ui.cancel = CreateWindowW( L"BUTTON", pogue_text( L"Cancel" ), WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, ui.hwnd, (HMENU)ID_CANCEL,
+                                wc.hInstance, NULL );
+     if (!ui.capture) EnableWindow( ui.take, FALSE );
+     layout( &ui );
+diff --git a/dlls/windows.storage.applicationdata/pickers.c b/dlls/windows.storage.applicationdata/pickers.c
+--- a/dlls/windows.storage.applicationdata/pickers.c
++++ b/dlls/windows.storage.applicationdata/pickers.c
+@@ -41,6 +41,8 @@
+ 
+ #include "stringvector.h"
+ #include "wine/iid_once.h"
++#define POGUE_TEXT_SYSTEM
++#include "wine/poguetext.h"
+ 
+ /* ===== IMap<HSTRING, IVector<HSTRING>> (FileTypeChoices): the app's own vectors, in the order inserted ===== */
+ 
+@@ -283,10 +285,10 @@
+             wcscat( spec, L"*" );
+             wcscat( spec, ext );
+         }
+-        if (*spec) request_add_filter( request, L"Supported files", spec );
++        if (*spec) request_add_filter( request, pogue_text( L"Supported files" ), spec );
+         free( spec );
+     }
+-    if (!request->filter_count) request_add_filter( request, L"All files", L"*.*" );
++    if (!request->filter_count) request_add_filter( request, pogue_text( L"All files" ), L"*.*" );
+ }
+ 
+ /* one filter per extension: Wine's save dialog appends a filter's first extension to a name with any other one */
+diff --git a/dlls/windows.ui/settingspane.c b/dlls/windows.ui/settingspane.c
+--- a/dlls/windows.ui/settingspane.c
++++ b/dlls/windows.ui/settingspane.c
+@@ -10,6 +10,8 @@
+ 
+ #include "wine/debug.h"
+ #include "wine/iid_once.h"
++#define POGUE_TEXT_SYSTEM
++#include "wine/poguetext.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(ui);
+ 
+@@ -674,6 +676,12 @@
+     return (y - top) / item_h;
+ }
+ 
++/* right to left, in Arabic */
++static UINT reading(void)
++{
++    return pogue_get_language() == POGUE_AR ? DT_RIGHT | DT_RTLREADING : 0;
++}
++
+ static void pane_paint( HWND hwnd, struct pane *pane )
+ {
+     PAINTSTRUCT ps;
+@@ -696,11 +704,11 @@
+     SetTextColor( hdc, RGB( 0, 0, 0 ) );
+     SelectObject( hdc, pane->title_font );
+     SetRect( &rc, pane_px( pane, PANE_MARGIN ), pane_px( pane, 28 ), client.right - pane_px( pane, 16 ), pane_px( pane, 72 ) );
+-    DrawTextW( hdc, L"Settings", -1, &rc, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS );
++    DrawTextW( hdc, pogue_text( L"Settings" ), -1, &rc, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS | reading() );
+     SelectObject( hdc, pane->name_font );
+     SetTextColor( hdc, RGB( 0x55, 0x55, 0x55 ) );
+     SetRect( &rc, pane_px( pane, PANE_MARGIN ), pane_px( pane, 72 ), client.right - pane_px( pane, 16 ), pane_px( pane, 100 ) );
+-    DrawTextW( hdc, pane->app_name, -1, &rc, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS );
++    DrawTextW( hdc, pane->app_name, -1, &rc, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS | (reading() & DT_RIGHT) );
+ 
+     SelectObject( hdc, pane->item_font );
+     SetTextColor( hdc, RGB( 0, 0, 0 ) );
+@@ -716,7 +724,7 @@
+         }
+         rc.left = pane_px( pane, PANE_MARGIN );
+         rc.right -= pane_px( pane, 16 );
+-        DrawTextW( hdc, pane->labels[i], -1, &rc, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS );
++        DrawTextW( hdc, pane->labels[i], -1, &rc, (reading() & DT_RIGHT) | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS );
+     }
+     EndPaint( hwnd, &ps );
+ }
+@@ -861,7 +869,7 @@
+     pane.title_font = pane_font( pane.dpi, 20, FW_LIGHT );
+     pane.name_font = pane_font( pane.dpi, 11, FW_NORMAL );
+     pane.item_font = pane_font( pane.dpi, 11, FW_NORMAL );
+-    hwnd = CreateWindowExW( WS_EX_TOOLWINDOW | WS_EX_TOPMOST, class_name, L"Settings", WS_POPUP,
++    hwnd = CreateWindowExW( WS_EX_TOOLWINDOW | WS_EX_TOPMOST, class_name, pogue_text( L"Settings" ), WS_POPUP,
+                             area.right - width, area.top, width, area.bottom - area.top, owner, NULL, cls.hInstance, NULL );
+     if (hwnd)
+     {
+@@ -1058,7 +1066,8 @@
+     HSTRING label;
+     HRESULT hr;
+ 
+-    WindowsCreateString( L"Accounts", 8, &label );
++    const WCHAR *accounts = pogue_text( L"Accounts" );
++    WindowsCreateString( accounts, wcslen( accounts ), &label );
+     hr = command_create( NULL, label, NULL, value );
+     WindowsDeleteString( label );
+     return hr;
+diff --git a/dlls/windows.ui.xaml/calendar.c b/dlls/windows.ui.xaml/calendar.c
+--- a/dlls/windows.ui.xaml/calendar.c
++++ b/dlls/windows.ui.xaml/calendar.c
+@@ -30,6 +30,8 @@
+ #include "windows.globalization.h"
+ #define WIDL_using_Windows_Globalization_DateTimeFormatting
+ #include "windows.globalization.datetimeformatting.h"
++#define POGUE_TEXT_SYSTEM
++#include "wine/poguetext.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(xaml);
+ 
+@@ -1899,7 +1901,7 @@
+         WindowsDeleteString( format );
+     }
+     else if (!(text = get_string( element, L"CalendarDatePicker", L"PlaceholderText" )))
+-        WindowsCreateString( L"select a date", 13, &text );
++        WindowsCreateString( pogue_text( L"select a date" ), wcslen( pogue_text( L"select a date" ) ), &text );
+     ITextBlock_get_Text( block, &current );
+     WindowsCompareStringOrdinal( text, current, &order );
+     if (order) ITextBlock_put_Text( block, text );
+diff --git a/dlls/windows.ui.xaml/range.c b/dlls/windows.ui.xaml/range.c
+--- a/dlls/windows.ui.xaml/range.c
++++ b/dlls/windows.ui.xaml/range.c
+@@ -21,6 +21,8 @@
+ 
+ #include "private.h"
+ #include "control.h"
++#define POGUE_TEXT_SYSTEM
++#include "wine/poguetext.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(xaml);
+ 
+@@ -517,7 +519,7 @@
+         *width = *height = 20;   /* the default style's Width and Height */
+         break;
+     default:
+-        text = content_text( impl->is_on ? impl->on_content : impl->off_content, impl->is_on ? L"On" : L"Off" );
++        text = content_text( impl->is_on ? impl->on_content : impl->off_content, pogue_text( impl->is_on ? L"On" : L"Off" ) );
+         text_format( impl, &format );
+         text_measure( ctx, &format, text, INFINITY, &w, &h );
+         WindowsDeleteString( text );
+@@ -747,7 +749,7 @@
+     dot.y = track.y + 5;
+     draw_shape( ctx, &dot, 0, TRUE, &knob, NULL, 0 );
+ 
+-    str = content_text( impl->is_on ? impl->on_content : impl->off_content, on );
++    str = content_text( impl->is_on ? impl->on_content : impl->off_content, pogue_text( on ) );
+     text_measure( ctx, &format, str, INFINITY, &w, &h );
+     rect.x = track.x + SWITCH_WIDTH + 12;
+     rect.y = b->y + top + (32 - h) / 2;
+diff --git a/programs/winevdm/dosbox_window.c b/programs/winevdm/dosbox_window.c
+--- a/programs/winevdm/dosbox_window.c
++++ b/programs/winevdm/dosbox_window.c
+@@ -32,6 +32,8 @@
+ #include "wine/debug.h"
+ #include "wine/edge_handle.h"
+ #include "dosbox_window.h"
++#define POGUE_TEXT_SYSTEM
++#include "wine/poguetext.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(winevdm);
+ 
+@@ -534,7 +536,7 @@
+ static void shut_down(void)
+ {
+     DWORD now = GetTickCount();
+-    WCHAR title[MAX_PATH + 32];
++    WCHAR title[MAX_PATH + 64];
+ 
+     if (quitting || !shutdown_keys) return;
+     if (shutdown_start && now - keys_time < 5000) return;
+@@ -542,7 +544,7 @@
+     if (!shutdown_start)
+     {
+         shutdown_start = now ? now : 1;
+-        swprintf( title, ARRAY_SIZE(title), L"%s \x2014 Shutting down\x2026", guest_title );
++        swprintf( title, ARRAY_SIZE(title), pogue_text( L"%s \x2014 Shutting down\x2026" ), guest_title );
+         SetWindowTextW( host, title );
+         paint_bar();
+     }
+@@ -573,9 +575,9 @@
+         return;
+     }
+     if (shutdown_state() == 3 &&
+-        MessageBoxW( host, L"Windows hasn't shut down yet.\n\nForce quit? What Windows hasn't saved is lost, and its "
+-                     L"disk may need checking the next time it starts.", guest_title,
+-                     MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 ) == IDYES)
++        MessageBoxW( host, pogue_text( L"Windows hasn't shut down yet.\n\nForce quit? What Windows hasn't saved is lost, and its "
++                                       L"disk may need checking the next time it starts." ), guest_title,
++                     MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | pogue_box_flags() ) == IDYES)
+         force_quit();
+     else shut_down();
+ }

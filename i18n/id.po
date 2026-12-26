@@ -1,0 +1,568 @@
+# wine-pogue: its own texts in Indonesian.
+# Licence: LGPL-3.0-or-later.
+msgid ""
+msgstr ""
+"Language: id\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+# The in-game menu, its keyboard and the achievement popup (programs/pogueoverlay)
+#. menu
+msgid "Resume"
+msgstr "Lanjutkan"
+
+#. menu
+msgid "Keyboard"
+msgstr "Keyboard"
+
+#. menu
+msgid "Pause Game"
+msgstr "Jeda game"
+
+#. menu, system
+msgid "On"
+msgstr "Aktif"
+
+#. menu, system
+msgid "Off"
+msgstr "Nonaktif"
+
+#. menu
+msgid "Save State"
+msgstr "Simpan state"
+
+#. menu
+msgid "Load State"
+msgstr "Muat state"
+
+#. menu
+msgid "Muted"
+msgstr "Dibisukan"
+
+#. menu
+msgid "Volume"
+msgstr "Volume"
+
+#. menu
+msgid "Screenshot"
+msgstr "Screenshot"
+
+#. menu
+msgid "%d unlocked"
+msgstr "%d terbuka"
+
+#. menu
+msgid "Achievements"
+msgstr "Pencapaian"
+
+#. menu
+msgid "Quit Game"
+msgstr "Keluar dari game"
+
+#. menu
+msgid "Shutting down…"
+msgstr "Mematikan…"
+
+#. menu
+msgid "Force Quit"
+msgstr "Paksa Berhenti"
+
+#. menu, web, system
+msgid "Cancel"
+msgstr "Batal"
+
+#. menu
+msgid "Louder"
+msgstr "Lebih keras"
+
+#. menu
+msgid "Quieter"
+msgstr "Lebih pelan"
+
+#. menu
+msgid "Mute"
+msgstr "Bisukan"
+
+#. menu
+msgid "Unmute"
+msgstr "Bunyikan"
+
+#. menu, web
+msgid "Back"
+msgstr "Kembali"
+
+#. menu
+msgid "None unlocked yet"
+msgstr "Belum ada yang terbuka"
+
+#. menu
+msgid "Achievement %s"
+msgstr "Pencapaian %s"
+
+#. menu
+msgid "Slot %d"
+msgstr "Slot %d"
+
+#. menu
+msgid "Empty"
+msgstr "Kosong"
+
+#. menu
+msgid "Couldn't save to slot %d"
+msgstr "Tidak dapat menyimpan ke slot %d"
+
+#. menu
+msgid "Saving to slot %d…"
+msgstr "Menyimpan ke slot %d…"
+
+#. menu
+msgid "Saved to slot %d"
+msgstr "Tersimpan di slot %d"
+
+#. menu
+msgid "Couldn't load slot %d"
+msgstr "Tidak dapat memuat slot %d"
+
+#. menu
+msgid "Screenshot saved"
+msgstr "Screenshot disimpan"
+
+#. menu
+msgid "Couldn't take a screenshot"
+msgstr "Tidak dapat mengambil screenshot"
+
+#. menu
+msgid "Controller disconnected"
+msgstr "Kontroler terputus"
+
+#. menu
+msgid "Shut Windows down?"
+msgstr "Matikan Windows?"
+
+#. menu
+msgid "Quit? What isn't saved is lost"
+msgstr "Keluar? Yang belum disimpan akan hilang"
+
+#. menu
+msgid "Windows hasn't shut down. Force quit? What it hasn't saved is lost"
+msgstr "Windows belum mati. Paksa berhenti? Yang belum disimpan akan hilang"
+
+#. menu
+msgid "Typed in as you go"
+msgstr "Langsung diketik ke game"
+
+#. menu
+msgid "Typed in when you choose Done"
+msgstr "Diketik ke game saat Anda memilih Selesai"
+
+#. menu
+msgid "Volume: muted"
+msgstr "Volume: dibisukan"
+
+#. menu
+msgid "Volume: %d%%"
+msgstr "Volume: %d%%"
+
+#. menu
+msgid "%d%%"
+msgstr "%d%%"
+
+#. menu
+msgid "Achievements %d–%d of %d"
+msgstr "Pencapaian %d–%d dari %d"
+
+#. menu
+msgid "Paused"
+msgstr "Dijeda"
+
+#. menu
+msgid "Pausing…"
+msgstr "Menjeda…"
+
+#. menu
+msgid "Still running"
+msgstr "Masih berjalan"
+
+#. menu
+msgid "Shift"
+msgstr "Shift"
+
+#. menu
+msgid "Done"
+msgstr "Selesai"
+
+#. menu
+msgid "Space"
+msgstr "Spasi"
+
+#. menu
+msgid "Del"
+msgstr "Hapus"
+
+#. menu
+msgid "Enter"
+msgstr "Enter"
+
+#. menu
+msgid "Select"
+msgstr "Pilih"
+
+#. menu
+msgid "Move"
+msgstr "Pindah"
+
+#. menu
+msgid "Key"
+msgstr "Ketik"
+
+#. menu
+msgid "Delete"
+msgstr "Hapus"
+
+#. menu
+msgid "Achievement unlocked"
+msgstr "Pencapaian terbuka"
+
+#. menu
+msgid "Player"
+msgstr "Pemain"
+
+#. menu
+msgid "Run Windows software from every era"
+msgstr "Jalankan perangkat lunak Windows dari segala masa"
+
+# Web pages in apps: questions, the page menu and small windows (dlls/embeddedbrowserwebview, dlls/uwpweb)
+#. web
+msgid "Permission"
+msgstr "Izin"
+
+#. web
+msgid "%s wants to do something only you can allow."
+msgstr "%s ingin melakukan sesuatu yang hanya bisa Anda izinkan."
+
+#. web
+msgid "%s wants to use your microphone."
+msgstr "%s ingin memakai mikrofon Anda."
+
+#. web
+msgid "%s wants to use your camera."
+msgstr "%s ingin memakai kamera Anda."
+
+#. web
+msgid "%s wants to know your location."
+msgstr "%s ingin mengetahui lokasi Anda."
+
+#. web
+msgid "%s wants to show notifications."
+msgstr "%s ingin menampilkan pemberitahuan."
+
+#. web
+msgid "%s wants to use your motion or light sensors."
+msgstr "%s ingin memakai sensor gerak atau cahaya Anda."
+
+#. web
+msgid "%s wants to see text and images you copied."
+msgstr "%s ingin melihat teks dan gambar yang Anda salin."
+
+#. web
+msgid "%s wants to download several files."
+msgstr "%s ingin mengunduh beberapa file."
+
+#. web
+msgid "%s wants to change files on your computer."
+msgstr "%s ingin mengubah file di komputer Anda."
+
+#. web
+msgid "%s wants to play sound by itself."
+msgstr "%s ingin memutar suara secara otomatis."
+
+#. web
+msgid "%s wants to use the fonts on your computer."
+msgstr "%s ingin memakai font di komputer Anda."
+
+#. web
+msgid "%s wants to control your MIDI devices."
+msgstr "%s ingin mengendalikan perangkat MIDI Anda."
+
+#. web
+msgid "%s wants to manage windows on all your displays."
+msgstr "%s ingin mengelola jendela di semua layar Anda."
+
+#. web
+msgid "Allow it?"
+msgstr "Izinkan?"
+
+#. web
+msgid "Certificate"
+msgstr "Sertifikat"
+
+#. web
+msgid "%s asks who you are."
+msgstr "%s menanyakan siapa Anda."
+
+#. web
+msgid "Use this certificate?"
+msgstr "Pakai sertifikat ini?"
+
+#. web
+msgid "Issued by %s"
+msgstr "Diterbitkan oleh %s"
+
+#. web
+msgid "%s is trying to open another program:"
+msgstr "%s mencoba membuka program lain:"
+
+#. web
+msgid "Open it?"
+msgstr "Buka?"
+
+#. web
+msgid "A web page"
+msgstr "Halaman web"
+
+#. web
+msgid "Open a program"
+msgstr "Buka program"
+
+#. web
+msgid "Downloads"
+msgstr "Unduhan"
+
+#. web
+msgid "Nothing was downloaded yet."
+msgstr "Belum ada yang diunduh."
+
+#. web
+msgid "downloading"
+msgstr "mengunduh"
+
+#. web
+msgid "stopped"
+msgstr "dihentikan"
+
+#. web
+msgid "done"
+msgstr "selesai"
+
+#. web
+msgid "%s KB"
+msgstr "%s KB"
+
+#. web
+msgid "%s of %s KB"
+msgstr "%s dari %s KB"
+
+#. web
+msgid "Forward"
+msgstr "Maju"
+
+#. web
+msgid "Refresh"
+msgstr "Muat ulang"
+
+#. web
+msgid "Print"
+msgstr "Cetak"
+
+#. web
+msgid "Open link in new window"
+msgstr "Buka tautan di jendela baru"
+
+#. web
+msgid "Save link as"
+msgstr "Simpan tautan sebagai"
+
+#. web
+msgid "Copy link"
+msgstr "Salin tautan"
+
+#. web
+msgid "Save image as"
+msgstr "Simpan gambar sebagai"
+
+#. web
+msgid "Copy image"
+msgstr "Salin gambar"
+
+#. web
+msgid "Copy image link"
+msgstr "Salin tautan gambar"
+
+#. web
+msgid "Save audio as"
+msgstr "Simpan audio sebagai"
+
+#. web
+msgid "Save video as"
+msgstr "Simpan video sebagai"
+
+#. web
+msgid "Undo"
+msgstr "Urungkan"
+
+#. web
+msgid "Redo"
+msgstr "Ulangi"
+
+#. web
+msgid "Cut"
+msgstr "Potong"
+
+#. web
+msgid "Copy"
+msgstr "Salin"
+
+#. web
+msgid "Paste"
+msgstr "Tempel"
+
+#. web
+msgid "Paste as plain text"
+msgstr "Tempel sebagai teks biasa"
+
+#. web
+msgid "Select all"
+msgstr "Pilih semua"
+
+#. web
+msgid "Inspect"
+msgstr "Periksa"
+
+#. web
+msgid "The page could not be printed."
+msgstr "Halaman tidak bisa dicetak."
+
+#. web
+msgid "Browser Task Manager"
+msgstr "Pengelola Tugas Peramban"
+
+#. web
+msgid "Task"
+msgstr "Tugas"
+
+#. web
+msgid "Process ID"
+msgstr "ID proses"
+
+#. web
+msgid "Browser"
+msgstr "Peramban"
+
+#. web
+msgid "Page"
+msgstr "Halaman"
+
+#. web
+msgid "Utility"
+msgstr "Utilitas"
+
+#. web
+msgid "Sandbox helper"
+msgstr "Pembantu sandbox"
+
+#. web
+msgid "Graphics"
+msgstr "Grafis"
+
+#. web
+msgid "Process"
+msgstr "Proses"
+
+#. web
+msgid "Find"
+msgstr "Cari"
+
+#. web
+msgid "Leave this page? Changes you made may not be saved."
+msgstr "Tinggalkan halaman ini? Perubahan Anda mungkin tidak disimpan."
+
+#. web
+msgid "OK"
+msgstr "OK"
+
+# A page that did not load (webengine/webview2.js)
+#. page
+msgid "This page can’t be reached"
+msgstr "Halaman ini tidak bisa dijangkau"
+
+#. page
+msgid "Its address could not be found."
+msgstr "Alamatnya tidak ditemukan."
+
+#. page
+msgid "There is no internet connection."
+msgstr "Tidak ada koneksi internet."
+
+#. page
+msgid "It refused the connection."
+msgstr "Koneksi ditolak."
+
+#. page
+msgid "It took too long to answer."
+msgstr "Terlalu lama menjawab."
+
+#. page
+msgid "Its certificate is not valid, so the connection isn’t private."
+msgstr "Sertifikatnya tidak valid, jadi koneksi ini tidak privat."
+
+#. page
+msgid "Something went wrong while loading it."
+msgstr "Terjadi masalah saat memuatnya."
+
+# Settings, the camera, messages and invitations of the system
+#. system
+msgid "Settings"
+msgstr "Pengaturan"
+
+#. system
+msgid "Accounts"
+msgstr "Akun"
+
+#. system
+msgid "Camera"
+msgstr "Kamera"
+
+#. system
+msgid "Starting the camera…"
+msgstr "Memulai kamera…"
+
+#. system
+msgid "We can't find your camera.\nCheck that it's connected."
+msgstr "Kamera Anda tidak ditemukan.\nPeriksa apakah sudah tersambung."
+
+#. system
+msgid "Take photo"
+msgstr "Ambil foto"
+
+#. system
+msgid "Close"
+msgstr "Tutup"
+
+#. system
+msgid "Game invitation"
+msgstr "Undangan game"
+
+#. system
+msgid "%s invites you to join their game.\n\nJoin?"
+msgstr "%s mengundang Anda bergabung ke gamenya.\n\nGabung?"
+
+#. system
+msgid "%s — Shutting down…"
+msgstr "%s — Mematikan…"
+
+#. system
+msgid "Windows hasn't shut down yet.\n\nForce quit? What Windows hasn't saved is lost, and its disk may need checking the next time it starts."
+msgstr "Windows belum mati.\n\nPaksa berhenti? Yang belum disimpan Windows akan hilang, dan disknya mungkin perlu diperiksa saat dimulai lagi."
+
+#. system
+msgid "select a date"
+msgstr "pilih tanggal"
+
+#. system
+msgid "Supported files"
+msgstr "File yang didukung"
+
+#. system
+msgid "All files"
+msgstr "Semua file"

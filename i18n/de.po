@@ -1,0 +1,568 @@
+# wine-pogue: its own texts in German.
+# Licence: LGPL-3.0-or-later.
+msgid ""
+msgstr ""
+"Language: de\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+# The in-game menu, its keyboard and the achievement popup (programs/pogueoverlay)
+#. menu
+msgid "Resume"
+msgstr "Fortsetzen"
+
+#. menu
+msgid "Keyboard"
+msgstr "Tastatur"
+
+#. menu
+msgid "Pause Game"
+msgstr "Spiel pausieren"
+
+#. menu, system
+msgid "On"
+msgstr "Ein"
+
+#. menu, system
+msgid "Off"
+msgstr "Aus"
+
+#. menu
+msgid "Save State"
+msgstr "Savestate speichern"
+
+#. menu
+msgid "Load State"
+msgstr "Savestate laden"
+
+#. menu
+msgid "Muted"
+msgstr "Stumm"
+
+#. menu
+msgid "Volume"
+msgstr "Lautstärke"
+
+#. menu
+msgid "Screenshot"
+msgstr "Screenshot"
+
+#. menu
+msgid "%d unlocked"
+msgstr "%d freigeschaltet"
+
+#. menu
+msgid "Achievements"
+msgstr "Erfolge"
+
+#. menu
+msgid "Quit Game"
+msgstr "Spiel beenden"
+
+#. menu
+msgid "Shutting down…"
+msgstr "Wird heruntergefahren …"
+
+#. menu
+msgid "Force Quit"
+msgstr "Beenden erzwingen"
+
+#. menu, web, system
+msgid "Cancel"
+msgstr "Abbrechen"
+
+#. menu
+msgid "Louder"
+msgstr "Lauter"
+
+#. menu
+msgid "Quieter"
+msgstr "Leiser"
+
+#. menu
+msgid "Mute"
+msgstr "Stummschalten"
+
+#. menu
+msgid "Unmute"
+msgstr "Ton einschalten"
+
+#. menu, web
+msgid "Back"
+msgstr "Zurück"
+
+#. menu
+msgid "None unlocked yet"
+msgstr "Noch keine freigeschaltet"
+
+#. menu
+msgid "Achievement %s"
+msgstr "Erfolg %s"
+
+#. menu
+msgid "Slot %d"
+msgstr "Slot %d"
+
+#. menu
+msgid "Empty"
+msgstr "Leer"
+
+#. menu
+msgid "Couldn't save to slot %d"
+msgstr "Speichern in Slot %d fehlgeschlagen"
+
+#. menu
+msgid "Saving to slot %d…"
+msgstr "Wird in Slot %d gespeichert …"
+
+#. menu
+msgid "Saved to slot %d"
+msgstr "In Slot %d gespeichert"
+
+#. menu
+msgid "Couldn't load slot %d"
+msgstr "Slot %d konnte nicht geladen werden"
+
+#. menu
+msgid "Screenshot saved"
+msgstr "Screenshot gespeichert"
+
+#. menu
+msgid "Couldn't take a screenshot"
+msgstr "Screenshot konnte nicht erstellt werden"
+
+#. menu
+msgid "Controller disconnected"
+msgstr "Controller getrennt"
+
+#. menu
+msgid "Shut Windows down?"
+msgstr "Windows herunterfahren?"
+
+#. menu
+msgid "Quit? What isn't saved is lost"
+msgstr "Beenden? Nicht Gespeichertes geht verloren"
+
+#. menu
+msgid "Windows hasn't shut down. Force quit? What it hasn't saved is lost"
+msgstr "Windows wurde nicht heruntergefahren. Beenden erzwingen? Was es nicht gespeichert hat, geht verloren"
+
+#. menu
+msgid "Typed in as you go"
+msgstr "Wird sofort eingegeben"
+
+#. menu
+msgid "Typed in when you choose Done"
+msgstr "Wird eingegeben, wenn Sie „Fertig“ wählen"
+
+#. menu
+msgid "Volume: muted"
+msgstr "Lautstärke: stumm"
+
+#. menu
+msgid "Volume: %d%%"
+msgstr "Lautstärke: %d %%"
+
+#. menu
+msgid "%d%%"
+msgstr "%d %%"
+
+#. menu
+msgid "Achievements %d–%d of %d"
+msgstr "Erfolge %d–%d von %d"
+
+#. menu
+msgid "Paused"
+msgstr "Pausiert"
+
+#. menu
+msgid "Pausing…"
+msgstr "Wird pausiert …"
+
+#. menu
+msgid "Still running"
+msgstr "Läuft weiter"
+
+#. menu
+msgid "Shift"
+msgstr "Umschalt"
+
+#. menu
+msgid "Done"
+msgstr "Fertig"
+
+#. menu
+msgid "Space"
+msgstr "Leertaste"
+
+#. menu
+msgid "Del"
+msgstr "Entf"
+
+#. menu
+msgid "Enter"
+msgstr "Enter"
+
+#. menu
+msgid "Select"
+msgstr "Auswählen"
+
+#. menu
+msgid "Move"
+msgstr "Navigieren"
+
+#. menu
+msgid "Key"
+msgstr "Taste"
+
+#. menu
+msgid "Delete"
+msgstr "Löschen"
+
+#. menu
+msgid "Achievement unlocked"
+msgstr "Erfolg freigeschaltet"
+
+#. menu
+msgid "Player"
+msgstr "Spieler"
+
+#. menu
+msgid "Run Windows software from every era"
+msgstr "Windows-Programme aus allen Zeiten"
+
+# Web pages in apps: questions, the page menu and small windows (dlls/embeddedbrowserwebview, dlls/uwpweb)
+#. web
+msgid "Permission"
+msgstr "Berechtigung"
+
+#. web
+msgid "%s wants to do something only you can allow."
+msgstr "%s möchte etwas tun, das nur Sie erlauben können."
+
+#. web
+msgid "%s wants to use your microphone."
+msgstr "%s möchte Ihr Mikrofon verwenden."
+
+#. web
+msgid "%s wants to use your camera."
+msgstr "%s möchte Ihre Kamera verwenden."
+
+#. web
+msgid "%s wants to know your location."
+msgstr "%s möchte Ihren Standort wissen."
+
+#. web
+msgid "%s wants to show notifications."
+msgstr "%s möchte Benachrichtigungen anzeigen."
+
+#. web
+msgid "%s wants to use your motion or light sensors."
+msgstr "%s möchte Ihre Bewegungs- oder Lichtsensoren verwenden."
+
+#. web
+msgid "%s wants to see text and images you copied."
+msgstr "%s möchte Text und Bilder sehen, die Sie kopiert haben."
+
+#. web
+msgid "%s wants to download several files."
+msgstr "%s möchte mehrere Dateien herunterladen."
+
+#. web
+msgid "%s wants to change files on your computer."
+msgstr "%s möchte Dateien auf Ihrem Computer ändern."
+
+#. web
+msgid "%s wants to play sound by itself."
+msgstr "%s möchte von selbst Ton abspielen."
+
+#. web
+msgid "%s wants to use the fonts on your computer."
+msgstr "%s möchte die Schriftarten auf Ihrem Computer verwenden."
+
+#. web
+msgid "%s wants to control your MIDI devices."
+msgstr "%s möchte Ihre MIDI-Geräte steuern."
+
+#. web
+msgid "%s wants to manage windows on all your displays."
+msgstr "%s möchte Fenster auf allen Ihren Bildschirmen verwalten."
+
+#. web
+msgid "Allow it?"
+msgstr "Erlauben?"
+
+#. web
+msgid "Certificate"
+msgstr "Zertifikat"
+
+#. web
+msgid "%s asks who you are."
+msgstr "%s fragt, wer Sie sind."
+
+#. web
+msgid "Use this certificate?"
+msgstr "Dieses Zertifikat verwenden?"
+
+#. web
+msgid "Issued by %s"
+msgstr "Ausgestellt von %s"
+
+#. web
+msgid "%s is trying to open another program:"
+msgstr "%s versucht, ein anderes Programm zu öffnen:"
+
+#. web
+msgid "Open it?"
+msgstr "Öffnen?"
+
+#. web
+msgid "A web page"
+msgstr "Eine Webseite"
+
+#. web
+msgid "Open a program"
+msgstr "Programm öffnen"
+
+#. web
+msgid "Downloads"
+msgstr "Downloads"
+
+#. web
+msgid "Nothing was downloaded yet."
+msgstr "Es wurde noch nichts heruntergeladen."
+
+#. web
+msgid "downloading"
+msgstr "wird heruntergeladen"
+
+#. web
+msgid "stopped"
+msgstr "angehalten"
+
+#. web
+msgid "done"
+msgstr "fertig"
+
+#. web
+msgid "%s KB"
+msgstr "%s KB"
+
+#. web
+msgid "%s of %s KB"
+msgstr "%s von %s KB"
+
+#. web
+msgid "Forward"
+msgstr "Vorwärts"
+
+#. web
+msgid "Refresh"
+msgstr "Aktualisieren"
+
+#. web
+msgid "Print"
+msgstr "Drucken"
+
+#. web
+msgid "Open link in new window"
+msgstr "Link in neuem Fenster öffnen"
+
+#. web
+msgid "Save link as"
+msgstr "Link speichern unter"
+
+#. web
+msgid "Copy link"
+msgstr "Link kopieren"
+
+#. web
+msgid "Save image as"
+msgstr "Bild speichern unter"
+
+#. web
+msgid "Copy image"
+msgstr "Bild kopieren"
+
+#. web
+msgid "Copy image link"
+msgstr "Bildlink kopieren"
+
+#. web
+msgid "Save audio as"
+msgstr "Audio speichern unter"
+
+#. web
+msgid "Save video as"
+msgstr "Video speichern unter"
+
+#. web
+msgid "Undo"
+msgstr "Rückgängig"
+
+#. web
+msgid "Redo"
+msgstr "Wiederholen"
+
+#. web
+msgid "Cut"
+msgstr "Ausschneiden"
+
+#. web
+msgid "Copy"
+msgstr "Kopieren"
+
+#. web
+msgid "Paste"
+msgstr "Einfügen"
+
+#. web
+msgid "Paste as plain text"
+msgstr "Als reinen Text einfügen"
+
+#. web
+msgid "Select all"
+msgstr "Alles auswählen"
+
+#. web
+msgid "Inspect"
+msgstr "Untersuchen"
+
+#. web
+msgid "The page could not be printed."
+msgstr "Die Seite konnte nicht gedruckt werden."
+
+#. web
+msgid "Browser Task Manager"
+msgstr "Browser-Task-Manager"
+
+#. web
+msgid "Task"
+msgstr "Task"
+
+#. web
+msgid "Process ID"
+msgstr "Prozess-ID"
+
+#. web
+msgid "Browser"
+msgstr "Browser"
+
+#. web
+msgid "Page"
+msgstr "Seite"
+
+#. web
+msgid "Utility"
+msgstr "Dienstprogramm"
+
+#. web
+msgid "Sandbox helper"
+msgstr "Sandbox-Hilfsprozess"
+
+#. web
+msgid "Graphics"
+msgstr "Grafik"
+
+#. web
+msgid "Process"
+msgstr "Prozess"
+
+#. web
+msgid "Find"
+msgstr "Suchen"
+
+#. web
+msgid "Leave this page? Changes you made may not be saved."
+msgstr "Diese Seite verlassen? Ihre Änderungen werden möglicherweise nicht gespeichert."
+
+#. web
+msgid "OK"
+msgstr "OK"
+
+# A page that did not load (webengine/webview2.js)
+#. page
+msgid "This page can’t be reached"
+msgstr "Diese Seite ist nicht erreichbar"
+
+#. page
+msgid "Its address could not be found."
+msgstr "Ihre Adresse wurde nicht gefunden."
+
+#. page
+msgid "There is no internet connection."
+msgstr "Es besteht keine Internetverbindung."
+
+#. page
+msgid "It refused the connection."
+msgstr "Die Verbindung wurde abgelehnt."
+
+#. page
+msgid "It took too long to answer."
+msgstr "Die Antwort hat zu lange gedauert."
+
+#. page
+msgid "Its certificate is not valid, so the connection isn’t private."
+msgstr "Ihr Zertifikat ist ungültig, daher ist die Verbindung nicht privat."
+
+#. page
+msgid "Something went wrong while loading it."
+msgstr "Beim Laden ist etwas schiefgegangen."
+
+# Settings, the camera, messages and invitations of the system
+#. system
+msgid "Settings"
+msgstr "Einstellungen"
+
+#. system
+msgid "Accounts"
+msgstr "Konten"
+
+#. system
+msgid "Camera"
+msgstr "Kamera"
+
+#. system
+msgid "Starting the camera…"
+msgstr "Kamera wird gestartet …"
+
+#. system
+msgid "We can't find your camera.\nCheck that it's connected."
+msgstr "Ihre Kamera wurde nicht gefunden.\nPrüfen Sie, ob sie angeschlossen ist."
+
+#. system
+msgid "Take photo"
+msgstr "Foto aufnehmen"
+
+#. system
+msgid "Close"
+msgstr "Schließen"
+
+#. system
+msgid "Game invitation"
+msgstr "Einladung zum Spiel"
+
+#. system
+msgid "%s invites you to join their game.\n\nJoin?"
+msgstr "%s lädt Sie zum Mitspielen ein.\n\nBeitreten?"
+
+#. system
+msgid "%s — Shutting down…"
+msgstr "%s — Wird heruntergefahren …"
+
+#. system
+msgid "Windows hasn't shut down yet.\n\nForce quit? What Windows hasn't saved is lost, and its disk may need checking the next time it starts."
+msgstr "Windows wurde noch nicht heruntergefahren.\n\nBeenden erzwingen? Was Windows nicht gespeichert hat, geht verloren, und sein Datenträger muss beim nächsten Start möglicherweise überprüft werden."
+
+#. system
+msgid "select a date"
+msgstr "Datum auswählen"
+
+#. system
+msgid "Supported files"
+msgstr "Unterstützte Dateien"
+
+#. system
+msgid "All files"
+msgstr "Alle Dateien"

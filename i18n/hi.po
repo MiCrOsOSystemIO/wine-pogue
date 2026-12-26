@@ -1,0 +1,568 @@
+# wine-pogue: its own texts in Hindi.
+# Licence: LGPL-3.0-or-later.
+msgid ""
+msgstr ""
+"Language: hi\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+# The in-game menu, its keyboard and the achievement popup (programs/pogueoverlay)
+#. menu
+msgid "Resume"
+msgstr "गेम जारी रखें"
+
+#. menu
+msgid "Keyboard"
+msgstr "कीबोर्ड"
+
+#. menu
+msgid "Pause Game"
+msgstr "गेम रोकें"
+
+#. menu, system
+msgid "On"
+msgstr "चालू"
+
+#. menu, system
+msgid "Off"
+msgstr "बंद"
+
+#. menu
+msgid "Save State"
+msgstr "स्टेट सेव करें"
+
+#. menu
+msgid "Load State"
+msgstr "स्टेट लोड करें"
+
+#. menu
+msgid "Muted"
+msgstr "म्यूट"
+
+#. menu
+msgid "Volume"
+msgstr "वॉल्यूम"
+
+#. menu
+msgid "Screenshot"
+msgstr "स्क्रीनशॉट"
+
+#. menu
+msgid "%d unlocked"
+msgstr "%d अनलॉक"
+
+#. menu
+msgid "Achievements"
+msgstr "उपलब्धियाँ"
+
+#. menu
+msgid "Quit Game"
+msgstr "गेम बंद करें"
+
+#. menu
+msgid "Shutting down…"
+msgstr "शट डाउन हो रहा है…"
+
+#. menu
+msgid "Force Quit"
+msgstr "ज़बरदस्ती बंद करें"
+
+#. menu, web, system
+msgid "Cancel"
+msgstr "रद्द करें"
+
+#. menu
+msgid "Louder"
+msgstr "आवाज़ बढ़ाएँ"
+
+#. menu
+msgid "Quieter"
+msgstr "आवाज़ घटाएँ"
+
+#. menu
+msgid "Mute"
+msgstr "म्यूट करें"
+
+#. menu
+msgid "Unmute"
+msgstr "अनम्यूट करें"
+
+#. menu, web
+msgid "Back"
+msgstr "वापस"
+
+#. menu
+msgid "None unlocked yet"
+msgstr "अभी तक कोई अनलॉक नहीं"
+
+#. menu
+msgid "Achievement %s"
+msgstr "उपलब्धि %s"
+
+#. menu
+msgid "Slot %d"
+msgstr "स्लॉट %d"
+
+#. menu
+msgid "Empty"
+msgstr "खाली"
+
+#. menu
+msgid "Couldn't save to slot %d"
+msgstr "स्लॉट %d में सेव नहीं हो सका"
+
+#. menu
+msgid "Saving to slot %d…"
+msgstr "स्लॉट %d में सेव हो रहा है…"
+
+#. menu
+msgid "Saved to slot %d"
+msgstr "स्लॉट %d में सेव हो गया"
+
+#. menu
+msgid "Couldn't load slot %d"
+msgstr "स्लॉट %d लोड नहीं हो सका"
+
+#. menu
+msgid "Screenshot saved"
+msgstr "स्क्रीनशॉट सेव हो गया"
+
+#. menu
+msgid "Couldn't take a screenshot"
+msgstr "स्क्रीनशॉट नहीं लिया जा सका"
+
+#. menu
+msgid "Controller disconnected"
+msgstr "कंट्रोलर डिस्कनेक्ट हो गया"
+
+#. menu
+msgid "Shut Windows down?"
+msgstr "Windows शट डाउन करें?"
+
+#. menu
+msgid "Quit? What isn't saved is lost"
+msgstr "गेम बंद करें? जो सेव नहीं किया, वह चला जाएगा"
+
+#. menu
+msgid "Windows hasn't shut down. Force quit? What it hasn't saved is lost"
+msgstr "Windows शट डाउन नहीं हुआ. ज़बरदस्ती बंद करें? जो सेव नहीं हुआ, वह चला जाएगा"
+
+#. menu
+msgid "Typed in as you go"
+msgstr "टाइप करते ही गेम में जाता है"
+
+#. menu
+msgid "Typed in when you choose Done"
+msgstr "\"हो गया\" चुनने पर गेम में जाता है"
+
+#. menu
+msgid "Volume: muted"
+msgstr "वॉल्यूम: म्यूट"
+
+#. menu
+msgid "Volume: %d%%"
+msgstr "वॉल्यूम: %d%%"
+
+#. menu
+msgid "%d%%"
+msgstr "%d%%"
+
+#. menu
+msgid "Achievements %d–%d of %d"
+msgstr "उपलब्धियाँ %d–%d, कुल %d"
+
+#. menu
+msgid "Paused"
+msgstr "गेम रुका है"
+
+#. menu
+msgid "Pausing…"
+msgstr "गेम रोका जा रहा है…"
+
+#. menu
+msgid "Still running"
+msgstr "गेम चल रहा है"
+
+#. menu
+msgid "Shift"
+msgstr "Shift"
+
+#. menu
+msgid "Done"
+msgstr "हो गया"
+
+#. menu
+msgid "Space"
+msgstr "स्पेस"
+
+#. menu
+msgid "Del"
+msgstr "मिटाएँ"
+
+#. menu
+msgid "Enter"
+msgstr "Enter"
+
+#. menu
+msgid "Select"
+msgstr "चुनें"
+
+#. menu
+msgid "Move"
+msgstr "ऊपर-नीचे जाएँ"
+
+#. menu
+msgid "Key"
+msgstr "टाइप करें"
+
+#. menu
+msgid "Delete"
+msgstr "मिटाएँ"
+
+#. menu
+msgid "Achievement unlocked"
+msgstr "उपलब्धि अनलॉक हुई"
+
+#. menu
+msgid "Player"
+msgstr "खिलाड़ी"
+
+#. menu
+msgid "Run Windows software from every era"
+msgstr "हर दौर के Windows सॉफ़्टवेयर चलाएँ"
+
+# Web pages in apps: questions, the page menu and small windows (dlls/embeddedbrowserwebview, dlls/uwpweb)
+#. web
+msgid "Permission"
+msgstr "अनुमति"
+
+#. web
+msgid "%s wants to do something only you can allow."
+msgstr "%s कुछ ऐसा करना चाहता है जिसकी अनुमति सिर्फ़ आप दे सकते हैं."
+
+#. web
+msgid "%s wants to use your microphone."
+msgstr "%s आपका माइक्रोफ़ोन इस्तेमाल करना चाहता है."
+
+#. web
+msgid "%s wants to use your camera."
+msgstr "%s आपका कैमरा इस्तेमाल करना चाहता है."
+
+#. web
+msgid "%s wants to know your location."
+msgstr "%s आपकी जगह की जानकारी चाहता है."
+
+#. web
+msgid "%s wants to show notifications."
+msgstr "%s सूचनाएँ दिखाना चाहता है."
+
+#. web
+msgid "%s wants to use your motion or light sensors."
+msgstr "%s आपके मोशन या लाइट सेंसर इस्तेमाल करना चाहता है."
+
+#. web
+msgid "%s wants to see text and images you copied."
+msgstr "%s आपका कॉपी किया टेक्स्ट और इमेज देखना चाहता है."
+
+#. web
+msgid "%s wants to download several files."
+msgstr "%s कई फ़ाइलें डाउनलोड करना चाहता है."
+
+#. web
+msgid "%s wants to change files on your computer."
+msgstr "%s आपके कंप्यूटर की फ़ाइलें बदलना चाहता है."
+
+#. web
+msgid "%s wants to play sound by itself."
+msgstr "%s अपने-आप आवाज़ चलाना चाहता है."
+
+#. web
+msgid "%s wants to use the fonts on your computer."
+msgstr "%s आपके कंप्यूटर के फ़ॉन्ट इस्तेमाल करना चाहता है."
+
+#. web
+msgid "%s wants to control your MIDI devices."
+msgstr "%s आपके MIDI डिवाइस नियंत्रित करना चाहता है."
+
+#. web
+msgid "%s wants to manage windows on all your displays."
+msgstr "%s आपकी सभी स्क्रीन पर विंडो मैनेज करना चाहता है."
+
+#. web
+msgid "Allow it?"
+msgstr "अनुमति दें?"
+
+#. web
+msgid "Certificate"
+msgstr "सर्टिफ़िकेट"
+
+#. web
+msgid "%s asks who you are."
+msgstr "%s जानना चाहता है कि आप कौन हैं."
+
+#. web
+msgid "Use this certificate?"
+msgstr "यह सर्टिफ़िकेट इस्तेमाल करें?"
+
+#. web
+msgid "Issued by %s"
+msgstr "जारीकर्ता: %s"
+
+#. web
+msgid "%s is trying to open another program:"
+msgstr "%s दूसरा प्रोग्राम खोलने की कोशिश कर रहा है:"
+
+#. web
+msgid "Open it?"
+msgstr "इसे खोलें?"
+
+#. web
+msgid "A web page"
+msgstr "वेब पेज"
+
+#. web
+msgid "Open a program"
+msgstr "प्रोग्राम खोलें"
+
+#. web
+msgid "Downloads"
+msgstr "डाउनलोड"
+
+#. web
+msgid "Nothing was downloaded yet."
+msgstr "अभी तक कुछ डाउनलोड नहीं हुआ."
+
+#. web
+msgid "downloading"
+msgstr "डाउनलोड हो रहा है"
+
+#. web
+msgid "stopped"
+msgstr "रुका हुआ"
+
+#. web
+msgid "done"
+msgstr "पूरा हुआ"
+
+#. web
+msgid "%s KB"
+msgstr "%s KB"
+
+#. web
+msgid "%s of %s KB"
+msgstr "%s KB, कुल %s KB"
+
+#. web
+msgid "Forward"
+msgstr "आगे"
+
+#. web
+msgid "Refresh"
+msgstr "रीफ़्रेश करें"
+
+#. web
+msgid "Print"
+msgstr "प्रिंट करें"
+
+#. web
+msgid "Open link in new window"
+msgstr "लिंक नई विंडो में खोलें"
+
+#. web
+msgid "Save link as"
+msgstr "लिंक इस नाम से सेव करें"
+
+#. web
+msgid "Copy link"
+msgstr "लिंक कॉपी करें"
+
+#. web
+msgid "Save image as"
+msgstr "इमेज इस नाम से सेव करें"
+
+#. web
+msgid "Copy image"
+msgstr "इमेज कॉपी करें"
+
+#. web
+msgid "Copy image link"
+msgstr "इमेज का लिंक कॉपी करें"
+
+#. web
+msgid "Save audio as"
+msgstr "ऑडियो इस नाम से सेव करें"
+
+#. web
+msgid "Save video as"
+msgstr "वीडियो इस नाम से सेव करें"
+
+#. web
+msgid "Undo"
+msgstr "पहले जैसा करें"
+
+#. web
+msgid "Redo"
+msgstr "फिर से करें"
+
+#. web
+msgid "Cut"
+msgstr "काटें"
+
+#. web
+msgid "Copy"
+msgstr "कॉपी करें"
+
+#. web
+msgid "Paste"
+msgstr "चिपकाएँ"
+
+#. web
+msgid "Paste as plain text"
+msgstr "सादे टेक्स्ट के रूप में चिपकाएँ"
+
+#. web
+msgid "Select all"
+msgstr "सभी चुनें"
+
+#. web
+msgid "Inspect"
+msgstr "जाँचें"
+
+#. web
+msgid "The page could not be printed."
+msgstr "पेज प्रिंट नहीं हो सका."
+
+#. web
+msgid "Browser Task Manager"
+msgstr "ब्राउज़र टास्क मैनेजर"
+
+#. web
+msgid "Task"
+msgstr "टास्क"
+
+#. web
+msgid "Process ID"
+msgstr "प्रोसेस ID"
+
+#. web
+msgid "Browser"
+msgstr "ब्राउज़र"
+
+#. web
+msgid "Page"
+msgstr "पेज"
+
+#. web
+msgid "Utility"
+msgstr "यूटिलिटी"
+
+#. web
+msgid "Sandbox helper"
+msgstr "सैंडबॉक्स सहायक"
+
+#. web
+msgid "Graphics"
+msgstr "ग्राफ़िक्स"
+
+#. web
+msgid "Process"
+msgstr "प्रोसेस"
+
+#. web
+msgid "Find"
+msgstr "खोजें"
+
+#. web
+msgid "Leave this page? Changes you made may not be saved."
+msgstr "यह पेज छोड़ें? आपके किए बदलाव शायद सेव न हों."
+
+#. web
+msgid "OK"
+msgstr "ठीक है"
+
+# A page that did not load (webengine/webview2.js)
+#. page
+msgid "This page can’t be reached"
+msgstr "इस पेज तक नहीं पहुँचा जा सका"
+
+#. page
+msgid "Its address could not be found."
+msgstr "इसका पता नहीं मिला."
+
+#. page
+msgid "There is no internet connection."
+msgstr "इंटरनेट कनेक्शन नहीं है."
+
+#. page
+msgid "It refused the connection."
+msgstr "इसने कनेक्शन अस्वीकार कर दिया."
+
+#. page
+msgid "It took too long to answer."
+msgstr "जवाब आने में बहुत देर लगी."
+
+#. page
+msgid "Its certificate is not valid, so the connection isn’t private."
+msgstr "इसका सर्टिफ़िकेट मान्य नहीं है, इसलिए कनेक्शन निजी नहीं है."
+
+#. page
+msgid "Something went wrong while loading it."
+msgstr "इसे लोड करते समय कुछ गड़बड़ हुई."
+
+# Settings, the camera, messages and invitations of the system
+#. system
+msgid "Settings"
+msgstr "सेटिंग"
+
+#. system
+msgid "Accounts"
+msgstr "खाते"
+
+#. system
+msgid "Camera"
+msgstr "कैमरा"
+
+#. system
+msgid "Starting the camera…"
+msgstr "कैमरा शुरू हो रहा है…"
+
+#. system
+msgid "We can't find your camera.\nCheck that it's connected."
+msgstr "आपका कैमरा नहीं मिला.\nदेखें कि वह कनेक्ट है या नहीं."
+
+#. system
+msgid "Take photo"
+msgstr "फ़ोटो लें"
+
+#. system
+msgid "Close"
+msgstr "बंद करें"
+
+#. system
+msgid "Game invitation"
+msgstr "गेम का न्योता"
+
+#. system
+msgid "%s invites you to join their game.\n\nJoin?"
+msgstr "%s ने आपको अपने गेम में बुलाया है.\n\nशामिल हों?"
+
+#. system
+msgid "%s — Shutting down…"
+msgstr "%s — शट डाउन हो रहा है…"
+
+#. system
+msgid "Windows hasn't shut down yet.\n\nForce quit? What Windows hasn't saved is lost, and its disk may need checking the next time it starts."
+msgstr "Windows अभी तक शट डाउन नहीं हुआ.\n\nज़बरदस्ती बंद करें? जो Windows ने सेव नहीं किया, वह चला जाएगा और अगली बार शुरू होने पर उसकी डिस्क की जाँच करनी पड़ सकती है."
+
+#. system
+msgid "select a date"
+msgstr "तारीख चुनें"
+
+#. system
+msgid "Supported files"
+msgstr "काम करने वाली फ़ाइलें"
+
+#. system
+msgid "All files"
+msgstr "सभी फ़ाइलें"

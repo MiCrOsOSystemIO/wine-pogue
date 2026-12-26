@@ -1,0 +1,568 @@
+# wine-pogue: its own texts in Ukrainian.
+# Licence: LGPL-3.0-or-later.
+msgid ""
+msgstr ""
+"Language: uk\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+# The in-game menu, its keyboard and the achievement popup (programs/pogueoverlay)
+#. menu
+msgid "Resume"
+msgstr "Продовжити"
+
+#. menu
+msgid "Keyboard"
+msgstr "Клавіатура"
+
+#. menu
+msgid "Pause Game"
+msgstr "Призупиняти гру"
+
+#. menu, system
+msgid "On"
+msgstr "Увімкнено"
+
+#. menu, system
+msgid "Off"
+msgstr "Вимкнено"
+
+#. menu
+msgid "Save State"
+msgstr "Зберегти стан"
+
+#. menu
+msgid "Load State"
+msgstr "Завантажити стан"
+
+#. menu
+msgid "Muted"
+msgstr "Без звуку"
+
+#. menu
+msgid "Volume"
+msgstr "Гучність"
+
+#. menu
+msgid "Screenshot"
+msgstr "Знімок екрана"
+
+#. menu
+msgid "%d unlocked"
+msgstr "Відкрито: %d"
+
+#. menu
+msgid "Achievements"
+msgstr "Досягнення"
+
+#. menu
+msgid "Quit Game"
+msgstr "Вийти з гри"
+
+#. menu
+msgid "Shutting down…"
+msgstr "Завершуємо роботу…"
+
+#. menu
+msgid "Force Quit"
+msgstr "Примусово завершити"
+
+#. menu, web, system
+msgid "Cancel"
+msgstr "Скасувати"
+
+#. menu
+msgid "Louder"
+msgstr "Гучніше"
+
+#. menu
+msgid "Quieter"
+msgstr "Тихіше"
+
+#. menu
+msgid "Mute"
+msgstr "Вимкнути звук"
+
+#. menu
+msgid "Unmute"
+msgstr "Увімкнути звук"
+
+#. menu, web
+msgid "Back"
+msgstr "Назад"
+
+#. menu
+msgid "None unlocked yet"
+msgstr "Ще нічого не відкрито"
+
+#. menu
+msgid "Achievement %s"
+msgstr "Досягнення %s"
+
+#. menu
+msgid "Slot %d"
+msgstr "Слот %d"
+
+#. menu
+msgid "Empty"
+msgstr "Порожньо"
+
+#. menu
+msgid "Couldn't save to slot %d"
+msgstr "Не вдалося зберегти в слот %d"
+
+#. menu
+msgid "Saving to slot %d…"
+msgstr "Зберігаємо в слот %d…"
+
+#. menu
+msgid "Saved to slot %d"
+msgstr "Збережено в слот %d"
+
+#. menu
+msgid "Couldn't load slot %d"
+msgstr "Не вдалося завантажити слот %d"
+
+#. menu
+msgid "Screenshot saved"
+msgstr "Знімок екрана збережено"
+
+#. menu
+msgid "Couldn't take a screenshot"
+msgstr "Не вдалося зробити знімок екрана"
+
+#. menu
+msgid "Controller disconnected"
+msgstr "Контролер від'єднано"
+
+#. menu
+msgid "Shut Windows down?"
+msgstr "Завершити роботу Windows?"
+
+#. menu
+msgid "Quit? What isn't saved is lost"
+msgstr "Вийти? Усе незбережене буде втрачено"
+
+#. menu
+msgid "Windows hasn't shut down. Force quit? What it hasn't saved is lost"
+msgstr "Windows не завершила роботу. Завершити примусово? Усе, що вона не зберегла, буде втрачено"
+
+#. menu
+msgid "Typed in as you go"
+msgstr "Вводиться одразу"
+
+#. menu
+msgid "Typed in when you choose Done"
+msgstr "Вводиться, коли ви виберете «Готово»"
+
+#. menu
+msgid "Volume: muted"
+msgstr "Гучність: без звуку"
+
+#. menu
+msgid "Volume: %d%%"
+msgstr "Гучність: %d%%"
+
+#. menu
+msgid "%d%%"
+msgstr "%d%%"
+
+#. menu
+msgid "Achievements %d–%d of %d"
+msgstr "Досягнення %d–%d з %d"
+
+#. menu
+msgid "Paused"
+msgstr "Призупинено"
+
+#. menu
+msgid "Pausing…"
+msgstr "Призупинення…"
+
+#. menu
+msgid "Still running"
+msgstr "Гра триває"
+
+#. menu
+msgid "Shift"
+msgstr "Shift"
+
+#. menu
+msgid "Done"
+msgstr "Готово"
+
+#. menu
+msgid "Space"
+msgstr "Пробіл"
+
+#. menu
+msgid "Del"
+msgstr "Видал."
+
+#. menu
+msgid "Enter"
+msgstr "Enter"
+
+#. menu
+msgid "Select"
+msgstr "Вибрати"
+
+#. menu
+msgid "Move"
+msgstr "Переміститися"
+
+#. menu
+msgid "Key"
+msgstr "Клавіша"
+
+#. menu
+msgid "Delete"
+msgstr "Видалити"
+
+#. menu
+msgid "Achievement unlocked"
+msgstr "Досягнення відкрито"
+
+#. menu
+msgid "Player"
+msgstr "Гравець"
+
+#. menu
+msgid "Run Windows software from every era"
+msgstr "Програми Windows усіх часів"
+
+# Web pages in apps: questions, the page menu and small windows (dlls/embeddedbrowserwebview, dlls/uwpweb)
+#. web
+msgid "Permission"
+msgstr "Дозвіл"
+
+#. web
+msgid "%s wants to do something only you can allow."
+msgstr "%s хоче зробити те, що можете дозволити лише ви."
+
+#. web
+msgid "%s wants to use your microphone."
+msgstr "%s хоче використовувати ваш мікрофон."
+
+#. web
+msgid "%s wants to use your camera."
+msgstr "%s хоче використовувати вашу камеру."
+
+#. web
+msgid "%s wants to know your location."
+msgstr "%s хоче дізнатися ваше місцезнаходження."
+
+#. web
+msgid "%s wants to show notifications."
+msgstr "%s хоче показувати сповіщення."
+
+#. web
+msgid "%s wants to use your motion or light sensors."
+msgstr "%s хоче використовувати датчики руху або світла."
+
+#. web
+msgid "%s wants to see text and images you copied."
+msgstr "%s хоче бачити скопійовані вами текст і зображення."
+
+#. web
+msgid "%s wants to download several files."
+msgstr "%s хоче завантажити кілька файлів."
+
+#. web
+msgid "%s wants to change files on your computer."
+msgstr "%s хоче змінювати файли на вашому комп'ютері."
+
+#. web
+msgid "%s wants to play sound by itself."
+msgstr "%s хоче самостійно відтворювати звук."
+
+#. web
+msgid "%s wants to use the fonts on your computer."
+msgstr "%s хоче використовувати шрифти на вашому комп'ютері."
+
+#. web
+msgid "%s wants to control your MIDI devices."
+msgstr "%s хоче керувати вашими MIDI-пристроями."
+
+#. web
+msgid "%s wants to manage windows on all your displays."
+msgstr "%s хоче керувати вікнами на всіх ваших екранах."
+
+#. web
+msgid "Allow it?"
+msgstr "Дозволити?"
+
+#. web
+msgid "Certificate"
+msgstr "Сертифікат"
+
+#. web
+msgid "%s asks who you are."
+msgstr "%s запитує, хто ви."
+
+#. web
+msgid "Use this certificate?"
+msgstr "Використати цей сертифікат?"
+
+#. web
+msgid "Issued by %s"
+msgstr "Ким видано: %s"
+
+#. web
+msgid "%s is trying to open another program:"
+msgstr "%s намагається відкрити іншу програму:"
+
+#. web
+msgid "Open it?"
+msgstr "Відкрити?"
+
+#. web
+msgid "A web page"
+msgstr "Вебсторінка"
+
+#. web
+msgid "Open a program"
+msgstr "Відкрити програму"
+
+#. web
+msgid "Downloads"
+msgstr "Завантаження"
+
+#. web
+msgid "Nothing was downloaded yet."
+msgstr "Ще нічого не завантажено."
+
+#. web
+msgid "downloading"
+msgstr "завантажується"
+
+#. web
+msgid "stopped"
+msgstr "зупинено"
+
+#. web
+msgid "done"
+msgstr "готово"
+
+#. web
+msgid "%s KB"
+msgstr "%s КБ"
+
+#. web
+msgid "%s of %s KB"
+msgstr "%s з %s КБ"
+
+#. web
+msgid "Forward"
+msgstr "Вперед"
+
+#. web
+msgid "Refresh"
+msgstr "Оновити"
+
+#. web
+msgid "Print"
+msgstr "Друк"
+
+#. web
+msgid "Open link in new window"
+msgstr "Відкрити посилання в новому вікні"
+
+#. web
+msgid "Save link as"
+msgstr "Зберегти посилання як"
+
+#. web
+msgid "Copy link"
+msgstr "Копіювати посилання"
+
+#. web
+msgid "Save image as"
+msgstr "Зберегти зображення як"
+
+#. web
+msgid "Copy image"
+msgstr "Копіювати зображення"
+
+#. web
+msgid "Copy image link"
+msgstr "Копіювати посилання на зображення"
+
+#. web
+msgid "Save audio as"
+msgstr "Зберегти аудіо як"
+
+#. web
+msgid "Save video as"
+msgstr "Зберегти відео як"
+
+#. web
+msgid "Undo"
+msgstr "Скасувати"
+
+#. web
+msgid "Redo"
+msgstr "Повторити"
+
+#. web
+msgid "Cut"
+msgstr "Вирізати"
+
+#. web
+msgid "Copy"
+msgstr "Копіювати"
+
+#. web
+msgid "Paste"
+msgstr "Вставити"
+
+#. web
+msgid "Paste as plain text"
+msgstr "Вставити як звичайний текст"
+
+#. web
+msgid "Select all"
+msgstr "Вибрати все"
+
+#. web
+msgid "Inspect"
+msgstr "Дослідити"
+
+#. web
+msgid "The page could not be printed."
+msgstr "Не вдалося надрукувати сторінку."
+
+#. web
+msgid "Browser Task Manager"
+msgstr "Диспетчер завдань браузера"
+
+#. web
+msgid "Task"
+msgstr "Завдання"
+
+#. web
+msgid "Process ID"
+msgstr "ID процесу"
+
+#. web
+msgid "Browser"
+msgstr "Браузер"
+
+#. web
+msgid "Page"
+msgstr "Сторінка"
+
+#. web
+msgid "Utility"
+msgstr "Службовий процес"
+
+#. web
+msgid "Sandbox helper"
+msgstr "Помічник пісочниці"
+
+#. web
+msgid "Graphics"
+msgstr "Графіка"
+
+#. web
+msgid "Process"
+msgstr "Процес"
+
+#. web
+msgid "Find"
+msgstr "Знайти"
+
+#. web
+msgid "Leave this page? Changes you made may not be saved."
+msgstr "Залишити цю сторінку? Зміни можуть не зберегтися."
+
+#. web
+msgid "OK"
+msgstr "OK"
+
+# A page that did not load (webengine/webview2.js)
+#. page
+msgid "This page can’t be reached"
+msgstr "Не вдається відкрити цю сторінку"
+
+#. page
+msgid "Its address could not be found."
+msgstr "Не вдалося знайти її адресу."
+
+#. page
+msgid "There is no internet connection."
+msgstr "Немає підключення до інтернету."
+
+#. page
+msgid "It refused the connection."
+msgstr "У підключенні відмовлено."
+
+#. page
+msgid "It took too long to answer."
+msgstr "Відповідь тривала надто довго."
+
+#. page
+msgid "Its certificate is not valid, so the connection isn’t private."
+msgstr "Сертифікат недійсний, тому підключення не захищене."
+
+#. page
+msgid "Something went wrong while loading it."
+msgstr "Під час завантаження щось пішло не так."
+
+# Settings, the camera, messages and invitations of the system
+#. system
+msgid "Settings"
+msgstr "Налаштування"
+
+#. system
+msgid "Accounts"
+msgstr "Облікові записи"
+
+#. system
+msgid "Camera"
+msgstr "Камера"
+
+#. system
+msgid "Starting the camera…"
+msgstr "Запуск камери…"
+
+#. system
+msgid "We can't find your camera.\nCheck that it's connected."
+msgstr "Не вдалося знайти камеру.\nПеревірте, чи її підключено."
+
+#. system
+msgid "Take photo"
+msgstr "Зробити фото"
+
+#. system
+msgid "Close"
+msgstr "Закрити"
+
+#. system
+msgid "Game invitation"
+msgstr "Запрошення до гри"
+
+#. system
+msgid "%s invites you to join their game.\n\nJoin?"
+msgstr "%s запрошує вас до своєї гри.\n\nПриєднатися?"
+
+#. system
+msgid "%s — Shutting down…"
+msgstr "%s — Завершуємо роботу…"
+
+#. system
+msgid "Windows hasn't shut down yet.\n\nForce quit? What Windows hasn't saved is lost, and its disk may need checking the next time it starts."
+msgstr "Windows ще не завершила роботу.\n\nЗавершити примусово? Усе, що Windows не зберегла, буде втрачено, а під час наступного запуску може знадобитися перевірка її диска."
+
+#. system
+msgid "select a date"
+msgstr "виберіть дату"
+
+#. system
+msgid "Supported files"
+msgstr "Підтримувані файли"
+
+#. system
+msgid "All files"
+msgstr "Усі файли"

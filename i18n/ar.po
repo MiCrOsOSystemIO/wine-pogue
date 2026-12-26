@@ -1,0 +1,568 @@
+# wine-pogue: its own texts in Arabic.
+# Licence: LGPL-3.0-or-later.
+msgid ""
+msgstr ""
+"Language: ar\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+# The in-game menu, its keyboard and the achievement popup (programs/pogueoverlay)
+#. menu
+msgid "Resume"
+msgstr "استئناف"
+
+#. menu
+msgid "Keyboard"
+msgstr "لوحة المفاتيح"
+
+#. menu
+msgid "Pause Game"
+msgstr "إيقاف اللعبة مؤقتاً"
+
+#. menu, system
+msgid "On"
+msgstr "مفعّل"
+
+#. menu, system
+msgid "Off"
+msgstr "معطّل"
+
+#. menu
+msgid "Save State"
+msgstr "حفظ الحالة"
+
+#. menu
+msgid "Load State"
+msgstr "تحميل الحالة"
+
+#. menu
+msgid "Muted"
+msgstr "مكتوم"
+
+#. menu
+msgid "Volume"
+msgstr "مستوى الصوت"
+
+#. menu
+msgid "Screenshot"
+msgstr "لقطة شاشة"
+
+#. menu
+msgid "%d unlocked"
+msgstr "المفتوحة: %d"
+
+#. menu
+msgid "Achievements"
+msgstr "الإنجازات"
+
+#. menu
+msgid "Quit Game"
+msgstr "الخروج من اللعبة"
+
+#. menu
+msgid "Shutting down…"
+msgstr "جارٍ إيقاف التشغيل…"
+
+#. menu
+msgid "Force Quit"
+msgstr "فرض الإنهاء"
+
+#. menu, web, system
+msgid "Cancel"
+msgstr "إلغاء"
+
+#. menu
+msgid "Louder"
+msgstr "رفع الصوت"
+
+#. menu
+msgid "Quieter"
+msgstr "خفض الصوت"
+
+#. menu
+msgid "Mute"
+msgstr "كتم الصوت"
+
+#. menu
+msgid "Unmute"
+msgstr "إلغاء كتم الصوت"
+
+#. menu, web
+msgid "Back"
+msgstr "رجوع"
+
+#. menu
+msgid "None unlocked yet"
+msgstr "لم يُفتح أي إنجاز بعد"
+
+#. menu
+msgid "Achievement %s"
+msgstr "الإنجاز %s"
+
+#. menu
+msgid "Slot %d"
+msgstr "الخانة %d"
+
+#. menu
+msgid "Empty"
+msgstr "فارغة"
+
+#. menu
+msgid "Couldn't save to slot %d"
+msgstr "تعذّر الحفظ في الخانة %d"
+
+#. menu
+msgid "Saving to slot %d…"
+msgstr "جارٍ الحفظ في الخانة %d…"
+
+#. menu
+msgid "Saved to slot %d"
+msgstr "تم الحفظ في الخانة %d"
+
+#. menu
+msgid "Couldn't load slot %d"
+msgstr "تعذّر تحميل الخانة %d"
+
+#. menu
+msgid "Screenshot saved"
+msgstr "تم حفظ لقطة الشاشة"
+
+#. menu
+msgid "Couldn't take a screenshot"
+msgstr "تعذّر التقاط لقطة الشاشة"
+
+#. menu
+msgid "Controller disconnected"
+msgstr "انقطع اتصال وحدة التحكم"
+
+#. menu
+msgid "Shut Windows down?"
+msgstr "إيقاف تشغيل Windows؟"
+
+#. menu
+msgid "Quit? What isn't saved is lost"
+msgstr "الخروج؟ سيضيع ما لم يُحفظ"
+
+#. menu
+msgid "Windows hasn't shut down. Force quit? What it hasn't saved is lost"
+msgstr "لم يتوقف Windows عن العمل. فرض الإنهاء؟ سيضيع ما لم يحفظه"
+
+#. menu
+msgid "Typed in as you go"
+msgstr "يُكتب في اللعبة مباشرةً"
+
+#. menu
+msgid "Typed in when you choose Done"
+msgstr "يُكتب في اللعبة عند اختيار «تم»"
+
+#. menu
+msgid "Volume: muted"
+msgstr "الصوت مكتوم"
+
+#. menu
+msgid "Volume: %d%%"
+msgstr "مستوى الصوت: %d%%"
+
+#. menu
+msgid "%d%%"
+msgstr "%d%%"
+
+#. menu
+msgid "Achievements %d–%d of %d"
+msgstr "الإنجازات %d–%d من %d"
+
+#. menu
+msgid "Paused"
+msgstr "متوقفة مؤقتاً"
+
+#. menu
+msgid "Pausing…"
+msgstr "جارٍ الإيقاف المؤقت…"
+
+#. menu
+msgid "Still running"
+msgstr "ما زالت تعمل"
+
+#. menu
+msgid "Shift"
+msgstr "Shift"
+
+#. menu
+msgid "Done"
+msgstr "تم"
+
+#. menu
+msgid "Space"
+msgstr "مسافة"
+
+#. menu
+msgid "Del"
+msgstr "حذف"
+
+#. menu
+msgid "Enter"
+msgstr "Enter"
+
+#. menu
+msgid "Select"
+msgstr "اختيار"
+
+#. menu
+msgid "Move"
+msgstr "تنقّل"
+
+#. menu
+msgid "Key"
+msgstr "كتابة"
+
+#. menu
+msgid "Delete"
+msgstr "حذف"
+
+#. menu
+msgid "Achievement unlocked"
+msgstr "تم فتح إنجاز"
+
+#. menu
+msgid "Player"
+msgstr "اللاعب"
+
+#. menu
+msgid "Run Windows software from every era"
+msgstr "تشغيل برامج Windows من كل العصور"
+
+# Web pages in apps: questions, the page menu and small windows (dlls/embeddedbrowserwebview, dlls/uwpweb)
+#. web
+msgid "Permission"
+msgstr "إذن"
+
+#. web
+msgid "%s wants to do something only you can allow."
+msgstr "يريد %s القيام بشيء لا يمكن لأحد غيرك السماح به."
+
+#. web
+msgid "%s wants to use your microphone."
+msgstr "يريد %s استخدام الميكروفون."
+
+#. web
+msgid "%s wants to use your camera."
+msgstr "يريد %s استخدام الكاميرا."
+
+#. web
+msgid "%s wants to know your location."
+msgstr "يريد %s معرفة موقعك."
+
+#. web
+msgid "%s wants to show notifications."
+msgstr "يريد %s عرض الإشعارات."
+
+#. web
+msgid "%s wants to use your motion or light sensors."
+msgstr "يريد %s استخدام مستشعرات الحركة أو الضوء."
+
+#. web
+msgid "%s wants to see text and images you copied."
+msgstr "يريد %s رؤية ما نسخته من نصوص وصور."
+
+#. web
+msgid "%s wants to download several files."
+msgstr "يريد %s تنزيل عدة ملفات."
+
+#. web
+msgid "%s wants to change files on your computer."
+msgstr "يريد %s تغيير ملفات على الكمبيوتر."
+
+#. web
+msgid "%s wants to play sound by itself."
+msgstr "يريد %s تشغيل الصوت تلقائياً."
+
+#. web
+msgid "%s wants to use the fonts on your computer."
+msgstr "يريد %s استخدام الخطوط الموجودة على الكمبيوتر."
+
+#. web
+msgid "%s wants to control your MIDI devices."
+msgstr "يريد %s التحكم في أجهزة MIDI."
+
+#. web
+msgid "%s wants to manage windows on all your displays."
+msgstr "يريد %s إدارة النوافذ على كل الشاشات."
+
+#. web
+msgid "Allow it?"
+msgstr "السماح بذلك؟"
+
+#. web
+msgid "Certificate"
+msgstr "شهادة"
+
+#. web
+msgid "%s asks who you are."
+msgstr "يسأل %s عن هويتك."
+
+#. web
+msgid "Use this certificate?"
+msgstr "استخدام هذه الشهادة؟"
+
+#. web
+msgid "Issued by %s"
+msgstr "صادرة عن %s"
+
+#. web
+msgid "%s is trying to open another program:"
+msgstr "يحاول %s فتح برنامج آخر:"
+
+#. web
+msgid "Open it?"
+msgstr "فتحه؟"
+
+#. web
+msgid "A web page"
+msgstr "صفحة ويب"
+
+#. web
+msgid "Open a program"
+msgstr "فتح برنامج"
+
+#. web
+msgid "Downloads"
+msgstr "التنزيلات"
+
+#. web
+msgid "Nothing was downloaded yet."
+msgstr "لم يتم تنزيل أي شيء بعد."
+
+#. web
+msgid "downloading"
+msgstr "جارٍ التنزيل"
+
+#. web
+msgid "stopped"
+msgstr "متوقف"
+
+#. web
+msgid "done"
+msgstr "مكتمل"
+
+#. web
+msgid "%s KB"
+msgstr "%s كيلوبايت"
+
+#. web
+msgid "%s of %s KB"
+msgstr "%s من %s كيلوبايت"
+
+#. web
+msgid "Forward"
+msgstr "التالي"
+
+#. web
+msgid "Refresh"
+msgstr "تحديث"
+
+#. web
+msgid "Print"
+msgstr "طباعة"
+
+#. web
+msgid "Open link in new window"
+msgstr "فتح الرابط في نافذة جديدة"
+
+#. web
+msgid "Save link as"
+msgstr "حفظ الرابط باسم"
+
+#. web
+msgid "Copy link"
+msgstr "نسخ الرابط"
+
+#. web
+msgid "Save image as"
+msgstr "حفظ الصورة باسم"
+
+#. web
+msgid "Copy image"
+msgstr "نسخ الصورة"
+
+#. web
+msgid "Copy image link"
+msgstr "نسخ رابط الصورة"
+
+#. web
+msgid "Save audio as"
+msgstr "حفظ الصوت باسم"
+
+#. web
+msgid "Save video as"
+msgstr "حفظ الفيديو باسم"
+
+#. web
+msgid "Undo"
+msgstr "تراجع"
+
+#. web
+msgid "Redo"
+msgstr "إعادة"
+
+#. web
+msgid "Cut"
+msgstr "قص"
+
+#. web
+msgid "Copy"
+msgstr "نسخ"
+
+#. web
+msgid "Paste"
+msgstr "لصق"
+
+#. web
+msgid "Paste as plain text"
+msgstr "لصق كنص عادي"
+
+#. web
+msgid "Select all"
+msgstr "تحديد الكل"
+
+#. web
+msgid "Inspect"
+msgstr "فحص"
+
+#. web
+msgid "The page could not be printed."
+msgstr "تعذّرت طباعة الصفحة."
+
+#. web
+msgid "Browser Task Manager"
+msgstr "مدير مهام المتصفح"
+
+#. web
+msgid "Task"
+msgstr "المهمة"
+
+#. web
+msgid "Process ID"
+msgstr "معرّف العملية"
+
+#. web
+msgid "Browser"
+msgstr "المتصفح"
+
+#. web
+msgid "Page"
+msgstr "الصفحة"
+
+#. web
+msgid "Utility"
+msgstr "أداة مساعدة"
+
+#. web
+msgid "Sandbox helper"
+msgstr "مساعد وضع الحماية"
+
+#. web
+msgid "Graphics"
+msgstr "الرسومات"
+
+#. web
+msgid "Process"
+msgstr "العملية"
+
+#. web
+msgid "Find"
+msgstr "بحث"
+
+#. web
+msgid "Leave this page? Changes you made may not be saved."
+msgstr "مغادرة هذه الصفحة؟ قد لا تُحفظ التغييرات التي أجريتها."
+
+#. web
+msgid "OK"
+msgstr "موافق"
+
+# A page that did not load (webengine/webview2.js)
+#. page
+msgid "This page can’t be reached"
+msgstr "تعذّر الوصول إلى هذه الصفحة"
+
+#. page
+msgid "Its address could not be found."
+msgstr "تعذّر العثور على عنوانها."
+
+#. page
+msgid "There is no internet connection."
+msgstr "لا يوجد اتصال بالإنترنت."
+
+#. page
+msgid "It refused the connection."
+msgstr "رُفض الاتصال."
+
+#. page
+msgid "It took too long to answer."
+msgstr "استغرق الرد وقتاً طويلاً جداً."
+
+#. page
+msgid "Its certificate is not valid, so the connection isn’t private."
+msgstr "شهادتها غير صالحة، لذا فالاتصال ليس خاصاً."
+
+#. page
+msgid "Something went wrong while loading it."
+msgstr "حدث خطأ أثناء تحميلها."
+
+# Settings, the camera, messages and invitations of the system
+#. system
+msgid "Settings"
+msgstr "الإعدادات"
+
+#. system
+msgid "Accounts"
+msgstr "الحسابات"
+
+#. system
+msgid "Camera"
+msgstr "الكاميرا"
+
+#. system
+msgid "Starting the camera…"
+msgstr "جارٍ تشغيل الكاميرا…"
+
+#. system
+msgid "We can't find your camera.\nCheck that it's connected."
+msgstr "تعذّر العثور على الكاميرا.\nتحقق من أنها متصلة."
+
+#. system
+msgid "Take photo"
+msgstr "التقاط صورة"
+
+#. system
+msgid "Close"
+msgstr "إغلاق"
+
+#. system
+msgid "Game invitation"
+msgstr "دعوة إلى لعبة"
+
+#. system
+msgid "%s invites you to join their game.\n\nJoin?"
+msgstr "يدعوك %s للانضمام إلى لعبته.\n\nالانضمام؟"
+
+#. system
+msgid "%s — Shutting down…"
+msgstr "%s — جارٍ إيقاف التشغيل…"
+
+#. system
+msgid "Windows hasn't shut down yet.\n\nForce quit? What Windows hasn't saved is lost, and its disk may need checking the next time it starts."
+msgstr "لم يتوقف Windows عن العمل بعد.\n\nفرض الإنهاء؟ سيضيع ما لم يحفظه Windows، وقد يلزم فحص قرصه عند بدء تشغيله في المرة القادمة."
+
+#. system
+msgid "select a date"
+msgstr "اختيار تاريخ"
+
+#. system
+msgid "Supported files"
+msgstr "الملفات المدعومة"
+
+#. system
+msgid "All files"
+msgstr "كل الملفات"

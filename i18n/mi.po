@@ -1,0 +1,568 @@
+# wine-pogue: its own texts in Māori.
+# Licence: LGPL-3.0-or-later.
+msgid ""
+msgstr ""
+"Language: mi\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+# The in-game menu, its keyboard and the achievement popup (programs/pogueoverlay)
+#. menu
+msgid "Resume"
+msgstr "Haere Tonu"
+
+#. menu
+msgid "Keyboard"
+msgstr "Papapātuhi"
+
+#. menu
+msgid "Pause Game"
+msgstr "Whakatārewatia te Kēmu"
+
+#. menu, system
+msgid "On"
+msgstr "Kā"
+
+#. menu, system
+msgid "Off"
+msgstr "Weto"
+
+#. menu
+msgid "Save State"
+msgstr "Tiakina te Tūnga"
+
+#. menu
+msgid "Load State"
+msgstr "Utaina te Tūnga"
+
+#. menu
+msgid "Muted"
+msgstr "Kua whakangūtia"
+
+#. menu
+msgid "Volume"
+msgstr "Kahaoro"
+
+#. menu
+msgid "Screenshot"
+msgstr "Kapomata"
+
+#. menu
+msgid "%d unlocked"
+msgstr "%d kua wetekina"
+
+#. menu
+msgid "Achievements"
+msgstr "Paetae"
+
+#. menu
+msgid "Quit Game"
+msgstr "Puta i te Kēmu"
+
+#. menu
+msgid "Shutting down…"
+msgstr "E whakaweto ana…"
+
+#. menu
+msgid "Force Quit"
+msgstr "Whakamutu ināianei"
+
+#. menu, web, system
+msgid "Cancel"
+msgstr "Whakakore"
+
+#. menu
+msgid "Louder"
+msgstr "Whakanui"
+
+#. menu
+msgid "Quieter"
+msgstr "Whakaiti"
+
+#. menu
+msgid "Mute"
+msgstr "Whakangū"
+
+#. menu
+msgid "Unmute"
+msgstr "Wetengū"
+
+#. menu, web
+msgid "Back"
+msgstr "Hoki"
+
+#. menu
+msgid "None unlocked yet"
+msgstr "Kāore anō kia wetekina tētahi"
+
+#. menu
+msgid "Achievement %s"
+msgstr "Paetae %s"
+
+#. menu
+msgid "Slot %d"
+msgstr "Wāhi %d"
+
+#. menu
+msgid "Empty"
+msgstr "Piako"
+
+#. menu
+msgid "Couldn't save to slot %d"
+msgstr "Kāore i taea te tiaki ki te wāhi %d"
+
+#. menu
+msgid "Saving to slot %d…"
+msgstr "E tiaki ana ki te wāhi %d…"
+
+#. menu
+msgid "Saved to slot %d"
+msgstr "Kua tiakina ki te wāhi %d"
+
+#. menu
+msgid "Couldn't load slot %d"
+msgstr "Kāore i taea te uta mai i te wāhi %d"
+
+#. menu
+msgid "Screenshot saved"
+msgstr "Kua tiakina te kapomata"
+
+#. menu
+msgid "Couldn't take a screenshot"
+msgstr "Kāore i taea te tango kapomata"
+
+#. menu
+msgid "Controller disconnected"
+msgstr "Kua motu te tūhononga pūmana kēmu"
+
+#. menu
+msgid "Shut Windows down?"
+msgstr "Me whakaweto a Windows?"
+
+#. menu
+msgid "Quit? What isn't saved is lost"
+msgstr "Me puta? Ka ngaro ngā mea kāore anō kia tiakina"
+
+#. menu
+msgid "Windows hasn't shut down. Force quit? What it hasn't saved is lost"
+msgstr "Kāore anō kia weto a Windows. Me whakamutu ināianei? Ka ngaro ngā mea kāore anō kia tiakina"
+
+#. menu
+msgid "Typed in as you go"
+msgstr "Ka tuhia i a koe e pātuhi ana"
+
+#. menu
+msgid "Typed in when you choose Done"
+msgstr "Ka tuhia ina kōwhiri koe i te Kua oti"
+
+#. menu
+msgid "Volume: muted"
+msgstr "Kahaoro: kua whakangūtia"
+
+#. menu
+msgid "Volume: %d%%"
+msgstr "Kahaoro: %d%%"
+
+#. menu
+msgid "%d%%"
+msgstr "%d%%"
+
+#. menu
+msgid "Achievements %d–%d of %d"
+msgstr "Paetae %d–%d o te %d"
+
+#. menu
+msgid "Paused"
+msgstr "Kua whakatārewatia"
+
+#. menu
+msgid "Pausing…"
+msgstr "E whakatārewa ana…"
+
+#. menu
+msgid "Still running"
+msgstr "E whakahaere tonu ana"
+
+#. menu
+msgid "Shift"
+msgstr "Shift"
+
+#. menu
+msgid "Done"
+msgstr "Kua oti"
+
+#. menu
+msgid "Space"
+msgstr "Mokowā"
+
+#. menu
+msgid "Del"
+msgstr "Muku"
+
+#. menu
+msgid "Enter"
+msgstr "Enter"
+
+#. menu
+msgid "Select"
+msgstr "Kōwhiri"
+
+#. menu
+msgid "Move"
+msgstr "Neke"
+
+#. menu
+msgid "Key"
+msgstr "Pātuhi"
+
+#. menu
+msgid "Delete"
+msgstr "Muku"
+
+#. menu
+msgid "Achievement unlocked"
+msgstr "Kua wetekina he paetae"
+
+#. menu
+msgid "Player"
+msgstr "Kaitākaro"
+
+#. menu
+msgid "Run Windows software from every era"
+msgstr "Whakahaerehia ngā hōtaka Windows o ia wā"
+
+# Web pages in apps: questions, the page menu and small windows (dlls/embeddedbrowserwebview, dlls/uwpweb)
+#. web
+msgid "Permission"
+msgstr "Whakaaetanga"
+
+#. web
+msgid "%s wants to do something only you can allow."
+msgstr "Kei te hiahia a %s ki te mahi i tētahi mea māu anake e whakaae."
+
+#. web
+msgid "%s wants to use your microphone."
+msgstr "Kei te hiahia a %s ki te whakamahi i tō hopuoro."
+
+#. web
+msgid "%s wants to use your camera."
+msgstr "Kei te hiahia a %s ki te whakamahi i tō kāmera."
+
+#. web
+msgid "%s wants to know your location."
+msgstr "Kei te hiahia a %s ki te mōhio ki tō tauwāhi."
+
+#. web
+msgid "%s wants to show notifications."
+msgstr "Kei te hiahia a %s ki te whakaatu whakamōhiotanga."
+
+#. web
+msgid "%s wants to use your motion or light sensors."
+msgstr "Kei te hiahia a %s ki te whakamahi i ō paerongo nekehanga, paerongo aho rānei."
+
+#. web
+msgid "%s wants to see text and images you copied."
+msgstr "Kei te hiahia a %s ki te kite i ngā kupu me ngā atahanga i tāruatia e koe."
+
+#. web
+msgid "%s wants to download several files."
+msgstr "Kei te hiahia a %s ki te tikiake i ētahi kōnae maha."
+
+#. web
+msgid "%s wants to change files on your computer."
+msgstr "Kei te hiahia a %s ki te huri i ngā kōnae i tō rorohiko."
+
+#. web
+msgid "%s wants to play sound by itself."
+msgstr "Kei te hiahia a %s ki te whakatangi oro noa."
+
+#. web
+msgid "%s wants to use the fonts on your computer."
+msgstr "Kei te hiahia a %s ki te whakamahi i ngā momotuhi i tō rorohiko."
+
+#. web
+msgid "%s wants to control your MIDI devices."
+msgstr "Kei te hiahia a %s ki te whakahaere i ō pūrere MIDI."
+
+#. web
+msgid "%s wants to manage windows on all your displays."
+msgstr "Kei te hiahia a %s ki te whakahaere matapihi i ō mata katoa."
+
+#. web
+msgid "Allow it?"
+msgstr "Ka whakaae koe?"
+
+#. web
+msgid "Certificate"
+msgstr "Tiwhikete"
+
+#. web
+msgid "%s asks who you are."
+msgstr "E pātai ana a %s ko wai koe."
+
+#. web
+msgid "Use this certificate?"
+msgstr "Me whakamahi tēnei tiwhikete?"
+
+#. web
+msgid "Issued by %s"
+msgstr "Nā %s i whakaputa"
+
+#. web
+msgid "%s is trying to open another program:"
+msgstr "Kei te ngana a %s ki te whakatuwhera i tētahi atu hōtaka:"
+
+#. web
+msgid "Open it?"
+msgstr "Me whakatuwhera?"
+
+#. web
+msgid "A web page"
+msgstr "He whārangi tukutuku"
+
+#. web
+msgid "Open a program"
+msgstr "Whakatuwhera hōtaka"
+
+#. web
+msgid "Downloads"
+msgstr "Tikiakenga"
+
+#. web
+msgid "Nothing was downloaded yet."
+msgstr "Kāore anō kia tikiakehia tētahi mea."
+
+#. web
+msgid "downloading"
+msgstr "e tikiake ana"
+
+#. web
+msgid "stopped"
+msgstr "kua mutu"
+
+#. web
+msgid "done"
+msgstr "kua oti"
+
+#. web
+msgid "%s KB"
+msgstr "%s KB"
+
+#. web
+msgid "%s of %s KB"
+msgstr "%s o te %s KB"
+
+#. web
+msgid "Forward"
+msgstr "Whakamua"
+
+#. web
+msgid "Refresh"
+msgstr "Whakahou"
+
+#. web
+msgid "Print"
+msgstr "Tā"
+
+#. web
+msgid "Open link in new window"
+msgstr "Whakatuwhera hononga i te matapihi hou"
+
+#. web
+msgid "Save link as"
+msgstr "Tiaki hononga hei"
+
+#. web
+msgid "Copy link"
+msgstr "Tārua hononga"
+
+#. web
+msgid "Save image as"
+msgstr "Tiaki atahanga hei"
+
+#. web
+msgid "Copy image"
+msgstr "Tārua atahanga"
+
+#. web
+msgid "Copy image link"
+msgstr "Tārua hononga atahanga"
+
+#. web
+msgid "Save audio as"
+msgstr "Tiaki oro hei"
+
+#. web
+msgid "Save video as"
+msgstr "Tiaki ataata hei"
+
+#. web
+msgid "Undo"
+msgstr "Wetekina te mahi"
+
+#. web
+msgid "Redo"
+msgstr "Mahia anō"
+
+#. web
+msgid "Cut"
+msgstr "Tapahi"
+
+#. web
+msgid "Copy"
+msgstr "Tārua"
+
+#. web
+msgid "Paste"
+msgstr "Whakapiri"
+
+#. web
+msgid "Paste as plain text"
+msgstr "Whakapiri hei kupu noa"
+
+#. web
+msgid "Select all"
+msgstr "Kōwhiri katoa"
+
+#. web
+msgid "Inspect"
+msgstr "Tirotiro"
+
+#. web
+msgid "The page could not be printed."
+msgstr "Kāore i taea te tā i te whārangi."
+
+#. web
+msgid "Browser Task Manager"
+msgstr "Pūwhakahaere Mahi Pūtirotiro"
+
+#. web
+msgid "Task"
+msgstr "Mahi"
+
+#. web
+msgid "Process ID"
+msgstr "ID tukanga"
+
+#. web
+msgid "Browser"
+msgstr "Pūtirotiro"
+
+#. web
+msgid "Page"
+msgstr "Whārangi"
+
+#. web
+msgid "Utility"
+msgstr "Taputapu"
+
+#. web
+msgid "Sandbox helper"
+msgstr "Kaiāwhina pouaka onepū"
+
+#. web
+msgid "Graphics"
+msgstr "Whakairoiro"
+
+#. web
+msgid "Process"
+msgstr "Tukanga"
+
+#. web
+msgid "Find"
+msgstr "Kimi"
+
+#. web
+msgid "Leave this page? Changes you made may not be saved."
+msgstr "Me wehe i tēnei whārangi? Tērā pea kāore ō huringa e tiakina."
+
+#. web
+msgid "OK"
+msgstr "OK"
+
+# A page that did not load (webengine/webview2.js)
+#. page
+msgid "This page can’t be reached"
+msgstr "Kāore e taea te toro tēnei whārangi"
+
+#. page
+msgid "Its address could not be found."
+msgstr "Kāore i kitea tōna wāhitau."
+
+#. page
+msgid "There is no internet connection."
+msgstr "Kāore he hononga ipurangi."
+
+#. page
+msgid "It refused the connection."
+msgstr "I whakakāhore ia i te hononga."
+
+#. page
+msgid "It took too long to answer."
+msgstr "He roa rawa te whakahoki."
+
+#. page
+msgid "Its certificate is not valid, so the connection isn’t private."
+msgstr "Kāore e mana ana tōna tiwhikete, nō reira kāore te hononga i te tūmataiti."
+
+#. page
+msgid "Something went wrong while loading it."
+msgstr "I raru te utanga mai."
+
+# Settings, the camera, messages and invitations of the system
+#. system
+msgid "Settings"
+msgstr "Tautuhinga"
+
+#. system
+msgid "Accounts"
+msgstr "Pūkete"
+
+#. system
+msgid "Camera"
+msgstr "Kāmera"
+
+#. system
+msgid "Starting the camera…"
+msgstr "E tīmata ana te kāmera…"
+
+#. system
+msgid "We can't find your camera.\nCheck that it's connected."
+msgstr "Kāore i kitea tō kāmera.\nTirohia mēnā kua hono."
+
+#. system
+msgid "Take photo"
+msgstr "Tango whakaahua"
+
+#. system
+msgid "Close"
+msgstr "Kati"
+
+#. system
+msgid "Game invitation"
+msgstr "Pōwhiri kēmu"
+
+#. system
+msgid "%s invites you to join their game.\n\nJoin?"
+msgstr "E pōwhiri ana a %s i a koe kia hono atu ki tāna kēmu.\n\nMe hono atu?"
+
+#. system
+msgid "%s — Shutting down…"
+msgstr "%s — E whakaweto ana…"
+
+#. system
+msgid "Windows hasn't shut down yet.\n\nForce quit? What Windows hasn't saved is lost, and its disk may need checking the next time it starts."
+msgstr "Kāore anō kia weto a Windows.\n\nMe whakamutu ināianei? Ka ngaro ngā mea kāore anō kia tiakina e Windows, ā, tērā pea me taki tōna kōpae ā te wā e tīmata anō ai."
+
+#. system
+msgid "select a date"
+msgstr "kōwhiria he rā"
+
+#. system
+msgid "Supported files"
+msgstr "Ngā kōnae e tautokona ana"
+
+#. system
+msgid "All files"
+msgstr "Ngā kōnae katoa"

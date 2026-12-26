@@ -1,0 +1,4419 @@
+Subject: pogueoverlay: the menu in 21 languages, with fonts of its own, and from right to left in Arabic
+
+The texts are in i18n/*.po, and scripts/texts.py makes include/wine/poguetext.h of them. The language is
+WINE_UWP_LANGUAGE, or else the desktop's. Every writing is drawn in the menu's own fonts (1737), loaded for this
+process alone, and shaped by Uniscribe; a game's title in another writing falls back on the computer's fonts.
+
+diff --git a/include/Makefile.in b/include/Makefile.in
+--- a/include/Makefile.in
++++ b/include/Makefile.in
+@@ -1169,6 +1169,7 @@
+ 	wine/opengl_driver.h \
+ 	wine/orpc.idl \
+ 	wine/plugplay.idl \
++	wine/poguetext.h \
+ 	wine/rbtree.h \
+ 	wine/schrpc.idl \
+ 	wine/server.h \
+diff --git a/include/wine/poguetext.h b/include/wine/poguetext.h
+new file mode 100644
+--- /dev/null
++++ b/include/wine/poguetext.h
+@@ -0,0 +1,3171 @@
++/*
++ * wine-pogue's own texts in every language it has, and which language to show
++ * Made by scripts/texts.py from the .po files in wine-pogue's i18n: change those.
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 3 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * An attribution must be kept, under section 7(b) of the GNU General
++ * Public License 3 (see NOTICE in wine-pogue): "Based on wine-pogue by
++ * Geoff Woollams, https://github.com/geoffwoollams/wine-pogue"
++ */
++
++/* Define POGUE_TEXT_MENU, POGUE_TEXT_WEB or POGUE_TEXT_SYSTEM before including it: the texts wanted.
++ * pogue_text() gives the translation of an English text, or the text itself. */
++
++#ifndef __WINE_POGUETEXT_H
++#define __WINE_POGUETEXT_H
++
++enum pogue_language
++{
++    POGUE_EN,
++    POGUE_MI,
++    POGUE_ZH_CN,
++    POGUE_ZH_TW,
++    POGUE_FR,
++    POGUE_RU,
++    POGUE_ES,
++    POGUE_PT_BR,
++    POGUE_DE,
++    POGUE_JA,
++    POGUE_KO,
++    POGUE_IT,
++    POGUE_PL,
++    POGUE_UK,
++    POGUE_TR,
++    POGUE_HI,
++    POGUE_ID,
++    POGUE_VI,
++    POGUE_TH,
++    POGUE_AR,
++    POGUE_EN_X_PIRATE,
++    POGUE_LANGUAGES
++};
++
++static const WCHAR *const pogue_language_codes[POGUE_LANGUAGES] =
++{
++    L"en", L"mi", L"zh-CN", L"zh-TW", L"fr", L"ru", L"es", L"pt-BR", L"de", L"ja", L"ko", L"it", L"pl", L"uk", L"tr", L"hi", L"id", L"vi", L"th", L"ar", L"en-x-pirate"
++};
++
++/* the English text, then the others in the languages' order */
++static const WCHAR *const pogue_texts[][POGUE_LANGUAGES] =
++{
++#if defined(POGUE_TEXT_MENU)
++    { L"Resume",
++      L"Haere Tonu",
++      L"继续",
++      L"繼續遊戲",
++      L"Reprendre",
++      L"Продолжить",
++      L"Continuar",
++      L"Continuar",
++      L"Fortsetzen",
++      L"再開",
++      L"계속",
++      L"Riprendi",
++      L"Wznów",
++      L"Продовжити",
++      L"Devam et",
++      L"गेम जारी रखें",
++      L"Lanjutkan",
++      L"Tiếp tục",
++      L"เล่นต่อ",
++      L"استئناف",
++      L"Back to the Game" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Keyboard",
++      L"Papapātuhi",
++      L"键盘",
++      L"鍵盤",
++      L"Clavier",
++      L"Клавиатура",
++      L"Teclado",
++      L"Teclado",
++      L"Tastatur",
++      L"キーボード",
++      L"키보드",
++      L"Tastiera",
++      L"Klawiatura",
++      L"Клавіатура",
++      L"Klavye",
++      L"कीबोर्ड",
++      L"Keyboard",
++      L"Bàn phím",
++      L"คีย์บอร์ด",
++      L"لوحة المفاتيح",
++      L"Keyboard" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Pause Game",
++      L"Whakatārewatia te Kēmu",
++      L"暂停游戏",
++      L"暫停遊戲",
++      L"Mettre le jeu en pause",
++      L"Ставить игру на паузу",
++      L"Pausar el juego",
++      L"Pausar o jogo",
++      L"Spiel pausieren",
++      L"ゲームを一時停止",
++      L"게임 일시 정지",
++      L"Metti in pausa il gioco",
++      L"Wstrzymuj grę",
++      L"Призупиняти гру",
++      L"Oyunu duraklat",
++      L"गेम रोकें",
++      L"Jeda game",
++      L"Tạm dừng game",
++      L"หยุดเกมชั่วคราว",
++      L"إيقاف اللعبة مؤقتاً",
++      L"Pause the Game" },
++#endif
++#if defined(POGUE_TEXT_MENU) || defined(POGUE_TEXT_SYSTEM)
++    { L"On",
++      L"Kā",
++      L"开启",
++      L"開啟",
++      L"Activé",
++      L"Вкл.",
++      L"Activado",
++      L"Ativado",
++      L"Ein",
++      L"オン",
++      L"켬",
++      L"Attivato",
++      L"Włączone",
++      L"Увімкнено",
++      L"Açık",
++      L"चालू",
++      L"Aktif",
++      L"Bật",
++      L"เปิด",
++      L"مفعّل",
++      L"Aye" },
++#endif
++#if defined(POGUE_TEXT_MENU) || defined(POGUE_TEXT_SYSTEM)
++    { L"Off",
++      L"Weto",
++      L"关闭",
++      L"關閉",
++      L"Désactivé",
++      L"Выкл.",
++      L"Desactivado",
++      L"Desativado",
++      L"Aus",
++      L"オフ",
++      L"끔",
++      L"Disattivato",
++      L"Wyłączone",
++      L"Вимкнено",
++      L"Kapalı",
++      L"बंद",
++      L"Nonaktif",
++      L"Tắt",
++      L"ปิด",
++      L"معطّل",
++      L"Nay" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Save State",
++      L"Tiakina te Tūnga",
++      L"即时存档",
++      L"儲存即時存檔",
++      L"Sauvegarder l'état",
++      L"Сохранить состояние",
++      L"Guardar estado",
++      L"Salvar estado",
++      L"Savestate speichern",
++      L"ステートセーブ",
++      L"상태 저장",
++      L"Salva stato",
++      L"Zapisz stan",
++      L"Зберегти стан",
++      L"Durumu kaydet",
++      L"स्टेट सेव करें",
++      L"Simpan state",
++      L"Lưu trạng thái",
++      L"เซฟสเตท",
++      L"حفظ الحالة",
++      L"Stow This Moment" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Load State",
++      L"Utaina te Tūnga",
++      L"即时读档",
++      L"載入即時存檔",
++      L"Charger un état",
++      L"Загрузить состояние",
++      L"Cargar estado",
++      L"Carregar estado",
++      L"Savestate laden",
++      L"ステートロード",
++      L"상태 불러오기",
++      L"Carica stato",
++      L"Wczytaj stan",
++      L"Завантажити стан",
++      L"Durumu yükle",
++      L"स्टेट लोड करें",
++      L"Muat state",
++      L"Tải trạng thái",
++      L"โหลดสเตท",
++      L"تحميل الحالة",
++      L"Haul Back a Moment" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Muted",
++      L"Kua whakangūtia",
++      L"已静音",
++      L"已靜音",
++      L"Muet",
++      L"Без звука",
++      L"Silenciado",
++      L"Mudo",
++      L"Stumm",
++      L"ミュート中",
++      L"음소거됨",
++      L"Muto",
++      L"Wyciszony",
++      L"Без звуку",
++      L"Sessiz",
++      L"म्यूट",
++      L"Dibisukan",
++      L"Đã tắt tiếng",
++      L"ปิดเสียงอยู่",
++      L"مكتوم",
++      L"Silent as the deep" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Volume",
++      L"Kahaoro",
++      L"音量",
++      L"音量",
++      L"Volume",
++      L"Громкость",
++      L"Volumen",
++      L"Volume",
++      L"Lautstärke",
++      L"音量",
++      L"볼륨",
++      L"Volume",
++      L"Głośność",
++      L"Гучність",
++      L"Ses düzeyi",
++      L"वॉल्यूम",
++      L"Volume",
++      L"Âm lượng",
++      L"ระดับเสียง",
++      L"مستوى الصوت",
++      L"Volume" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Screenshot",
++      L"Kapomata",
++      L"截图",
++      L"螢幕截圖",
++      L"Capture d'écran",
++      L"Снимок экрана",
++      L"Captura de pantalla",
++      L"Captura de tela",
++      L"Screenshot",
++      L"スクリーンショット",
++      L"스크린샷",
++      L"Screenshot",
++      L"Zrzut ekranu",
++      L"Знімок екрана",
++      L"Ekran görüntüsü",
++      L"स्क्रीनशॉट",
++      L"Screenshot",
++      L"Chụp màn hình",
++      L"ถ่ายภาพหน้าจอ",
++      L"لقطة شاشة",
++      L"Paint the Scene" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"%d unlocked",
++      L"%d kua wetekina",
++      L"已解锁 %d 项",
++      L"已解鎖 %d 項",
++      L"%d débloqués",
++      L"Открыто: %d",
++      L"%d desbloqueados",
++      L"%d desbloqueadas",
++      L"%d freigeschaltet",
++      L"%d 個解除済み",
++      L"%d개 달성",
++      L"%d sbloccati",
++      L"Odblokowane: %d",
++      L"Відкрито: %d",
++      L"%d açıldı",
++      L"%d अनलॉक",
++      L"%d terbuka",
++      L"Đã mở khóa %d",
++      L"ปลดล็อกแล้ว %d",
++      L"المفتوحة: %d",
++      L"%d plundered" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Achievements",
++      L"Paetae",
++      L"成就",
++      L"成就",
++      L"Succès",
++      L"Достижения",
++      L"Logros",
++      L"Conquistas",
++      L"Erfolge",
++      L"実績",
++      L"도전 과제",
++      L"Obiettivi",
++      L"Osiągnięcia",
++      L"Досягнення",
++      L"Başarımlar",
++      L"उपलब्धियाँ",
++      L"Pencapaian",
++      L"Thành tựu",
++      L"รางวัลความสำเร็จ",
++      L"الإنجازات",
++      L"Achievements" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Quit Game",
++      L"Puta i te Kēmu",
++      L"退出游戏",
++      L"結束遊戲",
++      L"Quitter le jeu",
++      L"Выйти из игры",
++      L"Salir del juego",
++      L"Sair do jogo",
++      L"Spiel beenden",
++      L"ゲームを終了",
++      L"게임 종료",
++      L"Esci dal gioco",
++      L"Zakończ grę",
++      L"Вийти з гри",
++      L"Oyundan çık",
++      L"गेम बंद करें",
++      L"Keluar dari game",
++      L"Thoát game",
++      L"ออกจากเกม",
++      L"الخروج من اللعبة",
++      L"Abandon Ship" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Shutting down…",
++      L"E whakaweto ana…",
++      L"正在关机…",
++      L"正在關機…",
++      L"Arrêt en cours…",
++      L"Завершение работы…",
++      L"Apagando…",
++      L"Desligando…",
++      L"Wird heruntergefahren …",
++      L"シャットダウン中…",
++      L"시스템 종료 중…",
++      L"Arresto in corso…",
++      L"Zamykanie…",
++      L"Завершуємо роботу…",
++      L"Kapatılıyor…",
++      L"शट डाउन हो रहा है…",
++      L"Mematikan…",
++      L"Đang tắt…",
++      L"กำลังปิดเครื่อง…",
++      L"جارٍ إيقاف التشغيل…",
++      L"Shuttin' down…" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Force Quit",
++      L"Whakamutu ināianei",
++      L"强制退出",
++      L"強制結束",
++      L"Forcer l'arrêt",
++      L"Завершить принудительно",
++      L"Forzar cierre",
++      L"Forçar encerramento",
++      L"Beenden erzwingen",
++      L"強制終了",
++      L"강제 종료",
++      L"Forza chiusura",
++      L"Wymuś zamknięcie",
++      L"Примусово завершити",
++      L"Zorla kapat",
++      L"ज़बरदस्ती बंद करें",
++      L"Paksa Berhenti",
++      L"Buộc thoát",
++      L"บังคับออก",
++      L"فرض الإنهاء",
++      L"Force Quit" },
++#endif
++#if defined(POGUE_TEXT_MENU) || defined(POGUE_TEXT_WEB) || defined(POGUE_TEXT_SYSTEM)
++    { L"Cancel",
++      L"Whakakore",
++      L"取消",
++      L"取消",
++      L"Annuler",
++      L"Отмена",
++      L"Cancelar",
++      L"Cancelar",
++      L"Abbrechen",
++      L"キャンセル",
++      L"취소",
++      L"Annulla",
++      L"Anuluj",
++      L"Скасувати",
++      L"İptal",
++      L"रद्द करें",
++      L"Batal",
++      L"Hủy",
++      L"ยกเลิก",
++      L"إلغاء",
++      L"Belay that" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Louder",
++      L"Whakanui",
++      L"增大音量",
++      L"提高音量",
++      L"Plus fort",
++      L"Громче",
++      L"Más alto",
++      L"Aumentar",
++      L"Lauter",
++      L"音量を上げる",
++      L"크게",
++      L"Più alto",
++      L"Głośniej",
++      L"Гучніше",
++      L"Sesi yükselt",
++      L"आवाज़ बढ़ाएँ",
++      L"Lebih keras",
++      L"To hơn",
++      L"เพิ่มเสียง",
++      L"رفع الصوت",
++      L"Louder" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Quieter",
++      L"Whakaiti",
++      L"减小音量",
++      L"降低音量",
++      L"Moins fort",
++      L"Тише",
++      L"Más bajo",
++      L"Diminuir",
++      L"Leiser",
++      L"音量を下げる",
++      L"작게",
++      L"Più basso",
++      L"Ciszej",
++      L"Тихіше",
++      L"Sesi azalt",
++      L"आवाज़ घटाएँ",
++      L"Lebih pelan",
++      L"Nhỏ hơn",
++      L"ลดเสียง",
++      L"خفض الصوت",
++      L"Quieter" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Mute",
++      L"Whakangū",
++      L"静音",
++      L"靜音",
++      L"Couper le son",
++      L"Выключить звук",
++      L"Silenciar",
++      L"Silenciar",
++      L"Stummschalten",
++      L"ミュート",
++      L"음소거",
++      L"Disattiva audio",
++      L"Wycisz",
++      L"Вимкнути звук",
++      L"Sesi kapat",
++      L"म्यूट करें",
++      L"Bisukan",
++      L"Tắt tiếng",
++      L"ปิดเสียง",
++      L"كتم الصوت",
++      L"Hush" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Unmute",
++      L"Wetengū",
++      L"取消静音",
++      L"取消靜音",
++      L"Rétablir le son",
++      L"Включить звук",
++      L"Activar sonido",
++      L"Ativar som",
++      L"Ton einschalten",
++      L"ミュート解除",
++      L"음소거 해제",
++      L"Riattiva audio",
++      L"Wyłącz wyciszenie",
++      L"Увімкнути звук",
++      L"Sesi aç",
++      L"अनम्यूट करें",
++      L"Bunyikan",
++      L"Bật tiếng",
++      L"เปิดเสียง",
++      L"إلغاء كتم الصوت",
++      L"Unhush" },
++#endif
++#if defined(POGUE_TEXT_MENU) || defined(POGUE_TEXT_WEB)
++    { L"Back",
++      L"Hoki",
++      L"返回",
++      L"返回",
++      L"Retour",
++      L"Назад",
++      L"Atrás",
++      L"Voltar",
++      L"Zurück",
++      L"戻る",
++      L"뒤로",
++      L"Indietro",
++      L"Wstecz",
++      L"Назад",
++      L"Geri",
++      L"वापस",
++      L"Kembali",
++      L"Quay lại",
++      L"ย้อนกลับ",
++      L"رجوع",
++      L"Back" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"None unlocked yet",
++      L"Kāore anō kia wetekina tētahi",
++      L"尚未解锁任何成就",
++      L"尚未解鎖任何成就",
++      L"Aucun succès débloqué",
++      L"Пока ничего не открыто",
++      L"Ninguno desbloqueado todavía",
++      L"Nenhuma desbloqueada ainda",
++      L"Noch keine freigeschaltet",
++      L"まだ解除されていません",
++      L"아직 달성한 도전 과제 없음",
++      L"Nessuno ancora sbloccato",
++      L"Nic jeszcze nie odblokowano",
++      L"Ще нічого не відкрито",
++      L"Henüz açılan yok",
++      L"अभी तक कोई अनलॉक नहीं",
++      L"Belum ada yang terbuka",
++      L"Chưa mở khóa thành tựu nào",
++      L"ยังไม่ได้ปลดล็อก",
++      L"لم يُفتح أي إنجاز بعد",
++      L"None plundered yet" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Achievement %s",
++      L"Paetae %s",
++      L"成就 %s",
++      L"成就 %s",
++      L"Succès %s",
++      L"Достижение %s",
++      L"Logro %s",
++      L"Conquista %s",
++      L"Erfolg %s",
++      L"実績 %s",
++      L"도전 과제 %s",
++      L"Obiettivo %s",
++      L"Osiągnięcie %s",
++      L"Досягнення %s",
++      L"Başarım %s",
++      L"उपलब्धि %s",
++      L"Pencapaian %s",
++      L"Thành tựu %s",
++      L"รางวัล %s",
++      L"الإنجاز %s",
++      L"Achievement %s" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Slot %d",
++      L"Wāhi %d",
++      L"存档位 %d",
++      L"位置 %d",
++      L"Emplacement %d",
++      L"Слот %d",
++      L"Ranura %d",
++      L"Slot %d",
++      L"Slot %d",
++      L"スロット %d",
++      L"슬롯 %d",
++      L"Slot %d",
++      L"Slot %d",
++      L"Слот %d",
++      L"Yuva %d",
++      L"स्लॉट %d",
++      L"Slot %d",
++      L"Ô %d",
++      L"ช่อง %d",
++      L"الخانة %d",
++      L"Chest %d" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Empty",
++      L"Piako",
++      L"空",
++      L"空白",
++      L"Vide",
++      L"Пусто",
++      L"Vacía",
++      L"Vazio",
++      L"Leer",
++      L"空き",
++      L"비어 있음",
++      L"Vuoto",
++      L"Pusty",
++      L"Порожньо",
++      L"Boş",
++      L"खाली",
++      L"Kosong",
++      L"Trống",
++      L"ว่าง",
++      L"فارغة",
++      L"Empty" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Couldn't save to slot %d",
++      L"Kāore i taea te tiaki ki te wāhi %d",
++      L"无法保存到存档位 %d",
++      L"無法儲存到位置 %d",
++      L"Impossible de sauvegarder dans l'emplacement %d",
++      L"Не удалось сохранить в слот %d",
++      L"No se pudo guardar en la ranura %d",
++      L"Não foi possível salvar no slot %d",
++      L"Speichern in Slot %d fehlgeschlagen",
++      L"スロット %d に保存できませんでした",
++      L"슬롯 %d에 저장하지 못했습니다",
++      L"Impossibile salvare nello slot %d",
++      L"Nie udało się zapisać w slocie %d",
++      L"Не вдалося зберегти в слот %d",
++      L"%d. yuvaya kaydedilemedi",
++      L"स्लॉट %d में सेव नहीं हो सका",
++      L"Tidak dapat menyimpan ke slot %d",
++      L"Không thể lưu vào ô %d",
++      L"บันทึกลงช่อง %d ไม่ได้",
++      L"تعذّر الحفظ في الخانة %d",
++      L"Blimey, couldn't stow in chest %d" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Saving to slot %d…",
++      L"E tiaki ana ki te wāhi %d…",
++      L"正在保存到存档位 %d…",
++      L"正在儲存到位置 %d…",
++      L"Sauvegarde dans l'emplacement %d…",
++      L"Сохранение в слот %d…",
++      L"Guardando en la ranura %d…",
++      L"Salvando no slot %d…",
++      L"Wird in Slot %d gespeichert …",
++      L"スロット %d に保存しています…",
++      L"슬롯 %d에 저장하는 중…",
++      L"Salvataggio nello slot %d…",
++      L"Zapisywanie w slocie %d…",
++      L"Зберігаємо в слот %d…",
++      L"%d. yuvaya kaydediliyor…",
++      L"स्लॉट %d में सेव हो रहा है…",
++      L"Menyimpan ke slot %d…",
++      L"Đang lưu vào ô %d…",
++      L"กำลังบันทึกลงช่อง %d…",
++      L"جارٍ الحفظ في الخانة %d…",
++      L"Stowin' in chest %d…" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Saved to slot %d",
++      L"Kua tiakina ki te wāhi %d",
++      L"已保存到存档位 %d",
++      L"已儲存到位置 %d",
++      L"Sauvegardé dans l'emplacement %d",
++      L"Сохранено в слот %d",
++      L"Guardado en la ranura %d",
++      L"Salvo no slot %d",
++      L"In Slot %d gespeichert",
++      L"スロット %d に保存しました",
++      L"슬롯 %d에 저장했습니다",
++      L"Salvato nello slot %d",
++      L"Zapisano w slocie %d",
++      L"Збережено в слот %d",
++      L"%d. yuvaya kaydedildi",
++      L"स्लॉट %d में सेव हो गया",
++      L"Tersimpan di slot %d",
++      L"Đã lưu vào ô %d",
++      L"บันทึกลงช่อง %d แล้ว",
++      L"تم الحفظ في الخانة %d",
++      L"Stowed in chest %d" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Couldn't load slot %d",
++      L"Kāore i taea te uta mai i te wāhi %d",
++      L"无法读取存档位 %d",
++      L"無法載入位置 %d",
++      L"Impossible de charger l'emplacement %d",
++      L"Не удалось загрузить слот %d",
++      L"No se pudo cargar la ranura %d",
++      L"Não foi possível carregar o slot %d",
++      L"Slot %d konnte nicht geladen werden",
++      L"スロット %d を読み込めませんでした",
++      L"슬롯 %d을(를) 불러오지 못했습니다",
++      L"Impossibile caricare lo slot %d",
++      L"Nie udało się wczytać slotu %d",
++      L"Не вдалося завантажити слот %d",
++      L"%d. yuva yüklenemedi",
++      L"स्लॉट %d लोड नहीं हो सका",
++      L"Tidak dapat memuat slot %d",
++      L"Không thể tải ô %d",
++      L"โหลดช่อง %d ไม่ได้",
++      L"تعذّر تحميل الخانة %d",
++      L"Blimey, couldn't haul back chest %d" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Screenshot saved",
++      L"Kua tiakina te kapomata",
++      L"截图已保存",
++      L"已儲存螢幕截圖",
++      L"Capture d'écran enregistrée",
++      L"Снимок экрана сохранён",
++      L"Captura de pantalla guardada",
++      L"Captura de tela salva",
++      L"Screenshot gespeichert",
++      L"スクリーンショットを保存しました",
++      L"스크린샷을 저장했습니다",
++      L"Screenshot salvato",
++      L"Zapisano zrzut ekranu",
++      L"Знімок екрана збережено",
++      L"Ekran görüntüsü kaydedildi",
++      L"स्क्रीनशॉट सेव हो गया",
++      L"Screenshot disimpan",
++      L"Đã lưu ảnh chụp màn hình",
++      L"บันทึกภาพหน้าจอแล้ว",
++      L"تم حفظ لقطة الشاشة",
++      L"The scene be painted" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Couldn't take a screenshot",
++      L"Kāore i taea te tango kapomata",
++      L"无法截图",
++      L"無法擷取螢幕截圖",
++      L"Impossible de faire une capture d'écran",
++      L"Не удалось сделать снимок экрана",
++      L"No se pudo hacer la captura de pantalla",
++      L"Não foi possível fazer a captura de tela",
++      L"Screenshot konnte nicht erstellt werden",
++      L"スクリーンショットを撮れませんでした",
++      L"스크린샷을 찍지 못했습니다",
++      L"Impossibile acquisire lo screenshot",
++      L"Nie udało się zrobić zrzutu ekranu",
++      L"Не вдалося зробити знімок екрана",
++      L"Ekran görüntüsü alınamadı",
++      L"स्क्रीनशॉट नहीं लिया जा सका",
++      L"Tidak dapat mengambil screenshot",
++      L"Không thể chụp màn hình",
++      L"ถ่ายภาพหน้าจอไม่ได้",
++      L"تعذّر التقاط لقطة الشاشة",
++      L"Blimey, couldn't paint the scene" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Controller disconnected",
++      L"Kua motu te tūhononga pūmana kēmu",
++      L"手柄已断开连接",
++      L"控制器已中斷連線",
++      L"Manette déconnectée",
++      L"Контроллер отключён",
++      L"Control desconectado",
++      L"Controle desconectado",
++      L"Controller getrennt",
++      L"コントローラーが切断されました",
++      L"컨트롤러 연결 끊김",
++      L"Controller scollegato",
++      L"Kontroler odłączony",
++      L"Контролер від'єднано",
++      L"Oyun kumandasının bağlantısı kesildi",
++      L"कंट्रोलर डिस्कनेक्ट हो गया",
++      L"Kontroler terputus",
++      L"Tay cầm bị ngắt kết nối",
++      L"คอนโทรลเลอร์ขาดการเชื่อมต่อ",
++      L"انقطع اتصال وحدة التحكم",
++      L"Lost contact with yer controller" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Shut Windows down?",
++      L"Me whakaweto a Windows?",
++      L"关闭 Windows？",
++      L"將 Windows 關機？",
++      L"Arrêter Windows ?",
++      L"Завершить работу Windows?",
++      L"¿Apagar Windows?",
++      L"Desligar o Windows?",
++      L"Windows herunterfahren?",
++      L"Windows をシャットダウンしますか？",
++      L"Windows를 종료할까요?",
++      L"Arrestare Windows?",
++      L"Zamknąć system Windows?",
++      L"Завершити роботу Windows?",
++      L"Windows kapatılsın mı?",
++      L"Windows शट डाउन करें?",
++      L"Matikan Windows?",
++      L"Tắt Windows?",
++      L"ปิดเครื่อง Windows ไหม",
++      L"إيقاف تشغيل Windows؟",
++      L"Shut Windows down?" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Quit? What isn't saved is lost",
++      L"Me puta? Ka ngaro ngā mea kāore anō kia tiakina",
++      L"要退出吗？未保存的内容将会丢失",
++      L"要結束嗎？未儲存的內容將會遺失",
++      L"Quitter ? Ce qui n'est pas sauvegardé sera perdu",
++      L"Выйти? Всё несохранённое будет потеряно",
++      L"¿Salir? Se perderá lo que no se haya guardado",
++      L"Sair? O que não foi salvo será perdido",
++      L"Beenden? Nicht Gespeichertes geht verloren",
++      L"終了しますか？保存していない内容は失われます",
++      L"종료할까요? 저장하지 않은 내용은 사라집니다",
++      L"Uscire? Ciò che non è salvato andrà perso",
++      L"Zakończyć? Niezapisane postępy przepadną",
++      L"Вийти? Усе незбережене буде втрачено",
++      L"Çıkılsın mı? Kaydedilmeyenler kaybolur",
++      L"गेम बंद करें? जो सेव नहीं किया, वह चला जाएगा",
++      L"Keluar? Yang belum disimpan akan hilang",
++      L"Thoát? Những gì chưa lưu sẽ mất",
++      L"ออกหรือไม่? สิ่งที่ยังไม่ได้บันทึกจะหายไป",
++      L"الخروج؟ سيضيع ما لم يُحفظ",
++      L"Abandon ship? What ain't saved be lost" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Windows hasn't shut down. Force quit? What it hasn't saved is lost",
++      L"Kāore anō kia weto a Windows. Me whakamutu ināianei? Ka ngaro ngā mea kāore anō kia tiakina",
++      L"Windows 尚未关闭。强制退出？未保存的内容将会丢失",
++      L"Windows 尚未關機。強制結束？未儲存的內容將會遺失",
++      L"Windows ne s'est pas arrêté. Forcer l'arrêt ? Ce qu'il n'a pas enregistré sera perdu",
++      L"Windows не завершила работу. Завершить принудительно? Всё, что она не сохранила, пропадёт",
++      L"Windows no se ha apagado. ¿Forzar cierre? Se perderá lo que no haya guardado",
++      L"O Windows não desligou. Forçar encerramento? O que ele não salvou será perdido",
++      L"Windows wurde nicht heruntergefahren. Beenden erzwingen? Was es nicht gespeichert hat, geht verloren",
++      L"Windows がまだ終了していません。強制終了しますか？保存されていない内容は失われます",
++      L"Windows가 종료되지 않았습니다. 강제 종료할까요? 저장하지 않은 내용은 사라집니다",
++      L"Windows non si è arrestato. Forzare la chiusura? Ciò che non ha salvato andrà perso",
++      L"Windows się nie zamknął. Wymusić zamknięcie? To, czego nie zapisał, przepadnie",
++      L"Windows не завершила роботу. Завершити примусово? Усе, що вона не зберегла, буде втрачено",
++      L"Windows kapanmadı. Zorla kapatılsın mı? Kaydetmedikleri kaybolur",
++      L"Windows शट डाउन नहीं हुआ. ज़बरदस्ती बंद करें? जो सेव नहीं हुआ, वह चला जाएगा",
++      L"Windows belum mati. Paksa berhenti? Yang belum disimpan akan hilang",
++      L"Windows chưa tắt. Buộc thoát? Những gì chưa lưu sẽ mất",
++      L"Windows ยังไม่ปิด บังคับออกไหม สิ่งที่ยังไม่ได้บันทึกจะหายไป",
++      L"لم يتوقف Windows عن العمل. فرض الإنهاء؟ سيضيع ما لم يحفظه",
++      L"Windows ain't shut down. Force quit? What it ain't saved goes to the deep" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Typed in as you go",
++      L"Ka tuhia i a koe e pātuhi ana",
++      L"边输入边送入游戏",
++      L"輸入時立即送入遊戲",
++      L"Le texte est saisi au fur et à mesure",
++      L"Вводится сразу",
++      L"Se escribe sobre la marcha",
++      L"Digitado na hora",
++      L"Wird sofort eingegeben",
++      L"入力するとすぐゲームに送られます",
++      L"누르는 대로 게임에 입력됩니다",
++      L"Inserito mentre scrivi",
++      L"Wpisywane na bieżąco",
++      L"Вводиться одразу",
++      L"Siz yazdıkça girilir",
++      L"टाइप करते ही गेम में जाता है",
++      L"Langsung diketik ke game",
++      L"Gõ đến đâu vào game đến đó",
++      L"พิมพ์ลงในเกมทันที",
++      L"يُكتب في اللعبة مباشرةً",
++      L"Typed in as ye go" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Typed in when you choose Done",
++      L"Ka tuhia ina kōwhiri koe i te Kua oti",
++      L"选择“完成”后送入游戏",
++      L"選擇「完成」後送入遊戲",
++      L"Le texte sera saisi quand vous choisirez Terminé",
++      L"Вводится, когда вы выберете «Готово»",
++      L"Se escribe cuando eliges Listo",
++      L"Digitado quando você escolher Concluído",
++      L"Wird eingegeben, wenn Sie „Fertig“ wählen",
++      L"「完了」を選ぶとゲームに送られます",
++      L"완료를 선택하면 게임에 입력됩니다",
++      L"Inserito quando scegli Fatto",
++      L"Wpisywane po wybraniu „Gotowe”",
++      L"Вводиться, коли ви виберете «Готово»",
++      L"Bitti'yi seçince girilir",
++      L"\"हो गया\" चुनने पर गेम में जाता है",
++      L"Diketik ke game saat Anda memilih Selesai",
++      L"Được gõ vào game khi bạn chọn Xong",
++      L"พิมพ์ลงในเกมเมื่อคุณเลือก \"เสร็จสิ้น\"",
++      L"يُكتب في اللعبة عند اختيار «تم»",
++      L"Typed in when ye pick Done, aye" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Volume: muted",
++      L"Kahaoro: kua whakangūtia",
++      L"音量：已静音",
++      L"音量：靜音",
++      L"Volume : muet",
++      L"Громкость: без звука",
++      L"Volumen: silenciado",
++      L"Volume: mudo",
++      L"Lautstärke: stumm",
++      L"音量：ミュート中",
++      L"볼륨: 음소거됨",
++      L"Volume: muto",
++      L"Głośność: wyciszona",
++      L"Гучність: без звуку",
++      L"Ses düzeyi: sessiz",
++      L"वॉल्यूम: म्यूट",
++      L"Volume: dibisukan",
++      L"Âm lượng: đã tắt tiếng",
++      L"ระดับเสียง: ปิดเสียงอยู่",
++      L"الصوت مكتوم",
++      L"Volume: silent as the deep" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Volume: %d%%",
++      L"Kahaoro: %d%%",
++      L"音量：%d%%",
++      L"音量：%d%%",
++      L"Volume : %d %%",
++      L"Громкость: %d %%",
++      L"Volumen: %d %%",
++      L"Volume: %d%%",
++      L"Lautstärke: %d %%",
++      L"音量：%d%%",
++      L"볼륨: %d%%",
++      L"Volume: %d%%",
++      L"Głośność: %d%%",
++      L"Гучність: %d%%",
++      L"Ses düzeyi: %%%d",
++      L"वॉल्यूम: %d%%",
++      L"Volume: %d%%",
++      L"Âm lượng: %d%%",
++      L"ระดับเสียง: %d%%",
++      L"مستوى الصوت: %d%%",
++      L"Volume: %d%%" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"%d%%",
++      L"%d%%",
++      L"%d%%",
++      L"%d%%",
++      L"%d %%",
++      L"%d %%",
++      L"%d %%",
++      L"%d%%",
++      L"%d %%",
++      L"%d%%",
++      L"%d%%",
++      L"%d%%",
++      L"%d%%",
++      L"%d%%",
++      L"%%%d",
++      L"%d%%",
++      L"%d%%",
++      L"%d%%",
++      L"%d%%",
++      L"%d%%",
++      L"%d%%" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Achievements %d–%d of %d",
++      L"Paetae %d–%d o te %d",
++      L"成就 %d–%d，共 %d 项",
++      L"成就 %d–%d，共 %d 項",
++      L"Succès %d–%d sur %d",
++      L"Достижения %d–%d из %d",
++      L"Logros %d–%d de %d",
++      L"Conquistas %d–%d de %d",
++      L"Erfolge %d–%d von %d",
++      L"実績 %d～%d（全 %d 個）",
++      L"도전 과제 %d–%d / %d",
++      L"Obiettivi %d–%d di %d",
++      L"Osiągnięcia %d–%d z %d",
++      L"Досягнення %d–%d з %d",
++      L"Başarımlar %d–%d / %d",
++      L"उपलब्धियाँ %d–%d, कुल %d",
++      L"Pencapaian %d–%d dari %d",
++      L"Thành tựu %d–%d trên %d",
++      L"รางวัลความสำเร็จ %d–%d จาก %d",
++      L"الإنجازات %d–%d من %d",
++      L"Achievements %d–%d o' %d" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Paused",
++      L"Kua whakatārewatia",
++      L"已暂停",
++      L"已暫停",
++      L"En pause",
++      L"Пауза",
++      L"En pausa",
++      L"Pausado",
++      L"Pausiert",
++      L"一時停止中",
++      L"일시 정지됨",
++      L"In pausa",
++      L"Wstrzymano",
++      L"Призупинено",
++      L"Duraklatıldı",
++      L"गेम रुका है",
++      L"Dijeda",
++      L"Đã tạm dừng",
++      L"หยุดชั่วคราว",
++      L"متوقفة مؤقتاً",
++      L"Paused at anchor" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Pausing…",
++      L"E whakatārewa ana…",
++      L"正在暂停…",
++      L"正在暫停…",
++      L"Mise en pause…",
++      L"Приостановка…",
++      L"Pausando…",
++      L"Pausando…",
++      L"Wird pausiert …",
++      L"一時停止中…",
++      L"일시 정지하는 중…",
++      L"Messa in pausa…",
++      L"Wstrzymywanie…",
++      L"Призупинення…",
++      L"Duraklatılıyor…",
++      L"गेम रोका जा रहा है…",
++      L"Menjeda…",
++      L"Đang tạm dừng…",
++      L"กำลังหยุดชั่วคราว…",
++      L"جارٍ الإيقاف المؤقت…",
++      L"Droppin' anchor…" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Still running",
++      L"E whakahaere tonu ana",
++      L"仍在运行",
++      L"仍在執行",
++      L"Toujours en cours",
++      L"Игра продолжается",
++      L"Sigue en ejecución",
++      L"Ainda em execução",
++      L"Läuft weiter",
++      L"実行中",
++      L"계속 실행 중",
++      L"Ancora in esecuzione",
++      L"Gra działa dalej",
++      L"Гра триває",
++      L"Hâlâ çalışıyor",
++      L"गेम चल रहा है",
++      L"Masih berjalan",
++      L"Vẫn đang chạy",
++      L"เกมยังเดินอยู่",
++      L"ما زالت تعمل",
++      L"Still under sail" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Shift",
++      L"Shift",
++      L"Shift",
++      L"Shift",
++      L"Maj",
++      L"Shift",
++      L"Mayús",
++      L"Shift",
++      L"Umschalt",
++      L"Shift",
++      L"Shift",
++      L"Maiusc",
++      L"Shift",
++      L"Shift",
++      L"Shift",
++      L"Shift",
++      L"Shift",
++      L"Shift",
++      L"Shift",
++      L"Shift",
++      L"Shift" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Done",
++      L"Kua oti",
++      L"完成",
++      L"完成",
++      L"Terminé",
++      L"Готово",
++      L"Listo",
++      L"Concluído",
++      L"Fertig",
++      L"完了",
++      L"완료",
++      L"Fatto",
++      L"Gotowe",
++      L"Готово",
++      L"Bitti",
++      L"हो गया",
++      L"Selesai",
++      L"Xong",
++      L"เสร็จสิ้น",
++      L"تم",
++      L"Done, aye" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Space",
++      L"Mokowā",
++      L"空格键",
++      L"空格鍵",
++      L"Espace",
++      L"Пробел",
++      L"Espacio",
++      L"Espaço",
++      L"Leertaste",
++      L"Space",
++      L"Space",
++      L"Spazio",
++      L"Spacja",
++      L"Пробіл",
++      L"Boşluk",
++      L"स्पेस",
++      L"Spasi",
++      L"Phím cách",
++      L"เว้นวรรค",
++      L"مسافة",
++      L"Space" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Del",
++      L"Muku",
++      L"删除",
++      L"刪除",
++      L"Suppr",
++      L"Удал.",
++      L"Supr",
++      L"Apagar",
++      L"Entf",
++      L"削除",
++      L"삭제",
++      L"Canc",
++      L"Usuń",
++      L"Видал.",
++      L"Sil",
++      L"मिटाएँ",
++      L"Hapus",
++      L"Xóa",
++      L"ลบ",
++      L"حذف",
++      L"Del" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Enter",
++      L"Enter",
++      L"Enter",
++      L"Enter",
++      L"Entrée",
++      L"Enter",
++      L"Enter",
++      L"Enter",
++      L"Enter",
++      L"Enter",
++      L"Enter",
++      L"Invio",
++      L"Enter",
++      L"Enter",
++      L"Enter",
++      L"Enter",
++      L"Enter",
++      L"Enter",
++      L"Enter",
++      L"Enter",
++      L"Enter" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Select",
++      L"Kōwhiri",
++      L"选择",
++      L"選擇",
++      L"Choisir",
++      L"Выбрать",
++      L"Elegir",
++      L"Selecionar",
++      L"Auswählen",
++      L"決定",
++      L"선택",
++      L"Seleziona",
++      L"Wybierz",
++      L"Вибрати",
++      L"Seç",
++      L"चुनें",
++      L"Pilih",
++      L"Chọn",
++      L"เลือก",
++      L"اختيار",
++      L"Pick" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Move",
++      L"Neke",
++      L"移动",
++      L"移動",
++      L"Se déplacer",
++      L"Переместиться",
++      L"Moverse",
++      L"Navegar",
++      L"Navigieren",
++      L"移動",
++      L"이동",
++      L"Spostati",
++      L"Przejdź",
++      L"Переміститися",
++      L"Gezin",
++      L"ऊपर-नीचे जाएँ",
++      L"Pindah",
++      L"Di chuyển",
++      L"เลื่อน",
++      L"تنقّل",
++      L"Move" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Key",
++      L"Pātuhi",
++      L"按键",
++      L"按鍵",
++      L"Touche",
++      L"Клавиша",
++      L"Tecla",
++      L"Tecla",
++      L"Taste",
++      L"入力",
++      L"입력",
++      L"Tasto",
++      L"Klawisz",
++      L"Клавіша",
++      L"Tuş",
++      L"टाइप करें",
++      L"Ketik",
++      L"Gõ",
++      L"พิมพ์",
++      L"كتابة",
++      L"Key" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Delete",
++      L"Muku",
++      L"删除",
++      L"刪除",
++      L"Supprimer",
++      L"Удалить",
++      L"Borrar",
++      L"Apagar",
++      L"Löschen",
++      L"削除",
++      L"삭제",
++      L"Cancella",
++      L"Usuń",
++      L"Видалити",
++      L"Sil",
++      L"मिटाएँ",
++      L"Hapus",
++      L"Xóa",
++      L"ลบ",
++      L"حذف",
++      L"Delete" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Achievement unlocked",
++      L"Kua wetekina he paetae",
++      L"已解锁成就",
++      L"已解鎖成就",
++      L"Succès débloqué",
++      L"Достижение открыто",
++      L"Logro desbloqueado",
++      L"Conquista desbloqueada",
++      L"Erfolg freigeschaltet",
++      L"実績を解除しました",
++      L"도전 과제 달성",
++      L"Obiettivo sbloccato",
++      L"Odblokowano osiągnięcie",
++      L"Досягнення відкрито",
++      L"Başarım açıldı",
++      L"उपलब्धि अनलॉक हुई",
++      L"Pencapaian terbuka",
++      L"Đã mở khóa thành tựu",
++      L"ปลดล็อกรางวัลความสำเร็จแล้ว",
++      L"تم فتح إنجاز",
++      L"Achievement plundered" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Player",
++      L"Kaitākaro",
++      L"玩家",
++      L"玩家",
++      L"Joueur",
++      L"Игрок",
++      L"Jugador",
++      L"Jogador",
++      L"Spieler",
++      L"プレイヤー",
++      L"플레이어",
++      L"Giocatore",
++      L"Gracz",
++      L"Гравець",
++      L"Oyuncu",
++      L"खिलाड़ी",
++      L"Pemain",
++      L"Người chơi",
++      L"ผู้เล่น",
++      L"اللاعب",
++      L"Player" },
++#endif
++#if defined(POGUE_TEXT_MENU)
++    { L"Run Windows software from every era",
++      L"Whakahaerehia ngā hōtaka Windows o ia wā",
++      L"运行各个时代的 Windows 软件",
++      L"執行各個時代的 Windows 軟體",
++      L"Les logiciels Windows de toutes les époques",
++      L"Программы Windows всех времён",
++      L"Software de Windows de todas las épocas",
++      L"Programas do Windows de todas as épocas",
++      L"Windows-Programme aus allen Zeiten",
++      L"あらゆる時代の Windows ソフトを",
++      L"모든 시대의 Windows 소프트웨어를 실행",
++      L"Software Windows di ogni epoca",
++      L"Programy Windows ze wszystkich epok",
++      L"Програми Windows усіх часів",
++      L"Her dönemin Windows yazılımları",
++      L"हर दौर के Windows सॉफ़्टवेयर चलाएँ",
++      L"Jalankan perangkat lunak Windows dari segala masa",
++      L"Chạy phần mềm Windows của mọi thời kỳ",
++      L"เรียกใช้ซอฟต์แวร์ Windows จากทุกยุค",
++      L"تشغيل برامج Windows من كل العصور",
++      L"Run Windows software from every era" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Permission",
++      L"Whakaaetanga",
++      L"权限",
++      L"權限",
++      L"Autorisation",
++      L"Разрешение",
++      L"Permiso",
++      L"Permissão",
++      L"Berechtigung",
++      L"アクセス許可",
++      L"권한",
++      L"Autorizzazione",
++      L"Uprawnienie",
++      L"Дозвіл",
++      L"İzin",
++      L"अनुमति",
++      L"Izin",
++      L"Quyền",
++      L"การอนุญาต",
++      L"إذن",
++      L"Permission" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"%s wants to do something only you can allow.",
++      L"Kei te hiahia a %s ki te mahi i tētahi mea māu anake e whakaae.",
++      L"%s 想执行一项只有你才能允许的操作。",
++      L"%s 想執行只有您才能允許的動作。",
++      L"%s veut faire quelque chose que vous seul pouvez autoriser.",
++      L"%s хочет сделать то, что можете разрешить только вы.",
++      L"%s quiere hacer algo que solo tú puedes permitir.",
++      L"%s quer fazer algo que só você pode permitir.",
++      L"%s möchte etwas tun, das nur Sie erlauben können.",
++      L"%s が、あなただけが許可できる操作を求めています。",
++      L"%s에서 사용자만 허용할 수 있는 작업을 하려고 합니다.",
++      L"%s vuole fare qualcosa che solo tu puoi consentire.",
++      L"%s chce zrobić coś, na co tylko ty możesz zezwolić.",
++      L"%s хоче зробити те, що можете дозволити лише ви.",
++      L"%s yalnızca sizin izin verebileceğiniz bir şey yapmak istiyor.",
++      L"%s कुछ ऐसा करना चाहता है जिसकी अनुमति सिर्फ़ आप दे सकते हैं.",
++      L"%s ingin melakukan sesuatu yang hanya bisa Anda izinkan.",
++      L"%s muốn làm một việc mà chỉ bạn mới có thể cho phép.",
++      L"%s ต้องการทำสิ่งที่มีเพียงคุณเท่านั้นที่อนุญาตได้",
++      L"يريد %s القيام بشيء لا يمكن لأحد غيرك السماح به.",
++      L"%s wants to do somethin' only ye can allow." },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"%s wants to use your microphone.",
++      L"Kei te hiahia a %s ki te whakamahi i tō hopuoro.",
++      L"%s 想使用你的麦克风。",
++      L"%s 想使用您的麥克風。",
++      L"%s veut utiliser votre micro.",
++      L"%s хочет использовать ваш микрофон.",
++      L"%s quiere usar tu micrófono.",
++      L"%s quer usar seu microfone.",
++      L"%s möchte Ihr Mikrofon verwenden.",
++      L"%s がマイクの使用を求めています。",
++      L"%s에서 마이크를 사용하려고 합니다.",
++      L"%s vuole usare il tuo microfono.",
++      L"%s chce używać mikrofonu.",
++      L"%s хоче використовувати ваш мікрофон.",
++      L"%s mikrofonunuzu kullanmak istiyor.",
++      L"%s आपका माइक्रोफ़ोन इस्तेमाल करना चाहता है.",
++      L"%s ingin memakai mikrofon Anda.",
++      L"%s muốn dùng micrô của bạn.",
++      L"%s ต้องการใช้ไมโครโฟนของคุณ",
++      L"يريد %s استخدام الميكروفون.",
++      L"%s wants to use yer microphone." },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"%s wants to use your camera.",
++      L"Kei te hiahia a %s ki te whakamahi i tō kāmera.",
++      L"%s 想使用你的相机。",
++      L"%s 想使用您的相機。",
++      L"%s veut utiliser votre caméra.",
++      L"%s хочет использовать вашу камеру.",
++      L"%s quiere usar tu cámara.",
++      L"%s quer usar sua câmera.",
++      L"%s möchte Ihre Kamera verwenden.",
++      L"%s がカメラの使用を求めています。",
++      L"%s에서 카메라를 사용하려고 합니다.",
++      L"%s vuole usare la tua fotocamera.",
++      L"%s chce używać kamery.",
++      L"%s хоче використовувати вашу камеру.",
++      L"%s kameranızı kullanmak istiyor.",
++      L"%s आपका कैमरा इस्तेमाल करना चाहता है.",
++      L"%s ingin memakai kamera Anda.",
++      L"%s muốn dùng camera của bạn.",
++      L"%s ต้องการใช้กล้องของคุณ",
++      L"يريد %s استخدام الكاميرا.",
++      L"%s wants to use yer camera." },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"%s wants to know your location.",
++      L"Kei te hiahia a %s ki te mōhio ki tō tauwāhi.",
++      L"%s 想获取你的位置。",
++      L"%s 想知道您的位置。",
++      L"%s veut connaître votre position.",
++      L"%s хочет узнать ваше местоположение.",
++      L"%s quiere conocer tu ubicación.",
++      L"%s quer saber sua localização.",
++      L"%s möchte Ihren Standort wissen.",
++      L"%s が位置情報を求めています。",
++      L"%s에서 위치를 확인하려고 합니다.",
++      L"%s vuole conoscere la tua posizione.",
++      L"%s chce znać twoją lokalizację.",
++      L"%s хоче дізнатися ваше місцезнаходження.",
++      L"%s konumunuzu öğrenmek istiyor.",
++      L"%s आपकी जगह की जानकारी चाहता है.",
++      L"%s ingin mengetahui lokasi Anda.",
++      L"%s muốn biết vị trí của bạn.",
++      L"%s ต้องการทราบตำแหน่งของคุณ",
++      L"يريد %s معرفة موقعك.",
++      L"%s wants to know where ye be." },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"%s wants to show notifications.",
++      L"Kei te hiahia a %s ki te whakaatu whakamōhiotanga.",
++      L"%s 想显示通知。",
++      L"%s 想顯示通知。",
++      L"%s veut afficher des notifications.",
++      L"%s хочет показывать уведомления.",
++      L"%s quiere mostrar notificaciones.",
++      L"%s quer mostrar notificações.",
++      L"%s möchte Benachrichtigungen anzeigen.",
++      L"%s が通知の表示を求めています。",
++      L"%s에서 알림을 표시하려고 합니다.",
++      L"%s vuole mostrare notifiche.",
++      L"%s chce pokazywać powiadomienia.",
++      L"%s хоче показувати сповіщення.",
++      L"%s bildirim göstermek istiyor.",
++      L"%s सूचनाएँ दिखाना चाहता है.",
++      L"%s ingin menampilkan pemberitahuan.",
++      L"%s muốn hiện thông báo.",
++      L"%s ต้องการแสดงการแจ้งเตือน",
++      L"يريد %s عرض الإشعارات.",
++      L"%s wants to show notices." },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"%s wants to use your motion or light sensors.",
++      L"Kei te hiahia a %s ki te whakamahi i ō paerongo nekehanga, paerongo aho rānei.",
++      L"%s 想使用你的运动或光线传感器。",
++      L"%s 想使用您的動作或光線感應器。",
++      L"%s veut utiliser vos capteurs de mouvement ou de lumière.",
++      L"%s хочет использовать датчики движения или освещённости.",
++      L"%s quiere usar tus sensores de movimiento o de luz.",
++      L"%s quer usar seus sensores de movimento ou de luz.",
++      L"%s möchte Ihre Bewegungs- oder Lichtsensoren verwenden.",
++      L"%s がモーションセンサーまたは光センサーの使用を求めています。",
++      L"%s에서 동작 또는 조도 센서를 사용하려고 합니다.",
++      L"%s vuole usare i tuoi sensori di movimento o di luce.",
++      L"%s chce używać czujników ruchu lub światła.",
++      L"%s хоче використовувати датчики руху або світла.",
++      L"%s hareket veya ışık sensörlerinizi kullanmak istiyor.",
++      L"%s आपके मोशन या लाइट सेंसर इस्तेमाल करना चाहता है.",
++      L"%s ingin memakai sensor gerak atau cahaya Anda.",
++      L"%s muốn dùng cảm biến chuyển động hoặc ánh sáng của bạn.",
++      L"%s ต้องการใช้เซ็นเซอร์ตรวจจับการเคลื่อนไหวหรือแสงของคุณ",
++      L"يريد %s استخدام مستشعرات الحركة أو الضوء.",
++      L"%s wants to use yer motion or light sensors." },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"%s wants to see text and images you copied.",
++      L"Kei te hiahia a %s ki te kite i ngā kupu me ngā atahanga i tāruatia e koe.",
++      L"%s 想查看你复制的文字和图片。",
++      L"%s 想查看您複製的文字和圖片。",
++      L"%s veut voir le texte et les images que vous avez copiés.",
++      L"%s хочет видеть скопированные вами текст и изображения.",
++      L"%s quiere ver el texto y las imágenes que has copiado.",
++      L"%s quer ver o texto e as imagens que você copiou.",
++      L"%s möchte Text und Bilder sehen, die Sie kopiert haben.",
++      L"%s が、コピーしたテキストと画像の読み取りを求めています。",
++      L"%s에서 복사한 텍스트와 이미지를 보려고 합니다.",
++      L"%s vuole vedere il testo e le immagini che hai copiato.",
++      L"%s chce zobaczyć skopiowany tekst i obrazy.",
++      L"%s хоче бачити скопійовані вами текст і зображення.",
++      L"%s kopyaladığınız metin ve görselleri görmek istiyor.",
++      L"%s आपका कॉपी किया टेक्स्ट और इमेज देखना चाहता है.",
++      L"%s ingin melihat teks dan gambar yang Anda salin.",
++      L"%s muốn xem văn bản và hình ảnh bạn đã sao chép.",
++      L"%s ต้องการดูข้อความและรูปภาพที่คุณคัดลอก",
++      L"يريد %s رؤية ما نسخته من نصوص وصور.",
++      L"%s wants to see text and pictures ye copied." },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"%s wants to download several files.",
++      L"Kei te hiahia a %s ki te tikiake i ētahi kōnae maha.",
++      L"%s 想下载多个文件。",
++      L"%s 想下載多個檔案。",
++      L"%s veut télécharger plusieurs fichiers.",
++      L"%s хочет скачать несколько файлов.",
++      L"%s quiere descargar varios archivos.",
++      L"%s quer baixar vários arquivos.",
++      L"%s möchte mehrere Dateien herunterladen.",
++      L"%s が複数のファイルのダウンロードを求めています。",
++      L"%s에서 파일 여러 개를 다운로드하려고 합니다.",
++      L"%s vuole scaricare più file.",
++      L"%s chce pobrać kilka plików.",
++      L"%s хоче завантажити кілька файлів.",
++      L"%s birden fazla dosya indirmek istiyor.",
++      L"%s कई फ़ाइलें डाउनलोड करना चाहता है.",
++      L"%s ingin mengunduh beberapa file.",
++      L"%s muốn tải xuống nhiều tệp.",
++      L"%s ต้องการดาวน์โหลดหลายไฟล์",
++      L"يريد %s تنزيل عدة ملفات.",
++      L"%s wants to download several files." },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"%s wants to change files on your computer.",
++      L"Kei te hiahia a %s ki te huri i ngā kōnae i tō rorohiko.",
++      L"%s 想更改你电脑上的文件。",
++      L"%s 想變更您電腦上的檔案。",
++      L"%s veut modifier des fichiers sur votre ordinateur.",
++      L"%s хочет изменять файлы на вашем компьютере.",
++      L"%s quiere cambiar archivos de tu equipo.",
++      L"%s quer alterar arquivos no seu computador.",
++      L"%s möchte Dateien auf Ihrem Computer ändern.",
++      L"%s が、このコンピューターのファイルの変更を求めています。",
++      L"%s에서 이 컴퓨터의 파일을 변경하려고 합니다.",
++      L"%s vuole modificare file sul tuo computer.",
++      L"%s chce zmieniać pliki na tym komputerze.",
++      L"%s хоче змінювати файли на вашому комп'ютері.",
++      L"%s bilgisayarınızdaki dosyaları değiştirmek istiyor.",
++      L"%s आपके कंप्यूटर की फ़ाइलें बदलना चाहता है.",
++      L"%s ingin mengubah file di komputer Anda.",
++      L"%s muốn thay đổi tệp trên máy tính của bạn.",
++      L"%s ต้องการเปลี่ยนแปลงไฟล์ในคอมพิวเตอร์ของคุณ",
++      L"يريد %s تغيير ملفات على الكمبيوتر.",
++      L"%s wants to change files on yer computer." },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"%s wants to play sound by itself.",
++      L"Kei te hiahia a %s ki te whakatangi oro noa.",
++      L"%s 想自动播放声音。",
++      L"%s 想自動播放聲音。",
++      L"%s veut lire du son automatiquement.",
++      L"%s хочет сам воспроизводить звук.",
++      L"%s quiere reproducir sonido automáticamente.",
++      L"%s quer tocar som automaticamente.",
++      L"%s möchte von selbst Ton abspielen.",
++      L"%s が音の自動再生を求めています。",
++      L"%s에서 소리를 자동으로 재생하려고 합니다.",
++      L"%s vuole riprodurre audio automaticamente.",
++      L"%s chce samoczynnie odtwarzać dźwięk.",
++      L"%s хоче самостійно відтворювати звук.",
++      L"%s kendiliğinden ses çalmak istiyor.",
++      L"%s अपने-आप आवाज़ चलाना चाहता है.",
++      L"%s ingin memutar suara secara otomatis.",
++      L"%s muốn tự động phát âm thanh.",
++      L"%s ต้องการเล่นเสียงเองโดยอัตโนมัติ",
++      L"يريد %s تشغيل الصوت تلقائياً.",
++      L"%s wants to play sound by itself." },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"%s wants to use the fonts on your computer.",
++      L"Kei te hiahia a %s ki te whakamahi i ngā momotuhi i tō rorohiko.",
++      L"%s 想使用你电脑上的字体。",
++      L"%s 想使用您電腦上的字型。",
++      L"%s veut utiliser les polices de votre ordinateur.",
++      L"%s хочет использовать шрифты на вашем компьютере.",
++      L"%s quiere usar las fuentes de tu equipo.",
++      L"%s quer usar as fontes do seu computador.",
++      L"%s möchte die Schriftarten auf Ihrem Computer verwenden.",
++      L"%s が、このコンピューターのフォントの使用を求めています。",
++      L"%s에서 이 컴퓨터의 글꼴을 사용하려고 합니다.",
++      L"%s vuole usare i caratteri del tuo computer.",
++      L"%s chce używać czcionek z tego komputera.",
++      L"%s хоче використовувати шрифти на вашому комп'ютері.",
++      L"%s bilgisayarınızdaki yazı tiplerini kullanmak istiyor.",
++      L"%s आपके कंप्यूटर के फ़ॉन्ट इस्तेमाल करना चाहता है.",
++      L"%s ingin memakai font di komputer Anda.",
++      L"%s muốn dùng phông chữ trên máy tính của bạn.",
++      L"%s ต้องการใช้ฟอนต์ในคอมพิวเตอร์ของคุณ",
++      L"يريد %s استخدام الخطوط الموجودة على الكمبيوتر.",
++      L"%s wants to use the fonts on yer computer." },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"%s wants to control your MIDI devices.",
++      L"Kei te hiahia a %s ki te whakahaere i ō pūrere MIDI.",
++      L"%s 想控制你的 MIDI 设备。",
++      L"%s 想控制您的 MIDI 裝置。",
++      L"%s veut contrôler vos appareils MIDI.",
++      L"%s хочет управлять вашими MIDI-устройствами.",
++      L"%s quiere controlar tus dispositivos MIDI.",
++      L"%s quer controlar seus dispositivos MIDI.",
++      L"%s möchte Ihre MIDI-Geräte steuern.",
++      L"%s が MIDI 機器の制御を求めています。",
++      L"%s에서 MIDI 기기를 제어하려고 합니다.",
++      L"%s vuole controllare i tuoi dispositivi MIDI.",
++      L"%s chce sterować urządzeniami MIDI.",
++      L"%s хоче керувати вашими MIDI-пристроями.",
++      L"%s MIDI aygıtlarınızı denetlemek istiyor.",
++      L"%s आपके MIDI डिवाइस नियंत्रित करना चाहता है.",
++      L"%s ingin mengendalikan perangkat MIDI Anda.",
++      L"%s muốn điều khiển thiết bị MIDI của bạn.",
++      L"%s ต้องการควบคุมอุปกรณ์ MIDI ของคุณ",
++      L"يريد %s التحكم في أجهزة MIDI.",
++      L"%s wants to steer yer MIDI devices." },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"%s wants to manage windows on all your displays.",
++      L"Kei te hiahia a %s ki te whakahaere matapihi i ō mata katoa.",
++      L"%s 想管理你所有显示器上的窗口。",
++      L"%s 想管理您所有顯示器上的視窗。",
++      L"%s veut gérer les fenêtres sur tous vos écrans.",
++      L"%s хочет управлять окнами на всех ваших экранах.",
++      L"%s quiere gestionar ventanas en todas tus pantallas.",
++      L"%s quer gerenciar janelas em todas as suas telas.",
++      L"%s möchte Fenster auf allen Ihren Bildschirmen verwalten.",
++      L"%s が、すべてのディスプレイのウィンドウの管理を求めています。",
++      L"%s에서 모든 디스플레이의 창을 관리하려고 합니다.",
++      L"%s vuole gestire le finestre su tutti i tuoi schermi.",
++      L"%s chce zarządzać oknami na wszystkich ekranach.",
++      L"%s хоче керувати вікнами на всіх ваших екранах.",
++      L"%s tüm ekranlarınızdaki pencereleri yönetmek istiyor.",
++      L"%s आपकी सभी स्क्रीन पर विंडो मैनेज करना चाहता है.",
++      L"%s ingin mengelola jendela di semua layar Anda.",
++      L"%s muốn quản lý cửa sổ trên mọi màn hình của bạn.",
++      L"%s ต้องการจัดการหน้าต่างบนทุกจอภาพของคุณ",
++      L"يريد %s إدارة النوافذ على كل الشاشات.",
++      L"%s wants to manage windows on all yer displays." },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Allow it?",
++      L"Ka whakaae koe?",
++      L"允许吗？",
++      L"要允許嗎？",
++      L"Autoriser ?",
++      L"Разрешить?",
++      L"¿Permitirlo?",
++      L"Permitir?",
++      L"Erlauben?",
++      L"許可しますか？",
++      L"허용할까요?",
++      L"Consentire?",
++      L"Zezwolić?",
++      L"Дозволити?",
++      L"İzin verilsin mi?",
++      L"अनुमति दें?",
++      L"Izinkan?",
++      L"Cho phép?",
++      L"อนุญาตไหม",
++      L"السماح بذلك؟",
++      L"Allow it?" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Certificate",
++      L"Tiwhikete",
++      L"证书",
++      L"憑證",
++      L"Certificat",
++      L"Сертификат",
++      L"Certificado",
++      L"Certificado",
++      L"Zertifikat",
++      L"証明書",
++      L"인증서",
++      L"Certificato",
++      L"Certyfikat",
++      L"Сертифікат",
++      L"Sertifika",
++      L"सर्टिफ़िकेट",
++      L"Sertifikat",
++      L"Chứng chỉ",
++      L"ใบรับรอง",
++      L"شهادة",
++      L"Certificate" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"%s asks who you are.",
++      L"E pātai ana a %s ko wai koe.",
++      L"%s 要求确认你的身份。",
++      L"%s 要求確認您的身分。",
++      L"%s demande qui vous êtes.",
++      L"%s спрашивает, кто вы.",
++      L"%s pregunta quién eres.",
++      L"%s pergunta quem é você.",
++      L"%s fragt, wer Sie sind.",
++      L"%s が本人確認を求めています。",
++      L"%s에서 신원 확인을 요청합니다.",
++      L"%s chiede chi sei.",
++      L"%s pyta, kim jesteś.",
++      L"%s запитує, хто ви.",
++      L"%s kim olduğunuzu soruyor.",
++      L"%s जानना चाहता है कि आप कौन हैं.",
++      L"%s menanyakan siapa Anda.",
++      L"%s hỏi bạn là ai.",
++      L"%s ถามว่าคุณคือใคร",
++      L"يسأل %s عن هويتك.",
++      L"%s asks who goes there." },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Use this certificate?",
++      L"Me whakamahi tēnei tiwhikete?",
++      L"使用此证书？",
++      L"使用此憑證？",
++      L"Utiliser ce certificat ?",
++      L"Использовать этот сертификат?",
++      L"¿Usar este certificado?",
++      L"Usar este certificado?",
++      L"Dieses Zertifikat verwenden?",
++      L"この証明書を使いますか？",
++      L"이 인증서를 사용할까요?",
++      L"Usare questo certificato?",
++      L"Użyć tego certyfikatu?",
++      L"Використати цей сертифікат?",
++      L"Bu sertifika kullanılsın mı?",
++      L"यह सर्टिफ़िकेट इस्तेमाल करें?",
++      L"Pakai sertifikat ini?",
++      L"Dùng chứng chỉ này?",
++      L"ใช้ใบรับรองนี้ไหม",
++      L"استخدام هذه الشهادة؟",
++      L"Use this certificate?" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Issued by %s",
++      L"Nā %s i whakaputa",
++      L"颁发者：%s",
++      L"簽發者：%s",
++      L"Émis par %s",
++      L"Кем выдан: %s",
++      L"Emitido por %s",
++      L"Emitido por %s",
++      L"Ausgestellt von %s",
++      L"発行者: %s",
++      L"발급자: %s",
++      L"Emesso da %s",
++      L"Wystawca: %s",
++      L"Ким видано: %s",
++      L"Veren: %s",
++      L"जारीकर्ता: %s",
++      L"Diterbitkan oleh %s",
++      L"Cấp bởi %s",
++      L"ออกโดย %s",
++      L"صادرة عن %s",
++      L"Issued by %s" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"%s is trying to open another program:",
++      L"Kei te ngana a %s ki te whakatuwhera i tētahi atu hōtaka:",
++      L"%s 正在尝试打开另一个程序：",
++      L"%s 正在嘗試開啟另一個程式：",
++      L"%s essaie d'ouvrir un autre programme :",
++      L"%s пытается открыть другую программу:",
++      L"%s intenta abrir otro programa:",
++      L"%s está tentando abrir outro programa:",
++      L"%s versucht, ein anderes Programm zu öffnen:",
++      L"%s が別のプログラムを開こうとしています:",
++      L"%s에서 다른 프로그램을 열려고 합니다:",
++      L"%s sta cercando di aprire un altro programma:",
++      L"%s próbuje otworzyć inny program:",
++      L"%s намагається відкрити іншу програму:",
++      L"%s başka bir programı açmaya çalışıyor:",
++      L"%s दूसरा प्रोग्राम खोलने की कोशिश कर रहा है:",
++      L"%s mencoba membuka program lain:",
++      L"%s đang cố mở một chương trình khác:",
++      L"%s กำลังพยายามเปิดโปรแกรมอื่น:",
++      L"يحاول %s فتح برنامج آخر:",
++      L"%s be tryin' to open another program:" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Open it?",
++      L"Me whakatuwhera?",
++      L"要打开吗？",
++      L"要開啟嗎？",
++      L"L'ouvrir ?",
++      L"Открыть?",
++      L"¿Abrirlo?",
++      L"Abrir?",
++      L"Öffnen?",
++      L"開きますか？",
++      L"열까요?",
++      L"Aprirlo?",
++      L"Otworzyć?",
++      L"Відкрити?",
++      L"Açılsın mı?",
++      L"इसे खोलें?",
++      L"Buka?",
++      L"Mở chương trình đó?",
++      L"เปิดไหม",
++      L"فتحه؟",
++      L"Open it?" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"A web page",
++      L"He whārangi tukutuku",
++      L"网页",
++      L"網頁",
++      L"Une page web",
++      L"Веб-страница",
++      L"Una página web",
++      L"Uma página da web",
++      L"Eine Webseite",
++      L"Web ページ",
++      L"웹 페이지",
++      L"Una pagina web",
++      L"Strona internetowa",
++      L"Вебсторінка",
++      L"Web sayfası",
++      L"वेब पेज",
++      L"Halaman web",
++      L"Một trang web",
++      L"หน้าเว็บ",
++      L"صفحة ويب",
++      L"A web page" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Open a program",
++      L"Whakatuwhera hōtaka",
++      L"打开程序",
++      L"開啟程式",
++      L"Ouvrir un programme",
++      L"Открыть программу",
++      L"Abrir un programa",
++      L"Abrir um programa",
++      L"Programm öffnen",
++      L"プログラムを開く",
++      L"프로그램 열기",
++      L"Apri un programma",
++      L"Otwórz program",
++      L"Відкрити програму",
++      L"Program aç",
++      L"प्रोग्राम खोलें",
++      L"Buka program",
++      L"Mở chương trình",
++      L"เปิดโปรแกรม",
++      L"فتح برنامج",
++      L"Open a program" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Downloads",
++      L"Tikiakenga",
++      L"下载",
++      L"下載",
++      L"Téléchargements",
++      L"Загрузки",
++      L"Descargas",
++      L"Downloads",
++      L"Downloads",
++      L"ダウンロード",
++      L"다운로드",
++      L"Download",
++      L"Pobrane",
++      L"Завантаження",
++      L"İndirilenler",
++      L"डाउनलोड",
++      L"Unduhan",
++      L"Tải xuống",
++      L"ดาวน์โหลด",
++      L"التنزيلات",
++      L"Downloads" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Nothing was downloaded yet.",
++      L"Kāore anō kia tikiakehia tētahi mea.",
++      L"还没有下载任何内容。",
++      L"尚未下載任何內容。",
++      L"Rien n'a encore été téléchargé.",
++      L"Пока ничего не скачано.",
++      L"Todavía no se ha descargado nada.",
++      L"Nada foi baixado ainda.",
++      L"Es wurde noch nichts heruntergeladen.",
++      L"まだ何もダウンロードしていません。",
++      L"아직 다운로드한 항목이 없습니다.",
++      L"Non è ancora stato scaricato nulla.",
++      L"Nic jeszcze nie pobrano.",
++      L"Ще нічого не завантажено.",
++      L"Henüz hiçbir şey indirilmedi.",
++      L"अभी तक कुछ डाउनलोड नहीं हुआ.",
++      L"Belum ada yang diunduh.",
++      L"Chưa tải xuống gì.",
++      L"ยังไม่ได้ดาวน์โหลดอะไร",
++      L"لم يتم تنزيل أي شيء بعد.",
++      L"Nothin' was hauled aboard yet." },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"downloading",
++      L"e tikiake ana",
++      L"正在下载",
++      L"正在下載",
++      L"en cours",
++      L"скачивается",
++      L"descargando",
++      L"baixando",
++      L"wird heruntergeladen",
++      L"ダウンロード中",
++      L"다운로드 중",
++      L"in corso",
++      L"pobieranie",
++      L"завантажується",
++      L"indiriliyor",
++      L"डाउनलोड हो रहा है",
++      L"mengunduh",
++      L"đang tải xuống",
++      L"กำลังดาวน์โหลด",
++      L"جارٍ التنزيل",
++      L"haulin' aboard" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"stopped",
++      L"kua mutu",
++      L"已停止",
++      L"已停止",
++      L"arrêté",
++      L"остановлено",
++      L"detenido",
++      L"interrompido",
++      L"angehalten",
++      L"停止",
++      L"중지됨",
++      L"interrotto",
++      L"zatrzymano",
++      L"зупинено",
++      L"durduruldu",
++      L"रुका हुआ",
++      L"dihentikan",
++      L"đã dừng",
++      L"หยุดแล้ว",
++      L"متوقف",
++      L"stopped" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"done",
++      L"kua oti",
++      L"已完成",
++      L"已完成",
++      L"terminé",
++      L"готово",
++      L"listo",
++      L"concluído",
++      L"fertig",
++      L"完了",
++      L"완료",
++      L"completato",
++      L"gotowe",
++      L"готово",
++      L"bitti",
++      L"पूरा हुआ",
++      L"selesai",
++      L"đã xong",
++      L"เสร็จแล้ว",
++      L"مكتمل",
++      L"done" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"%s KB",
++      L"%s KB",
++      L"%s KB",
++      L"%s KB",
++      L"%s Ko",
++      L"%s КБ",
++      L"%s KB",
++      L"%s KB",
++      L"%s KB",
++      L"%s KB",
++      L"%s KB",
++      L"%s KB",
++      L"%s KB",
++      L"%s КБ",
++      L"%s KB",
++      L"%s KB",
++      L"%s KB",
++      L"%s KB",
++      L"%s KB",
++      L"%s كيلوبايت",
++      L"%s KB" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"%s of %s KB",
++      L"%s o te %s KB",
++      L"%s / %s KB",
++      L"%s / %s KB",
++      L"%s sur %s Ko",
++      L"%s из %s КБ",
++      L"%s de %s KB",
++      L"%s de %s KB",
++      L"%s von %s KB",
++      L"%s / %s KB",
++      L"%s / %s KB",
++      L"%s di %s KB",
++      L"%s z %s KB",
++      L"%s з %s КБ",
++      L"%s / %s KB",
++      L"%s KB, कुल %s KB",
++      L"%s dari %s KB",
++      L"%s trên %s KB",
++      L"%s จาก %s KB",
++      L"%s من %s كيلوبايت",
++      L"%s o' %s KB" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Forward",
++      L"Whakamua",
++      L"前进",
++      L"下一頁",
++      L"Suivant",
++      L"Вперёд",
++      L"Adelante",
++      L"Avançar",
++      L"Vorwärts",
++      L"進む",
++      L"앞으로",
++      L"Avanti",
++      L"Dalej",
++      L"Вперед",
++      L"İleri",
++      L"आगे",
++      L"Maju",
++      L"Tiến",
++      L"ไปข้างหน้า",
++      L"التالي",
++      L"Forward" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Refresh",
++      L"Whakahou",
++      L"刷新",
++      L"重新整理",
++      L"Actualiser",
++      L"Обновить",
++      L"Actualizar",
++      L"Atualizar",
++      L"Aktualisieren",
++      L"更新",
++      L"새로 고침",
++      L"Aggiorna",
++      L"Odśwież",
++      L"Оновити",
++      L"Yenile",
++      L"रीफ़्रेश करें",
++      L"Muat ulang",
++      L"Tải lại",
++      L"รีเฟรช",
++      L"تحديث",
++      L"Refresh" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Print",
++      L"Tā",
++      L"打印",
++      L"列印",
++      L"Imprimer",
++      L"Печать",
++      L"Imprimir",
++      L"Imprimir",
++      L"Drucken",
++      L"印刷",
++      L"인쇄",
++      L"Stampa",
++      L"Drukuj",
++      L"Друк",
++      L"Yazdır",
++      L"प्रिंट करें",
++      L"Cetak",
++      L"In",
++      L"พิมพ์",
++      L"طباعة",
++      L"Print" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Open link in new window",
++      L"Whakatuwhera hononga i te matapihi hou",
++      L"在新窗口中打开链接",
++      L"在新視窗中開啟連結",
++      L"Ouvrir le lien dans une nouvelle fenêtre",
++      L"Открыть ссылку в новом окне",
++      L"Abrir enlace en una ventana nueva",
++      L"Abrir link em uma nova janela",
++      L"Link in neuem Fenster öffnen",
++      L"新しいウィンドウでリンクを開く",
++      L"새 창에서 링크 열기",
++      L"Apri link in una nuova finestra",
++      L"Otwórz link w nowym oknie",
++      L"Відкрити посилання в новому вікні",
++      L"Bağlantıyı yeni pencerede aç",
++      L"लिंक नई विंडो में खोलें",
++      L"Buka tautan di jendela baru",
++      L"Mở liên kết trong cửa sổ mới",
++      L"เปิดลิงก์ในหน้าต่างใหม่",
++      L"فتح الرابط في نافذة جديدة",
++      L"Open link in new window" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Save link as",
++      L"Tiaki hononga hei",
++      L"链接另存为",
++      L"另存連結",
++      L"Enregistrer le lien sous",
++      L"Сохранить ссылку как",
++      L"Guardar enlace como",
++      L"Salvar link como",
++      L"Link speichern unter",
++      L"名前を付けてリンク先を保存",
++      L"다른 이름으로 링크 저장",
++      L"Salva link con nome",
++      L"Zapisz link jako",
++      L"Зберегти посилання як",
++      L"Bağlantıyı farklı kaydet",
++      L"लिंक इस नाम से सेव करें",
++      L"Simpan tautan sebagai",
++      L"Lưu liên kết thành",
++      L"บันทึกลิงก์เป็น",
++      L"حفظ الرابط باسم",
++      L"Save link as" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Copy link",
++      L"Tārua hononga",
++      L"复制链接",
++      L"複製連結",
++      L"Copier le lien",
++      L"Копировать ссылку",
++      L"Copiar enlace",
++      L"Copiar link",
++      L"Link kopieren",
++      L"リンクをコピー",
++      L"링크 복사",
++      L"Copia link",
++      L"Kopiuj link",
++      L"Копіювати посилання",
++      L"Bağlantıyı kopyala",
++      L"लिंक कॉपी करें",
++      L"Salin tautan",
++      L"Sao chép liên kết",
++      L"คัดลอกลิงก์",
++      L"نسخ الرابط",
++      L"Copy link" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Save image as",
++      L"Tiaki atahanga hei",
++      L"图片另存为",
++      L"另存圖片",
++      L"Enregistrer l'image sous",
++      L"Сохранить изображение как",
++      L"Guardar imagen como",
++      L"Salvar imagem como",
++      L"Bild speichern unter",
++      L"名前を付けて画像を保存",
++      L"다른 이름으로 이미지 저장",
++      L"Salva immagine con nome",
++      L"Zapisz obraz jako",
++      L"Зберегти зображення як",
++      L"Görseli farklı kaydet",
++      L"इमेज इस नाम से सेव करें",
++      L"Simpan gambar sebagai",
++      L"Lưu hình ảnh thành",
++      L"บันทึกรูปภาพเป็น",
++      L"حفظ الصورة باسم",
++      L"Save image as" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Copy image",
++      L"Tārua atahanga",
++      L"复制图片",
++      L"複製圖片",
++      L"Copier l'image",
++      L"Копировать изображение",
++      L"Copiar imagen",
++      L"Copiar imagem",
++      L"Bild kopieren",
++      L"画像をコピー",
++      L"이미지 복사",
++      L"Copia immagine",
++      L"Kopiuj obraz",
++      L"Копіювати зображення",
++      L"Görseli kopyala",
++      L"इमेज कॉपी करें",
++      L"Salin gambar",
++      L"Sao chép hình ảnh",
++      L"คัดลอกรูปภาพ",
++      L"نسخ الصورة",
++      L"Copy image" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Copy image link",
++      L"Tārua hononga atahanga",
++      L"复制图片链接",
++      L"複製圖片連結",
++      L"Copier le lien de l'image",
++      L"Копировать ссылку на изображение",
++      L"Copiar enlace de la imagen",
++      L"Copiar link da imagem",
++      L"Bildlink kopieren",
++      L"画像のリンクをコピー",
++      L"이미지 링크 복사",
++      L"Copia link dell'immagine",
++      L"Kopiuj link do obrazu",
++      L"Копіювати посилання на зображення",
++      L"Görsel bağlantısını kopyala",
++      L"इमेज का लिंक कॉपी करें",
++      L"Salin tautan gambar",
++      L"Sao chép liên kết hình ảnh",
++      L"คัดลอกลิงก์รูปภาพ",
++      L"نسخ رابط الصورة",
++      L"Copy image link" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Save audio as",
++      L"Tiaki oro hei",
++      L"音频另存为",
++      L"另存音訊",
++      L"Enregistrer l'audio sous",
++      L"Сохранить аудио как",
++      L"Guardar audio como",
++      L"Salvar áudio como",
++      L"Audio speichern unter",
++      L"名前を付けて音声を保存",
++      L"다른 이름으로 오디오 저장",
++      L"Salva audio con nome",
++      L"Zapisz dźwięk jako",
++      L"Зберегти аудіо як",
++      L"Sesi farklı kaydet",
++      L"ऑडियो इस नाम से सेव करें",
++      L"Simpan audio sebagai",
++      L"Lưu âm thanh thành",
++      L"บันทึกเสียงเป็น",
++      L"حفظ الصوت باسم",
++      L"Save audio as" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Save video as",
++      L"Tiaki ataata hei",
++      L"视频另存为",
++      L"另存影片",
++      L"Enregistrer la vidéo sous",
++      L"Сохранить видео как",
++      L"Guardar vídeo como",
++      L"Salvar vídeo como",
++      L"Video speichern unter",
++      L"名前を付けて動画を保存",
++      L"다른 이름으로 동영상 저장",
++      L"Salva video con nome",
++      L"Zapisz wideo jako",
++      L"Зберегти відео як",
++      L"Videoyu farklı kaydet",
++      L"वीडियो इस नाम से सेव करें",
++      L"Simpan video sebagai",
++      L"Lưu video thành",
++      L"บันทึกวิดีโอเป็น",
++      L"حفظ الفيديو باسم",
++      L"Save video as" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Undo",
++      L"Wetekina te mahi",
++      L"撤销",
++      L"復原",
++      L"Annuler",
++      L"Отменить",
++      L"Deshacer",
++      L"Desfazer",
++      L"Rückgängig",
++      L"元に戻す",
++      L"실행 취소",
++      L"Annulla",
++      L"Cofnij",
++      L"Скасувати",
++      L"Geri al",
++      L"पहले जैसा करें",
++      L"Urungkan",
++      L"Hoàn tác",
++      L"เลิกทำ",
++      L"تراجع",
++      L"Undo" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Redo",
++      L"Mahia anō",
++      L"重做",
++      L"重做",
++      L"Rétablir",
++      L"Повторить",
++      L"Rehacer",
++      L"Refazer",
++      L"Wiederholen",
++      L"やり直し",
++      L"다시 실행",
++      L"Ripeti",
++      L"Ponów",
++      L"Повторити",
++      L"Yinele",
++      L"फिर से करें",
++      L"Ulangi",
++      L"Làm lại",
++      L"ทำซ้ำ",
++      L"إعادة",
++      L"Redo" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Cut",
++      L"Tapahi",
++      L"剪切",
++      L"剪下",
++      L"Couper",
++      L"Вырезать",
++      L"Cortar",
++      L"Recortar",
++      L"Ausschneiden",
++      L"切り取り",
++      L"잘라내기",
++      L"Taglia",
++      L"Wytnij",
++      L"Вирізати",
++      L"Kes",
++      L"काटें",
++      L"Potong",
++      L"Cắt",
++      L"ตัด",
++      L"قص",
++      L"Cut" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Copy",
++      L"Tārua",
++      L"复制",
++      L"複製",
++      L"Copier",
++      L"Копировать",
++      L"Copiar",
++      L"Copiar",
++      L"Kopieren",
++      L"コピー",
++      L"복사",
++      L"Copia",
++      L"Kopiuj",
++      L"Копіювати",
++      L"Kopyala",
++      L"कॉपी करें",
++      L"Salin",
++      L"Sao chép",
++      L"คัดลอก",
++      L"نسخ",
++      L"Copy" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Paste",
++      L"Whakapiri",
++      L"粘贴",
++      L"貼上",
++      L"Coller",
++      L"Вставить",
++      L"Pegar",
++      L"Colar",
++      L"Einfügen",
++      L"貼り付け",
++      L"붙여넣기",
++      L"Incolla",
++      L"Wklej",
++      L"Вставити",
++      L"Yapıştır",
++      L"चिपकाएँ",
++      L"Tempel",
++      L"Dán",
++      L"วาง",
++      L"لصق",
++      L"Paste" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Paste as plain text",
++      L"Whakapiri hei kupu noa",
++      L"粘贴为纯文本",
++      L"以純文字貼上",
++      L"Coller en texte brut",
++      L"Вставить как обычный текст",
++      L"Pegar como texto sin formato",
++      L"Colar como texto sem formatação",
++      L"Als reinen Text einfügen",
++      L"プレーンテキストとして貼り付け",
++      L"일반 텍스트로 붙여넣기",
++      L"Incolla come testo normale",
++      L"Wklej jako zwykły tekst",
++      L"Вставити як звичайний текст",
++      L"Düz metin olarak yapıştır",
++      L"सादे टेक्स्ट के रूप में चिपकाएँ",
++      L"Tempel sebagai teks biasa",
++      L"Dán dưới dạng văn bản thuần",
++      L"วางเป็นข้อความธรรมดา",
++      L"لصق كنص عادي",
++      L"Paste as plain text" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Select all",
++      L"Kōwhiri katoa",
++      L"全选",
++      L"全選",
++      L"Tout sélectionner",
++      L"Выделить всё",
++      L"Seleccionar todo",
++      L"Selecionar tudo",
++      L"Alles auswählen",
++      L"すべて選択",
++      L"모두 선택",
++      L"Seleziona tutto",
++      L"Zaznacz wszystko",
++      L"Вибрати все",
++      L"Tümünü seç",
++      L"सभी चुनें",
++      L"Pilih semua",
++      L"Chọn tất cả",
++      L"เลือกทั้งหมด",
++      L"تحديد الكل",
++      L"Select all" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Inspect",
++      L"Tirotiro",
++      L"检查",
++      L"檢查",
++      L"Inspecter",
++      L"Исследовать",
++      L"Inspeccionar",
++      L"Inspecionar",
++      L"Untersuchen",
++      L"検証",
++      L"검사",
++      L"Ispeziona",
++      L"Zbadaj",
++      L"Дослідити",
++      L"İncele",
++      L"जाँचें",
++      L"Periksa",
++      L"Kiểm tra",
++      L"ตรวจสอบ",
++      L"فحص",
++      L"Inspect" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"The page could not be printed.",
++      L"Kāore i taea te tā i te whārangi.",
++      L"无法打印该页面。",
++      L"無法列印此頁面。",
++      L"La page n'a pas pu être imprimée.",
++      L"Не удалось напечатать страницу.",
++      L"No se pudo imprimir la página.",
++      L"Não foi possível imprimir a página.",
++      L"Die Seite konnte nicht gedruckt werden.",
++      L"ページを印刷できませんでした。",
++      L"페이지를 인쇄할 수 없습니다.",
++      L"Impossibile stampare la pagina.",
++      L"Nie udało się wydrukować strony.",
++      L"Не вдалося надрукувати сторінку.",
++      L"Sayfa yazdırılamadı.",
++      L"पेज प्रिंट नहीं हो सका.",
++      L"Halaman tidak bisa dicetak.",
++      L"Không thể in trang này.",
++      L"พิมพ์หน้านี้ไม่ได้",
++      L"تعذّرت طباعة الصفحة.",
++      L"The page couldn't be printed." },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Browser Task Manager",
++      L"Pūwhakahaere Mahi Pūtirotiro",
++      L"浏览器任务管理器",
++      L"瀏覽器工作管理員",
++      L"Gestionnaire des tâches du navigateur",
++      L"Диспетчер задач браузера",
++      L"Administrador de tareas del navegador",
++      L"Gerenciador de tarefas do navegador",
++      L"Browser-Task-Manager",
++      L"ブラウザーのタスク マネージャー",
++      L"브라우저 작업 관리자",
++      L"Gestione attività del browser",
++      L"Menedżer zadań przeglądarki",
++      L"Диспетчер завдань браузера",
++      L"Tarayıcı Görev Yöneticisi",
++      L"ब्राउज़र टास्क मैनेजर",
++      L"Pengelola Tugas Peramban",
++      L"Trình quản lý tác vụ của trình duyệt",
++      L"ตัวจัดการงานของเบราว์เซอร์",
++      L"مدير مهام المتصفح",
++      L"Browser Task Manager" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Task",
++      L"Mahi",
++      L"任务",
++      L"工作",
++      L"Tâche",
++      L"Задача",
++      L"Tarea",
++      L"Tarefa",
++      L"Task",
++      L"タスク",
++      L"작업",
++      L"Attività",
++      L"Zadanie",
++      L"Завдання",
++      L"Görev",
++      L"टास्क",
++      L"Tugas",
++      L"Tác vụ",
++      L"งาน",
++      L"المهمة",
++      L"Task" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Process ID",
++      L"ID tukanga",
++      L"进程 ID",
++      L"處理程序 ID",
++      L"ID du processus",
++      L"ID процесса",
++      L"ID de proceso",
++      L"ID do processo",
++      L"Prozess-ID",
++      L"プロセス ID",
++      L"프로세스 ID",
++      L"ID processo",
++      L"ID procesu",
++      L"ID процесу",
++      L"İşlem kimliği",
++      L"प्रोसेस ID",
++      L"ID proses",
++      L"ID tiến trình",
++      L"ID กระบวนการ",
++      L"معرّف العملية",
++      L"Process ID" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Browser",
++      L"Pūtirotiro",
++      L"浏览器",
++      L"瀏覽器",
++      L"Navigateur",
++      L"Браузер",
++      L"Navegador",
++      L"Navegador",
++      L"Browser",
++      L"ブラウザー",
++      L"브라우저",
++      L"Browser",
++      L"Przeglądarka",
++      L"Браузер",
++      L"Tarayıcı",
++      L"ब्राउज़र",
++      L"Peramban",
++      L"Trình duyệt",
++      L"เบราว์เซอร์",
++      L"المتصفح",
++      L"Browser" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Page",
++      L"Whārangi",
++      L"页面",
++      L"頁面",
++      L"Page",
++      L"Страница",
++      L"Página",
++      L"Página",
++      L"Seite",
++      L"ページ",
++      L"페이지",
++      L"Pagina",
++      L"Strona",
++      L"Сторінка",
++      L"Sayfa",
++      L"पेज",
++      L"Halaman",
++      L"Trang",
++      L"หน้า",
++      L"الصفحة",
++      L"Page" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Utility",
++      L"Taputapu",
++      L"实用工具",
++      L"公用程式",
++      L"Utilitaire",
++      L"Служебный процесс",
++      L"Utilidad",
++      L"Utilitário",
++      L"Dienstprogramm",
++      L"ユーティリティ",
++      L"유틸리티",
++      L"Utilità",
++      L"Narzędzie",
++      L"Службовий процес",
++      L"Yardımcı program",
++      L"यूटिलिटी",
++      L"Utilitas",
++      L"Tiện ích",
++      L"ยูทิลิตี",
++      L"أداة مساعدة",
++      L"Utility" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Sandbox helper",
++      L"Kaiāwhina pouaka onepū",
++      L"沙盒辅助程序",
++      L"沙箱協助程式",
++      L"Assistant du bac à sable",
++      L"Помощник песочницы",
++      L"Asistente del espacio aislado",
++      L"Auxiliar da área restrita",
++      L"Sandbox-Hilfsprozess",
++      L"サンドボックス ヘルパー",
++      L"샌드박스 도우미",
++      L"Assistente sandbox",
++      L"Proces pomocniczy piaskownicy",
++      L"Помічник пісочниці",
++      L"Korumalı alan yardımcısı",
++      L"सैंडबॉक्स सहायक",
++      L"Pembantu sandbox",
++      L"Trình trợ giúp hộp cát",
++      L"ตัวช่วยแซนด์บ็อกซ์",
++      L"مساعد وضع الحماية",
++      L"Sandbox helper" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Graphics",
++      L"Whakairoiro",
++      L"图形",
++      L"圖形",
++      L"Graphismes",
++      L"Графика",
++      L"Gráficos",
++      L"Gráficos",
++      L"Grafik",
++      L"グラフィックス",
++      L"그래픽",
++      L"Grafica",
++      L"Grafika",
++      L"Графіка",
++      L"Grafik",
++      L"ग्राफ़िक्स",
++      L"Grafis",
++      L"Đồ họa",
++      L"กราฟิก",
++      L"الرسومات",
++      L"Graphics" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Process",
++      L"Tukanga",
++      L"进程",
++      L"處理程序",
++      L"Processus",
++      L"Процесс",
++      L"Proceso",
++      L"Processo",
++      L"Prozess",
++      L"プロセス",
++      L"프로세스",
++      L"Processo",
++      L"Proces",
++      L"Процес",
++      L"İşlem",
++      L"प्रोसेस",
++      L"Proses",
++      L"Tiến trình",
++      L"กระบวนการ",
++      L"العملية",
++      L"Process" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Find",
++      L"Kimi",
++      L"查找",
++      L"尋找",
++      L"Rechercher",
++      L"Найти",
++      L"Buscar",
++      L"Localizar",
++      L"Suchen",
++      L"検索",
++      L"찾기",
++      L"Trova",
++      L"Znajdź",
++      L"Знайти",
++      L"Bul",
++      L"खोजें",
++      L"Cari",
++      L"Tìm",
++      L"ค้นหา",
++      L"بحث",
++      L"Find" },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"Leave this page? Changes you made may not be saved.",
++      L"Me wehe i tēnei whārangi? Tērā pea kāore ō huringa e tiakina.",
++      L"离开此页面？你所做的更改可能不会保存。",
++      L"要離開此頁面嗎？您所做的變更可能不會儲存。",
++      L"Quitter cette page ? Vos modifications ne seront peut-être pas enregistrées.",
++      L"Покинуть эту страницу? Изменения могут не сохраниться.",
++      L"¿Salir de esta página? Puede que no se guarden los cambios que has hecho.",
++      L"Sair desta página? As alterações que você fez podem não ser salvas.",
++      L"Diese Seite verlassen? Ihre Änderungen werden möglicherweise nicht gespeichert.",
++      L"このページを離れますか？変更内容が保存されない可能性があります。",
++      L"이 페이지를 나갈까요? 변경한 내용이 저장되지 않을 수 있습니다.",
++      L"Uscire da questa pagina? Le modifiche potrebbero non essere salvate.",
++      L"Opuścić tę stronę? Zmiany mogą nie zostać zapisane.",
++      L"Залишити цю сторінку? Зміни можуть не зберегтися.",
++      L"Bu sayfadan ayrılmak istiyor musunuz? Yaptığınız değişiklikler kaydedilmeyebilir.",
++      L"यह पेज छोड़ें? आपके किए बदलाव शायद सेव न हों.",
++      L"Tinggalkan halaman ini? Perubahan Anda mungkin tidak disimpan.",
++      L"Rời trang này? Các thay đổi của bạn có thể không được lưu.",
++      L"ออกจากหน้านี้ไหม การเปลี่ยนแปลงของคุณอาจไม่ถูกบันทึก",
++      L"مغادرة هذه الصفحة؟ قد لا تُحفظ التغييرات التي أجريتها.",
++      L"Leave this page? Changes ye made may not be saved." },
++#endif
++#if defined(POGUE_TEXT_WEB)
++    { L"OK",
++      L"OK",
++      L"确定",
++      L"確定",
++      L"OK",
++      L"OK",
++      L"OK",
++      L"OK",
++      L"OK",
++      L"OK",
++      L"확인",
++      L"OK",
++      L"OK",
++      L"OK",
++      L"Tamam",
++      L"ठीक है",
++      L"OK",
++      L"OK",
++      L"ตกลง",
++      L"موافق",
++      L"Aye" },
++#endif
++#if defined(POGUE_TEXT_SYSTEM)
++    { L"Settings",
++      L"Tautuhinga",
++      L"设置",
++      L"設定",
++      L"Paramètres",
++      L"Настройки",
++      L"Configuración",
++      L"Configurações",
++      L"Einstellungen",
++      L"設定",
++      L"설정",
++      L"Impostazioni",
++      L"Ustawienia",
++      L"Налаштування",
++      L"Ayarlar",
++      L"सेटिंग",
++      L"Pengaturan",
++      L"Thiết lập",
++      L"การตั้งค่า",
++      L"الإعدادات",
++      L"Settin's" },
++#endif
++#if defined(POGUE_TEXT_SYSTEM)
++    { L"Accounts",
++      L"Pūkete",
++      L"账户",
++      L"帳戶",
++      L"Comptes",
++      L"Учётные записи",
++      L"Cuentas",
++      L"Contas",
++      L"Konten",
++      L"アカウント",
++      L"계정",
++      L"Account",
++      L"Konta",
++      L"Облікові записи",
++      L"Hesaplar",
++      L"खाते",
++      L"Akun",
++      L"Tài khoản",
++      L"บัญชี",
++      L"الحسابات",
++      L"Accounts" },
++#endif
++#if defined(POGUE_TEXT_SYSTEM)
++    { L"Camera",
++      L"Kāmera",
++      L"相机",
++      L"相機",
++      L"Caméra",
++      L"Камера",
++      L"Cámara",
++      L"Câmera",
++      L"Kamera",
++      L"カメラ",
++      L"카메라",
++      L"Fotocamera",
++      L"Kamera",
++      L"Камера",
++      L"Kamera",
++      L"कैमरा",
++      L"Kamera",
++      L"Camera",
++      L"กล้อง",
++      L"الكاميرا",
++      L"Camera" },
++#endif
++#if defined(POGUE_TEXT_SYSTEM)
++    { L"Starting the camera…",
++      L"E tīmata ana te kāmera…",
++      L"正在启动相机…",
++      L"正在啟動相機…",
++      L"Démarrage de la caméra…",
++      L"Запуск камеры…",
++      L"Iniciando la cámara…",
++      L"Iniciando a câmera…",
++      L"Kamera wird gestartet …",
++      L"カメラを起動しています…",
++      L"카메라를 시작하는 중…",
++      L"Avvio della fotocamera…",
++      L"Uruchamianie kamery…",
++      L"Запуск камери…",
++      L"Kamera başlatılıyor…",
++      L"कैमरा शुरू हो रहा है…",
++      L"Memulai kamera…",
++      L"Đang khởi động camera…",
++      L"กำลังเปิดกล้อง…",
++      L"جارٍ تشغيل الكاميرا…",
++      L"Startin' the camera…" },
++#endif
++#if defined(POGUE_TEXT_SYSTEM)
++    { L"We can't find your camera.\nCheck that it's connected.",
++      L"Kāore i kitea tō kāmera.\nTirohia mēnā kua hono.",
++      L"找不到你的相机。\n请检查是否已连接。",
++      L"找不到您的相機。\n請檢查是否已連接。",
++      L"Votre caméra est introuvable.\nVérifiez qu'elle est connectée.",
++      L"Не удалось найти камеру.\nПроверьте, подключена ли она.",
++      L"No encontramos tu cámara.\nComprueba que esté conectada.",
++      L"Não encontramos sua câmera.\nVerifique se ela está conectada.",
++      L"Ihre Kamera wurde nicht gefunden.\nPrüfen Sie, ob sie angeschlossen ist.",
++      L"カメラが見つかりません。\n接続されているか確認してください。",
++      L"카메라를 찾을 수 없습니다.\n연결되어 있는지 확인하세요.",
++      L"Fotocamera non trovata.\nVerifica che sia connessa.",
++      L"Nie znaleziono kamery.\nSprawdź, czy jest podłączona.",
++      L"Не вдалося знайти камеру.\nПеревірте, чи її підключено.",
++      L"Kameranız bulunamadı.\nBağlı olduğundan emin olun.",
++      L"आपका कैमरा नहीं मिला.\nदेखें कि वह कनेक्ट है या नहीं.",
++      L"Kamera Anda tidak ditemukan.\nPeriksa apakah sudah tersambung.",
++      L"Không tìm thấy camera của bạn.\nHãy kiểm tra xem camera đã được kết nối chưa.",
++      L"ไม่พบกล้องของคุณ\nโปรดตรวจสอบว่าเชื่อมต่ออยู่",
++      L"تعذّر العثور على الكاميرا.\nتحقق من أنها متصلة.",
++      L"We can't find yer camera.\nCheck that it be connected." },
++#endif
++#if defined(POGUE_TEXT_SYSTEM)
++    { L"Take photo",
++      L"Tango whakaahua",
++      L"拍照",
++      L"拍照",
++      L"Prendre une photo",
++      L"Сделать фото",
++      L"Hacer foto",
++      L"Tirar foto",
++      L"Foto aufnehmen",
++      L"写真を撮る",
++      L"사진 찍기",
++      L"Scatta foto",
++      L"Zrób zdjęcie",
++      L"Зробити фото",
++      L"Fotoğraf çek",
++      L"फ़ोटो लें",
++      L"Ambil foto",
++      L"Chụp ảnh",
++      L"ถ่ายภาพ",
++      L"التقاط صورة",
++      L"Take photo" },
++#endif
++#if defined(POGUE_TEXT_SYSTEM)
++    { L"Close",
++      L"Kati",
++      L"关闭",
++      L"關閉",
++      L"Fermer",
++      L"Закрыть",
++      L"Cerrar",
++      L"Fechar",
++      L"Schließen",
++      L"閉じる",
++      L"닫기",
++      L"Chiudi",
++      L"Zamknij",
++      L"Закрити",
++      L"Kapat",
++      L"बंद करें",
++      L"Tutup",
++      L"Đóng",
++      L"ปิด",
++      L"إغلاق",
++      L"Close" },
++#endif
++#if defined(POGUE_TEXT_SYSTEM)
++    { L"Game invitation",
++      L"Pōwhiri kēmu",
++      L"游戏邀请",
++      L"遊戲邀請",
++      L"Invitation à jouer",
++      L"Приглашение в игру",
++      L"Invitación a una partida",
++      L"Convite para jogar",
++      L"Einladung zum Spiel",
++      L"ゲームへの招待",
++      L"게임 초대",
++      L"Invito a una partita",
++      L"Zaproszenie do gry",
++      L"Запрошення до гри",
++      L"Oyun daveti",
++      L"गेम का न्योता",
++      L"Undangan game",
++      L"Lời mời chơi game",
++      L"คำเชิญเล่นเกม",
++      L"دعوة إلى لعبة",
++      L"Game invitation" },
++#endif
++#if defined(POGUE_TEXT_SYSTEM)
++    { L"%s invites you to join their game.\n\nJoin?",
++      L"E pōwhiri ana a %s i a koe kia hono atu ki tāna kēmu.\n\nMe hono atu?",
++      L"%s 邀请你加入他们的游戏。\n\n加入吗？",
++      L"%s 邀請您加入對方的遊戲。\n\n要加入嗎？",
++      L"%s vous invite à rejoindre sa partie.\n\nRejoindre ?",
++      L"%s приглашает вас в свою игру.\n\nПрисоединиться?",
++      L"%s te invita a unirte a su partida.\n\n¿Unirte?",
++      L"%s convida você para entrar na partida.\n\nEntrar?",
++      L"%s lädt Sie zum Mitspielen ein.\n\nBeitreten?",
++      L"%s さんからゲームへの招待です。\n\n参加しますか？",
++      L"%s 님이 게임에 초대했습니다.\n\n참가할까요?",
++      L"%s ti invita a unirti alla sua partita.\n\nUnirti?",
++      L"%s zaprasza cię do swojej gry.\n\nDołączyć?",
++      L"%s запрошує вас до своєї гри.\n\nПриєднатися?",
++      L"%s sizi oyununa davet ediyor.\n\nKatılmak ister misiniz?",
++      L"%s ने आपको अपने गेम में बुलाया है.\n\nशामिल हों?",
++      L"%s mengundang Anda bergabung ke gamenya.\n\nGabung?",
++      L"%s mời bạn tham gia ván chơi của họ.\n\nTham gia?",
++      L"%s เชิญคุณเข้าร่วมเกม\n\nเข้าร่วมไหม",
++      L"يدعوك %s للانضمام إلى لعبته.\n\nالانضمام؟",
++      L"%s invites ye to join their game.\n\nJoin?" },
++#endif
++#if defined(POGUE_TEXT_SYSTEM)
++    { L"%s — Shutting down…",
++      L"%s — E whakaweto ana…",
++      L"%s — 正在关机…",
++      L"%s — 正在關機…",
++      L"%s — Arrêt en cours…",
++      L"%s — Завершение работы…",
++      L"%s — Apagando…",
++      L"%s — Desligando…",
++      L"%s — Wird heruntergefahren …",
++      L"%s — シャットダウン中…",
++      L"%s — 시스템 종료 중…",
++      L"%s — Arresto in corso…",
++      L"%s — Zamykanie…",
++      L"%s — Завершуємо роботу…",
++      L"%s — Kapatılıyor…",
++      L"%s — शट डाउन हो रहा है…",
++      L"%s — Mematikan…",
++      L"%s — Đang tắt…",
++      L"%s — กำลังปิดเครื่อง…",
++      L"%s — جارٍ إيقاف التشغيل…",
++      L"%s — Shuttin' down…" },
++#endif
++#if defined(POGUE_TEXT_SYSTEM)
++    { L"Windows hasn't shut down yet.\n\nForce quit? What Windows hasn't saved is lost, and its disk may need checking the next time it starts.",
++      L"Kāore anō kia weto a Windows.\n\nMe whakamutu ināianei? Ka ngaro ngā mea kāore anō kia tiakina e Windows, ā, tērā pea me taki tōna kōpae ā te wā e tīmata anō ai.",
++      L"Windows 尚未关闭。\n\n强制退出？Windows 未保存的内容将会丢失，下次启动时可能需要检查磁盘。",
++      L"Windows 尚未關機。\n\n強制結束？Windows 未儲存的內容將會遺失，下次啟動時可能需要檢查磁碟。",
++      L"Windows ne s'est pas encore arrêté.\n\nForcer l'arrêt ? Ce que Windows n'a pas enregistré sera perdu, et son disque devra peut-être être vérifié au prochain démarrage.",
++      L"Windows ещё не завершила работу.\n\nЗавершить принудительно? Всё, что Windows не сохранила, пропадёт, а при следующем запуске может потребоваться проверка её диска.",
++      L"Windows todavía no se ha apagado.\n\n¿Forzar cierre? Se perderá lo que Windows no haya guardado, y puede que haya que revisar su disco la próxima vez que se inicie.",
++      L"O Windows ainda não desligou.\n\nForçar encerramento? O que o Windows não salvou será perdido, e o disco dele talvez precise ser verificado na próxima vez que ele iniciar.",
++      L"Windows wurde noch nicht heruntergefahren.\n\nBeenden erzwingen? Was Windows nicht gespeichert hat, geht verloren, und sein Datenträger muss beim nächsten Start möglicherweise überprüft werden.",
++      L"Windows がまだ終了していません。\n\n強制終了しますか？Windows が保存していない内容は失われ、次回の起動時にディスクの検査が必要になることがあります。",
++      L"Windows가 아직 종료되지 않았습니다.\n\n강제 종료할까요? Windows가 저장하지 않은 내용은 사라지며, 다음에 시작할 때 디스크 검사가 필요할 수 있습니다.",
++      L"Windows non si è ancora arrestato.\n\nForzare la chiusura? Ciò che Windows non ha salvato andrà perso e al prossimo avvio potrebbe essere necessario controllare il suo disco.",
++      L"Windows jeszcze się nie zamknął.\n\nWymusić zamknięcie? To, czego Windows nie zapisał, przepadnie, a przy następnym uruchomieniu może być konieczne sprawdzenie jego dysku.",
++      L"Windows ще не завершила роботу.\n\nЗавершити примусово? Усе, що Windows не зберегла, буде втрачено, а під час наступного запуску може знадобитися перевірка її диска.",
++      L"Windows henüz kapanmadı.\n\nZorla kapatılsın mı? Windows'un kaydetmedikleri kaybolur ve bir sonraki başlatılışında diskinin denetlenmesi gerekebilir.",
++      L"Windows अभी तक शट डाउन नहीं हुआ.\n\nज़बरदस्ती बंद करें? जो Windows ने सेव नहीं किया, वह चला जाएगा और अगली बार शुरू होने पर उसकी डिस्क की जाँच करनी पड़ सकती है.",
++      L"Windows belum mati.\n\nPaksa berhenti? Yang belum disimpan Windows akan hilang, dan disknya mungkin perlu diperiksa saat dimulai lagi.",
++      L"Windows vẫn chưa tắt.\n\nBuộc thoát? Những gì Windows chưa lưu sẽ mất, và có thể cần kiểm tra ổ đĩa của nó trong lần khởi động tới.",
++      L"Windows ยังไม่ปิด\n\nบังคับออกไหม สิ่งที่ Windows ยังไม่ได้บันทึกจะหายไป และอาจต้องตรวจสอบดิสก์เมื่อเริ่มครั้งถัดไป",
++      L"لم يتوقف Windows عن العمل بعد.\n\nفرض الإنهاء؟ سيضيع ما لم يحفظه Windows، وقد يلزم فحص قرصه عند بدء تشغيله في المرة القادمة.",
++      L"Windows ain't shut down yet.\n\nForce quit? What Windows ain't saved goes to the deep, and its disk may need checkin' the next time it starts." },
++#endif
++#if defined(POGUE_TEXT_SYSTEM)
++    { L"select a date",
++      L"kōwhiria he rā",
++      L"选择日期",
++      L"選擇日期",
++      L"choisir une date",
++      L"выберите дату",
++      L"elige una fecha",
++      L"escolha uma data",
++      L"Datum auswählen",
++      L"日付を選択",
++      L"날짜 선택",
++      L"scegli una data",
++      L"wybierz datę",
++      L"виберіть дату",
++      L"tarih seçin",
++      L"तारीख चुनें",
++      L"pilih tanggal",
++      L"chọn ngày",
++      L"เลือกวันที่",
++      L"اختيار تاريخ",
++      L"select a date" },
++#endif
++#if defined(POGUE_TEXT_SYSTEM)
++    { L"Supported files",
++      L"Ngā kōnae e tautokona ana",
++      L"支持的文件",
++      L"支援的檔案",
++      L"Fichiers pris en charge",
++      L"Поддерживаемые файлы",
++      L"Archivos compatibles",
++      L"Arquivos compatíveis",
++      L"Unterstützte Dateien",
++      L"対応ファイル",
++      L"지원되는 파일",
++      L"File supportati",
++      L"Obsługiwane pliki",
++      L"Підтримувані файли",
++      L"Desteklenen dosyalar",
++      L"काम करने वाली फ़ाइलें",
++      L"File yang didukung",
++      L"Tệp được hỗ trợ",
++      L"ไฟล์ที่รองรับ",
++      L"الملفات المدعومة",
++      L"Supported files" },
++#endif
++#if defined(POGUE_TEXT_SYSTEM)
++    { L"All files",
++      L"Ngā kōnae katoa",
++      L"所有文件",
++      L"所有檔案",
++      L"Tous les fichiers",
++      L"Все файлы",
++      L"Todos los archivos",
++      L"Todos os arquivos",
++      L"Alle Dateien",
++      L"すべてのファイル",
++      L"모든 파일",
++      L"Tutti i file",
++      L"Wszystkie pliki",
++      L"Усі файли",
++      L"Tüm dosyalar",
++      L"सभी फ़ाइलें",
++      L"Semua file",
++      L"Tất cả tệp",
++      L"ไฟล์ทั้งหมด",
++      L"كل الملفات",
++      L"All files" },
++#endif
++};
++
++/* the best language for a locale: "pt_BR.UTF-8", "zh-Hant-HK", "de"; -1: none of ours */
++static inline int pogue_match_language( const WCHAR *locale )
++{
++    WCHAR name[32];
++    BOOL simplified, traditional;
++    int i, len;
++
++    for (i = 0; i < ARRAY_SIZE(name) - 1 && locale[i] && locale[i] != '.' && locale[i] != '@' && locale[i] != ':'; i++)
++        name[i] = locale[i] == '_' ? '-' : locale[i];
++    name[i] = 0;
++    for (i = 0; i < POGUE_LANGUAGES; i++) if (!wcsicmp( name, pogue_language_codes[i] )) return i;
++    for (len = 0; name[len] && name[len] != '-'; len++) {}
++    if (len == 2 && !wcsnicmp( name, L"zh", 2 ))
++    {
++        for (i = 0; name[i]; i++) name[i] = towlower( name[i] );
++        simplified = wcsstr( name, L"-hans" ) != NULL;
++        traditional = wcsstr( name, L"-hant" ) || wcsstr( name, L"-tw" ) || wcsstr( name, L"-hk" ) || wcsstr( name, L"-mo" );
++        return traditional && !simplified ? POGUE_ZH_TW : POGUE_ZH_CN;
++    }
++    if (len == 2 && !wcsnicmp( name, L"in", 2 )) return POGUE_ID;   /* its old code */
++    for (i = 0; len && i < POGUE_LANGUAGES; i++)
++        if (!wcsnicmp( name, pogue_language_codes[i], len ) && (!pogue_language_codes[i][len] || pogue_language_codes[i][len] == '-')) return i;
++    return -1;
++}
++
++/* the language: WINE_UWP_LANGUAGE (a launcher's), else the computer's; env reads a variable */
++static inline int pogue_find_language( BOOL (*env)( const WCHAR *name, WCHAR *value, DWORD size ) )
++{
++    static const WCHAR *const names[] = { L"LC_ALL", L"LC_MESSAGES", L"LANG" };
++    WCHAR value[256], *p;
++    int i, found;
++
++    if (env( L"WINE_UWP_LANGUAGE", value, ARRAY_SIZE(value) ) && (found = pogue_match_language( value )) >= 0) return found;
++    if (env( L"LANGUAGE", value, ARRAY_SIZE(value) ))
++        for (p = value; p; p = wcschr( p, ':' ) ? wcschr( p, ':' ) + 1 : NULL)
++            if ((found = pogue_match_language( p )) >= 0) return found;
++    for (i = 0; i < ARRAY_SIZE(names); i++)
++        if (env( names[i], value, ARRAY_SIZE(value) ))
++            return (found = pogue_match_language( value )) >= 0 ? found : POGUE_EN;
++    if (GetUserDefaultLocaleName( value, LOCALE_NAME_MAX_LENGTH ) && (found = pogue_match_language( value )) >= 0) return found;
++    return POGUE_EN;
++}
++
++static inline BOOL pogue_own_env( const WCHAR *name, WCHAR *value, DWORD size )
++{
++    DWORD len = GetEnvironmentVariableW( name, value, size );
++    return len && len < size;
++}
++
++static int pogue_language = -1;
++
++static inline int pogue_get_language(void)
++{
++    if (pogue_language < 0) pogue_language = pogue_find_language( pogue_own_env );
++    return pogue_language;
++}
++
++static inline const WCHAR *pogue_text( const WCHAR *english )
++{
++    int language = pogue_get_language(), i;
++
++    if (language != POGUE_EN)
++        for (i = 0; i < ARRAY_SIZE(pogue_texts); i++)
++            if (!wcscmp( pogue_texts[i][0], english )) return pogue_texts[i][language];
++    return english;
++}
++
++/* what MessageBox is given beside its other flags */
++static inline UINT pogue_box_flags(void)
++{
++    return pogue_get_language() == POGUE_AR ? MB_RTLREADING | MB_RIGHT : 0;
++}
++
++#endif /* __WINE_POGUETEXT_H */
+diff --git a/programs/pogueoverlay/Makefile.in b/programs/pogueoverlay/Makefile.in
+--- a/programs/pogueoverlay/Makefile.in
++++ b/programs/pogueoverlay/Makefile.in
+@@ -1,8 +1,9 @@
+ MODULE    = pogueoverlay.exe
+-IMPORTS   = ole32 windowscodecs user32 gdi32 advapi32 ntdll
++IMPORTS   = ole32 windowscodecs usp10 user32 gdi32 advapi32 ntdll
+ 
+ EXTRADLLFLAGS = -mwindows -municode
+ 
+ SOURCES = \
+ 	main.c \
++	pogueoverlay.rc \
+ 	titlebar.c
+diff --git a/programs/pogueoverlay/main.c b/programs/pogueoverlay/main.c
+--- a/programs/pogueoverlay/main.c
++++ b/programs/pogueoverlay/main.c
+@@ -39,6 +39,10 @@
+  * goes on); WINE_OVERLAY_MOTION=0 neither slides the menu in and out nor lets its stripes drift
+  * (Pogue's Reduce motion).
+  *
++ * Its texts are in the game's language (WINE_UWP_LANGUAGE, else the computer's: wine/poguetext.h), in fonts of its own
++ * (menu-*.ttf and .otf, in its resources), which no other program sees. In Arabic the menu is mirrored: what is drawn
++ * goes by places that count from the panel's side of the screen, turned round as the pixels are written (AT).
++ *
+  * The title bar over full screen games is in titlebar.c.
+  *
+  * A game that can pause itself answers the registered message "WinePogueOverlayPause" (wparam 1: the menu opened, 0:
+@@ -59,9 +63,12 @@
+ #include "tlhelp32.h"
+ #include "objbase.h"
+ #include "wincodec.h"
++#include "usp10.h"
+ #include "xinput.h"
+ #include "wine/debug.h"
+ #include "wine/default_gamerpic.h"
++#define POGUE_TEXT_MENU
++#include "wine/poguetext.h"
+ #include "pogueoverlay.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(pogueoverlay);
+@@ -87,8 +94,8 @@
+ struct menu_item
+ {
+     int action;
+-    WCHAR text[32];
+-    WCHAR detail[64];   /* on the right: when the slot was saved */
++    WCHAR text[96];
++    WCHAR detail[96];   /* on the right: when the slot was saved */
+     BOOL arrows;        /* the detail between left and right arrows (Volume: left and right set it) */
+     BOOL disabled;
+ };
+@@ -106,7 +113,7 @@
+ static int state_busy_slot = -1;     /* being saved */
+ static DWORD state_asked, state_busy_ticks;
+ static BOOL state_seen;
+-static WCHAR state_note[80];         /* "Saved to slot 2", in the line under the logo */
++static WCHAR state_note[160];         /* "Saved to slot 2", in the line under the logo */
+ 
+ /* Xbox Live: the player games are told is signed in (WINE_UWP_GAMERTAG, WINE_UWP_GAMERPIC), shown at the top when the
+  * game has asked who it is, and the achievements it has unlocked (msxml3's fake Xbox Live keeps them, and tells us of
+@@ -132,7 +139,7 @@
+ static int toast_step;                 /* 0..TOAST_FADE fading in, then held, then fading out */
+ #define TOAST_FADE 12
+ #define TOAST_STEPS (TOAST_FADE * 2 + 300)   /* about five seconds at 16 ms */
+-static WCHAR toast_queue[8][3][80];    /* the heading, the title and the line under it */
++static WCHAR toast_queue[8][3][160];    /* the heading, the title and the line under it */
+ static BOOL toast_with_picture[8];     /* the player's picture beside it (achievements) */
+ static int toast_queued;
+ static void toast_next(void);
+@@ -231,7 +238,11 @@
+ static DWORD *logo_bits, *icon_bits;
+ static int logo_cx, logo_cy, icon_cx, icon_cy;
+ static WCHAR status_shown[64];   /* the clock and battery as drawn: drawn again when they change */
+-static WCHAR font_face[LF_FACESIZE] = L"Tahoma";
++static WCHAR font_face[LF_FACESIZE] = L"Tahoma";   /* the computer's, for what the menu's own fonts lack */
++static WCHAR menu_face[LF_FACESIZE] = L"Pogue Menu latin";
++static BOOL mirrored;            /* drawn from the right (Arabic) */
++static BOOL background_mirrored;
++#define AT(x) (mirrored ? width - 1 - (x) : (x))
+ static WCHAR title[256];
+ 
+ /* pointer on the menu (screen coordinates), -1: none */
+@@ -352,6 +363,7 @@
+     free( background );
+     background = malloc( width * height * sizeof(DWORD) );
+     background_accent = accent;
++    background_mirrored = mirrored;
+     for (y = 0; y < height; y++)
+     {
+         float edge = panel_edge( y ), wide = width * 0.01f, gap = width * 0.03f, thin = width * 0.005f;
+@@ -368,31 +380,335 @@
+                 pixel = over( premul( 0x0d1220, (0.92f - 0.14f * diag) * inside ), pixel );
+             if (line > 0) pixel = over( premul( accent, 0.7f * line ), pixel );
+             if (line2 > 0) pixel = over( premul( accent, 0.18f * line2 ), pixel );
+-            background[y * width + x] = pixel;
++            background[y * width + AT( x )] = pixel;
+         }
+     }
+ }
+ 
++/* the menu's own fonts, loaded for this process alone as a language needs them */
++static void load_menu_font( const WCHAR *name )
++{
++    static WCHAR loaded[8][12];
++    static const WCHAR *const styles[] = { L"regular", L"bold" };
++    WCHAR resource[32], *dash;
++    HRSRC info;
++    DWORD count;
++    int i, slot;
++
++    for (slot = 0; slot < ARRAY_SIZE(loaded) && loaded[slot][0]; slot++) if (!wcscmp( loaded[slot], name )) return;
++    if (slot == ARRAY_SIZE(loaded)) return;
++    lstrcpynW( loaded[slot], name, ARRAY_SIZE(loaded[slot]) );
++    for (i = 0; i < ARRAY_SIZE(styles); i++)
++    {
++        swprintf( resource, ARRAY_SIZE(resource), L"menu_%s_%s", name, styles[i] );
++        if ((dash = wcschr( resource, '-' ))) *dash = '_';
++        if (!(info = FindResourceW( NULL, resource, (const WCHAR *)RT_RCDATA )) ||
++            !AddFontMemResourceEx( LockResource( LoadResource( NULL, info ) ), SizeofResource( NULL, info ), NULL, &count ))
++            ERR( "can't load the font %s\n", debugstr_w(resource) );
++    }
++}
++
++/* the language of the game whose environment was read */
++static void set_language(void)
++{
++    const WCHAR *font = L"latin";
++
++    pogue_language = pogue_find_language( game_env );
++    switch (pogue_language)
++    {
++    case POGUE_ZH_CN: case POGUE_ZH_TW: case POGUE_JA: case POGUE_KO: case POGUE_HI: case POGUE_TH: case POGUE_AR:
++        font = pogue_language_codes[pogue_language];
++        break;
++    }
++    mirrored = pogue_language == POGUE_AR;
++    load_menu_font( L"latin" );
++    load_menu_font( font );
++    swprintf( menu_face, ARRAY_SIZE(menu_face), L"Pogue Menu %s", font );
++    TRACE( "language %s, font %s\n", debugstr_w(pogue_language_codes[pogue_language]), debugstr_w(menu_face) );
++}
++
++static HFONT make_face( int pixels, int weight, const WCHAR *face )
++{
++    return CreateFontW( -pixels, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
++                        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, face );
++}
++
+ static HFONT make_font( float size, int weight )
+ {
+-    return CreateFontW( -(int)(size * scale + 0.5f), 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+-                        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, font_face );
++    return make_face( (int)(size * scale + 0.5f), weight, menu_face );
++}
++
++/* a line of text, ready to be measured and drawn in mask_dc. The menu's own fonts are shaped by Uniscribe; what they
++ * lack (a game's title in another writing) goes to ExtTextOut in the computer's font, which finds others for it */
++#define TEXT_NAME 0x80000000   /* with draw_text's format: not the menu's own text (a title, a player) */
++#define MAX_LINE 400
++struct text_run
++{
++    SCRIPT_ANALYSIS analysis;
++    SCRIPT_CACHE cache;
++    WORD *glyphs;
++    int *advances;
++    GOFFSET *offsets;
++    int count, width;
++};
++struct text_line
++{
++    WCHAR text[MAX_LINE];
++    int len;
++    BOOL rtl;
++    struct text_run *runs;   /* from left to right; none: for ExtTextOut */
++    int run_count;
++    HFONT font;       /* made for this line */
++    HGDIOBJ old;
++    int width, ascent, pixels;
++};
++
++static BOOL is_rtl_char( WCHAR c )
++{
++    return (c >= 0x590 && c <= 0x8ff) || (c >= 0xfb1d && c <= 0xfdff) || (c >= 0xfe70 && c <= 0xfeff);
++}
++
++static BOOL is_mark( WCHAR c )   /* written on the letter before it */
++{
++    WORD type = 0;
++
++    return GetStringTypeW( CT_CTYPE3, &c, 1, &type ) && (type & (C3_NONSPACING | C3_DIACRITIC | C3_VOWELMARK)) && !(type & C3_ALPHA && c < 0x300);
++}
++
++static BOOL font_has( const WCHAR *text, int len )
++{
++    WORD glyphs[MAX_LINE];
++    int i;
++
++    if (GetGlyphIndicesW( mask_dc, text, len, glyphs, GGI_MARK_NONEXISTING_GLYPHS ) == GDI_ERROR) return FALSE;
++    for (i = 0; i < len; i++)
++        if (glyphs[i] == 0xffff && !(text[i] >= 0x200b && text[i] <= 0x200f)) return FALSE;
++    return TRUE;
++}
++
++/* in a line that goes from right to left, what begins with a dot (".iso") or ends with a slash ("C:\") keeps its own
++ * order: a mark no one sees goes beside it */
++static int keep_order( const WCHAR *text, int len, WCHAR *out, int size )
++{
++    int i, n = 0, word = 0;
++
++    for (i = 0; i < len && n < size - 3; i++)
++    {
++        if (!i || text[i - 1] == ' ') word = i;
++        if (text[i] == '.' && word == i && i + 1 < len && text[i + 1] < 0x80 && iswalnum( text[i + 1] )) out[n++] = 0x200e;
++        out[n++] = text[i];
++        if ((text[i] == '\\' || text[i] == '/') && (i + 1 == len || text[i + 1] == ' ') && text[word] < 0x80 && iswalpha( text[word] ))
++            out[n++] = 0x200e;
++    }
++    return n;
++}
++
++static void free_runs( struct text_line *line )
++{
++    int i;
++
++    for (i = 0; i < line->run_count; i++)
++    {
++        ScriptFreeCache( &line->runs[i].cache );
++        free( line->runs[i].glyphs );
++        free( line->runs[i].advances );
++        free( line->runs[i].offsets );
++    }
++    free( line->runs );
++    line->runs = NULL;
++    line->run_count = 0;
++}
++
++/* the line's text as glyphs in their places. (Not with ScriptStringAnalyse and ScriptStringOut: Wine's leave out a mark on
++ * the last letter of a run that goes from right to left, and which way the whole line goes; and its ScriptTextOut puts a run
++ * whose first glyph is a mark too low) */
++static BOOL shape_line( struct text_line *line )
++{
++    SCRIPT_CONTROL control = { 0 };
++    SCRIPT_STATE state = { 0 };
++    SCRIPT_ITEM *items = calloc( line->len + 2, sizeof(*items) );
++    WORD *clusters = calloc( line->len, sizeof(*clusters) );
++    BYTE *levels = calloc( line->len, 1 );
++    int *order = calloc( line->len, sizeof(*order) );
++    BOOL ok = FALSE;
++    int i, count;
++
++    state.uBidiLevel = line->rtl;
++    line->width = 0;
++    if (!items || !clusters || !levels || !order ||
++        FAILED( ScriptItemize( line->text, line->len, line->len + 1, &control, &state, items, &count ) )) goto done;
++    for (i = 0; i < count; i++) levels[i] = items[i].a.s.uBidiLevel;
++    if (FAILED( ScriptLayout( count, levels, order, NULL ) ) || !(line->runs = calloc( count, sizeof(*line->runs) ))) goto done;
++    for (i = 0; i < count; i++)
++    {
++        struct text_run *run = &line->runs[line->run_count++];
++        const SCRIPT_ITEM *item = &items[order[i]];
++        int chars = item[1].iCharPos - item[0].iCharPos, room = chars * 4 + 16;
++        SCRIPT_VISATTR *attributes = calloc( room, sizeof(*attributes) );
++        ABC abc;
++
++        run->analysis = item->a;
++        run->glyphs = calloc( room, sizeof(*run->glyphs) );
++        run->advances = calloc( room, sizeof(*run->advances) );
++        run->offsets = calloc( room, sizeof(*run->offsets) );
++        ok = attributes && run->glyphs && run->advances && run->offsets &&
++             SUCCEEDED( ScriptShape( mask_dc, &run->cache, line->text + item->iCharPos, chars, room, &run->analysis, run->glyphs,
++                                     clusters, attributes, &run->count ) ) &&
++             SUCCEEDED( ScriptPlace( mask_dc, &run->cache, run->glyphs, run->count, attributes, &run->analysis, run->advances,
++                                     run->offsets, &abc ) );
++        free( attributes );
++        if (!ok) break;
++        run->width = abc.abcA + abc.abcB + abc.abcC;
++        line->width += run->width;
++    }
++done:
++    if (!ok) free_runs( line );
++    free( items );
++    free( clusters );
++    free( levels );
++    free( order );
++    return ok;
++}
++
++static void close_line( struct text_line *line )
++{
++    free_runs( line );
++    SelectObject( mask_dc, line->old );
++    if (line->font) DeleteObject( line->font );
++}
++
++static void open_line( const WCHAR *text, int len, HFONT font, BOOL name, struct text_line *line )
++{
++    BOOL found = FALSE;
++    TEXTMETRICW tm;
++    LOGFONTW lf;
++    SIZE size = { 0 };
++    int i;
++
++    line->runs = NULL;
++    line->run_count = 0;
++    line->font = NULL;
++    line->rtl = FALSE;
++    len = min( len, MAX_LINE - 1 );
++    for (i = 0; i < len && !found; i++)
++    {
++        /* the menu's own texts go its way, whatever name they begin with; others by their first letter */
++        if (is_rtl_char( text[i] )) line->rtl = found = TRUE;
++        else if ((name || !mirrored) && iswalpha( text[i] )) found = TRUE;
++    }
++    if (line->rtl) len = keep_order( text, len, line->text, MAX_LINE );
++    else memcpy( line->text, text, len * sizeof(WCHAR) );
++    line->text[line->len = len] = 0;
++
++    line->old = SelectObject( mask_dc, font );
++    GetObjectW( font, sizeof(lf), &lf );
++    line->pixels = abs( lf.lfHeight );
++    if (len && !(found = font_has( line->text, len )) && wcscmp( lf.lfFaceName, L"Pogue Menu latin" ))
++    {
++        line->font = make_face( line->pixels, lf.lfWeight, L"Pogue Menu latin" );
++        SelectObject( mask_dc, line->font );
++        found = font_has( line->text, len );
++    }
++    if (len && !found)
++    {
++        if (line->font) { SelectObject( mask_dc, line->old ); DeleteObject( line->font ); }
++        line->font = make_face( line->pixels, lf.lfWeight, font_face );
++        SelectObject( mask_dc, line->font );
++    }
++    GetTextMetricsW( mask_dc, &tm );
++    line->ascent = tm.tmAscent;
++    if (found && len && shape_line( line )) return;
++    GetTextExtentPoint32W( mask_dc, line->text, len, &size );
++    line->width = size.cx;
++}
++
++/* the line, cut with an ellipsis where it is wider than room */
++static void open_line_cut( const WCHAR *text, HFONT font, BOOL name, int room, struct text_line *line )
++{
++    int len = min( lstrlenW( text ), MAX_LINE - 2 ), low = 0, high = len, middle;
++    WCHAR cut[MAX_LINE];
++
++    open_line( text, len, font, name, line );
++    if (line->width <= room) return;
++    while (low + 1 < high)
++    {
++        middle = (low + high) / 2;
++        memcpy( cut, text, middle * sizeof(WCHAR) );
++        cut[middle] = 0x2026;
++        close_line( line );
++        open_line( cut, middle + 1, font, name, line );
++        if (line->width <= room) low = middle;
++        else high = middle;
++    }
++    while (low && (is_mark( text[low] ) || text[low - 1] == ' ')) low--;
++    memcpy( cut, text, low * sizeof(WCHAR) );
++    cut[low] = 0x2026;
++    close_line( line );
++    open_line( cut, low + 1, font, name, line );
++}
++
++static int text_width( const WCHAR *text, HFONT font )
++{
++    struct text_line line;
++
++    open_line( text, lstrlenW( text ), font, FALSE, &line );
++    close_line( &line );
++    return line.width;
++}
++
++/* a font of the size, or smaller (to three fifths) so that the text fits the room */
++static HFONT fit_font( const WCHAR *text, float size, int weight, int room )
++{
++    HFONT font = make_font( size, weight );
++    int width = text_width( text, font );
++
++    if (width <= room) return font;
++    DeleteObject( font );
++    return make_font( max( size * room / width - 0.5f / scale, size * 0.6f ), weight );
+ }
+ 
+ /* text in a colour and opacity: drawn white on black into the mask, whose grey is then the text's coverage */
+-static void draw_text( const WCHAR *text, RECT *rect, HFONT font, DWORD rgb, float alpha, UINT format )
++static void draw_text( const WCHAR *text, const RECT *rect, HFONT font, DWORD rgb, float alpha, UINT format )
+ {
+-    int x, y;
++    struct text_line line;
++    int i, j, x, y, baseline, more;
+     RECT r = *rect;
+-    HGDIOBJ old;
+ 
+-    IntersectRect( &r, &r, &(RECT){ 0, 0, width, height } );
++    if (mirrored)
++    {
++        r.left = width - rect->right;
++        r.right = width - rect->left;
++        if (!(format & DT_CENTER)) format ^= DT_RIGHT;
++    }
++    if (r.right <= r.left) return;
++    SelectObject( mask_dc, font );
++    if (format & DT_END_ELLIPSIS) open_line_cut( text, font, !!(format & TEXT_NAME), r.right - r.left, &line );
++    else open_line( text, lstrlenW( text ), font, !!(format & TEXT_NAME), &line );
++
++    /* Noto Sans' ascent and descent, whatever the font: every writing on the same line */
++    if (format & DT_VCENTER) baseline = (int)((r.top + r.bottom) / 2.0f + 0.388f * line.pixels + 0.5f);
++    else if (format & DT_BOTTOM) baseline = r.bottom - (int)(0.293f * line.pixels);
++    else baseline = r.top + (int)(1.069f * line.pixels);
++    if (format & DT_CENTER) x = (r.left + r.right - line.width) / 2;
++    else if (format & DT_RIGHT) x = r.right - line.width;
++    else x = r.left;
++
++    /* room for marks above and below the line */
++    more = line.pixels / 3;
++    IntersectRect( &r, &(RECT){ r.left - more / 4, min( r.top, baseline - line.pixels ) - more, r.right + more / 4, max( r.bottom, baseline ) + more },
++                   &(RECT){ 0, 0, width, height } );
+     for (y = r.top; y < r.bottom; y++) memset( mask_bits + y * width + r.left, 0, (r.right - r.left) * 4 );
+-    old = SelectObject( mask_dc, font );
+     SetTextColor( mask_dc, RGB( 255, 255, 255 ) );
+     SetBkMode( mask_dc, TRANSPARENT );
+-    DrawTextW( mask_dc, text, -1, rect, format | DT_NOPREFIX );
+-    SelectObject( mask_dc, old );
++    if (line.runs)
++    {
++        for (i = 0; i < line.run_count; i++)
++            for (j = 0; j < line.runs[i].count; x += line.runs[i].advances[j++])
++                ExtTextOutW( mask_dc, x + line.runs[i].offsets[j].du, baseline - line.ascent - line.runs[i].offsets[j].dv,
++                             ETO_GLYPH_INDEX | ETO_IGNORELANGUAGE, NULL, &line.runs[i].glyphs[j], 1, NULL );
++    }
++    else ExtTextOutW( mask_dc, x, baseline - line.ascent, line.rtl ? ETO_RTLREADING : 0, NULL, line.text, line.len, NULL );
++    close_line( &line );
+     GdiFlush();
+     for (y = r.top; y < r.bottom; y++)
+         for (x = r.left; x < r.right; x++)
+@@ -411,7 +727,8 @@
+         for (x = max( left, 0 ); x < min( right, width ); x++)
+         {
+             float t = (x - left) / (float)max( right - left - 1, 1 );
+-            frame_bits[y * width + x] = over( premul( rgb, alpha_left + (alpha_right - alpha_left) * t ), frame_bits[y * width + x] );
++            DWORD *pixel = &frame_bits[y * width + AT( x )];
++            *pixel = over( premul( rgb, alpha_left + (alpha_right - alpha_left) * t ), *pixel );
+         }
+ }
+ 
+@@ -422,6 +739,11 @@
+     float h = size / 2;
+     int x, y, sx, sy;
+ 
++    if (mirrored)
++    {
++        cx = width - cx;
++        if (dir >= 2) dir = 5 - dir;
++    }
+     for (y = max( (int)(cy - h) - 1, 0 ); y <= min( (int)(cy + h) + 1, height - 1 ); y++)
+         for (x = max( (int)(cx - h) - 1, 0 ); x <= min( (int)(cx + h) + 1, width - 1 ); x++)
+         {
+@@ -446,16 +768,6 @@
+         }
+ }
+ 
+-static int text_width( const WCHAR *text, HFONT font )
+-{
+-    HGDIOBJ old = SelectObject( mask_dc, font );
+-    SIZE size = { 0 };
+-
+-    GetTextExtentPoint32W( mask_dc, text, lstrlenW( text ), &size );
+-    SelectObject( mask_dc, old );
+-    return size.cx;
+-}
+-
+ /* the hints at the bottom: key and what it does, in turn; the key "updown" is drawn as two triangles */
+ static void draw_hints( const WCHAR **hints, RECT *rect, HFONT font )
+ {
+@@ -468,7 +780,7 @@
+         int key_w = wcscmp( hints[0], L"updown" ) ? text_width( hints[0], font ) : (int)(tri * 2.2f);
+ 
+         /* only what fits before the panel's slanted edge (a 16:10 screen has less room) */
+-        if (x + key_w + gap + text_width( hints[1], font ) > rect->right) break;
++        if (x + key_w + gap + text_width( pogue_text( hints[1] ), font ) > rect->right) break;
+         if (!wcscmp( hints[0], L"updown" ))
+         {
+             fill_triangle( x + tri / 2, cy, tri, 0, 0xffffff, 0.55f );
+@@ -483,8 +795,8 @@
+         }
+         x += gap;
+         SetRect( &r, x, rect->top, rect->right, rect->bottom );
+-        draw_text( hints[1], &r, font, 0xffffff, 0.55f, DT_LEFT | DT_VCENTER | DT_SINGLELINE );
+-        x += text_width( hints[1], font ) + space;
++        draw_text( pogue_text( hints[1] ), &r, font, 0xffffff, 0.55f, DT_LEFT | DT_VCENTER | DT_SINGLELINE );
++        x += text_width( pogue_text( hints[1] ), font ) + space;
+     }
+ }
+ 
+@@ -508,6 +820,7 @@
+ {
+     int x, y;
+ 
++    if (mirrored) ox = width - ox - cx;
+     for (y = 0; y < cy; y++)
+         for (x = 0; x < cx; x++)
+         {
+@@ -525,13 +838,14 @@
+         draw_picture( logo_bits, logo_cx, logo_cy, box_x, box_y + (box_h - logo_cy) / 2 );
+     else
+     {
+-        HFONT font = make_font( 60, FW_BOLD ), small_font = make_font( 16, FW_NORMAL );
++        const WCHAR *what = pogue_text( L"Run Windows software from every era" );
++        HFONT font = make_font( 60, FW_BOLD ), small_font = fit_font( what, 16, FW_NORMAL, box_w );
+         RECT rect = { box_x, box_y, box_x + box_w * 2, box_y + (int)(80 * scale) };
+ 
+         draw_text( L"wine-pogue", &rect, font, 0xffffff, 1.0f, DT_LEFT | DT_BOTTOM | DT_SINGLELINE );
+         rect.top = rect.bottom + (int)(4 * scale);
+         rect.bottom = rect.top + (int)(26 * scale);
+-        draw_text( L"Run Windows software from every era", &rect, small_font, accent, 0.9f, DT_LEFT | DT_TOP | DT_SINGLELINE );
++        draw_text( what, &rect, small_font, accent, 0.9f, DT_LEFT | DT_TOP | DT_SINGLELINE );
+         DeleteObject( font );
+         DeleteObject( small_font );
+     }
+@@ -568,24 +882,22 @@
+  * when low) and its charge */
+ static void draw_status(void)
+ {
+-    HFONT time_font = make_font( 24, FW_SEMIBOLD ), small_font = make_font( 17, FW_NORMAL ), old;
+-    WCHAR time_text[32], percent_text[8];
++    HFONT time_font = make_font( 24, FW_SEMIBOLD ), small_font = make_font( 17, FW_NORMAL );
++    WCHAR time_text[32], percent_text[16];
+     int x = (int)(80 * scale), top = (int)(38 * scale), line_h = (int)(34 * scale), percent;
+     BOOL charging;
+-    SIZE size;
++    int time_w;
+     RECT rect;
+ 
+     status_text( time_text, ARRAY_SIZE(time_text), &percent, &charging );
+     status_key( status_shown, ARRAY_SIZE(status_shown) );
+-    old = SelectObject( mask_dc, time_font );
+-    if (!GetTextExtentPoint32W( mask_dc, time_text, lstrlenW( time_text ), &size )) size.cx = (LONG)(90 * scale);
+-    SelectObject( mask_dc, old );
+-    SetRect( &rect, x, top, x + size.cx + (int)(8 * scale), top + line_h );
++    time_w = text_width( time_text, time_font );
++    SetRect( &rect, x, top, x + time_w + (int)(8 * scale), top + line_h );
+     draw_text( time_text, &rect, time_font, 0xffffff, 0.95f, DT_LEFT | DT_VCENTER | DT_SINGLELINE );
+     if (percent >= 0)
+     {
+         int body_w = (int)(30 * scale), body_h = (int)(15 * scale), line = max( (int)(2 * scale), 1 );
+-        int bx = x + size.cx + (int)(22 * scale), by = top + (line_h - body_h) / 2;
++        int bx = x + time_w + (int)(22 * scale), by = top + (line_h - body_h) / 2;
+         int fill_w = (body_w - 4 * line) * percent / 100;
+         DWORD fill = charging ? 0x4cd964 : percent <= 15 ? 0xff453a : 0xffffff;
+ 
+@@ -595,12 +907,12 @@
+         fill_rect_gradient( bx + body_w - line, by, bx + body_w, by + body_h, 0xffffff, 0.85f, 0.85f );
+         fill_rect_gradient( bx + body_w, by + body_h / 3, bx + body_w + line + 1, by + body_h - body_h / 3, 0xffffff, 0.85f, 0.85f );
+         if (fill_w > 0) fill_rect_gradient( bx + 2 * line, by + 2 * line, bx + 2 * line + fill_w, by + body_h - 2 * line, fill, 1.0f, 1.0f );
+-        swprintf( percent_text, ARRAY_SIZE(percent_text), L"%d%%", percent );
++        swprintf( percent_text, ARRAY_SIZE(percent_text), pogue_text( L"%d%%" ), percent );
+         SetRect( &rect, bx + body_w + (int)(10 * scale), top, bx + body_w + (int)(80 * scale), top + line_h );
+         draw_text( percent_text, &rect, small_font, 0xffffff, 0.8f, DT_LEFT | DT_VCENTER | DT_SINGLELINE );
+         x = bx + body_w + (int)(70 * scale);
+     }
+-    else x += size.cx + (int)(22 * scale);
++    else x += time_w + (int)(22 * scale);
+     if (player_shown)
+     {
+         /* the Xbox Live player the game sees: picture and gamertag */
+@@ -610,7 +922,7 @@
+             x += player_cx + (int)(8 * scale);
+         }
+         SetRect( &rect, x, top, (int)(panel_edge( top ) - 70 * scale), top + line_h );
+-        draw_text( player_name, &rect, small_font, 0xffffff, 0.9f, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS );
++        draw_text( player_name, &rect, small_font, 0xffffff, 0.9f, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | TEXT_NAME );
+     }
+     DeleteObject( time_font );
+     DeleteObject( small_font );
+@@ -635,7 +947,6 @@
+     osk_count[5] = ARRAY_SIZE(row5);
+ }
+ 
+-/* a key's place, in frame coordinates: ten units a row, under the text box */
+ /* a key's width: 44 (scaled), less when the keyboard's ten columns would reach the panel's slanted edge at its
+  * bottom row (a 16:9 screen too) */
+ static int osk_unit(void)
+@@ -646,10 +957,17 @@
+     return max( min( (int)(44 * scale), room / 10 ), (int)(30 * scale) );
+ }
+ 
++/* the keyboard's left side: under the menu's name, on whichever side that is; its keys keep their order */
++static int osk_left(void)
++{
++    return mirrored ? width - (int)(60 * scale) - 10 * osk_unit() + max( (int)(4 * scale), 1 ) : (int)(60 * scale);
++}
++
++/* a key's place, in frame coordinates: ten units a row, under the text box */
+ static void osk_key_rect( int row, int col, RECT *rect )
+ {
+     int unit = osk_unit(), gap = max( (int)(4 * scale), 1 ), key_h = (int)(44 * scale);
+-    int left = (int)(60 * scale), top = (int)(340 * scale) + row * (key_h + gap), x = left, c;
++    int left = osk_left(), top = (int)(340 * scale) + row * (key_h + gap), x = left, c;
+ 
+     for (c = 0; c < col; c++) x += osk_keys[row][c].units * unit;
+     SetRect( rect, x, top, x + osk_keys[row][col].units * unit - gap, top + key_h );
+@@ -661,12 +979,12 @@
+ 
+     switch (ch)
+     {
+-    case OSK_SHIFT: return L"Shift";
+-    case OSK_DONE: return L"Done";
+-    case OSK_BACK: return L"Back";
+-    case ' ': return L"Space";
+-    case '\b': return L"Del";   /* not U+232B: fonts in a prefix may lack it */
+-    case '\n': return L"Enter";
++    case OSK_SHIFT: return pogue_text( L"Shift" );
++    case OSK_DONE: return pogue_text( L"Done" );
++    case OSK_BACK: return pogue_text( L"Back" );
++    case ' ': return pogue_text( L"Space" );
++    case '\b': return pogue_text( L"Del" );   /* not U+232B: fonts in a prefix may lack it */
++    case '\n': return pogue_text( L"Enter" );
+     }
+     buf[0] = ch;
+     buf[1] = 0;
+@@ -731,17 +1049,20 @@
+     draw_text( L"|", &r, font, 0xffffff, 0.95f, DT_LEFT | DT_VCENTER | DT_SINGLELINE );
+ }
+ 
+-static void draw_keyboard( HFONT key_font, HFONT small_font )
++static void draw_keyboard( HFONT key_font )
+ {
+     WCHAR buf[2];
+-    int r, c;
++    BOOL was_mirrored = mirrored;
++    int r, c, left = osk_left();
+     RECT rect;
+ 
++    mirrored = FALSE;
++
+     /* the text box: what is typed, Enter shown as a return arrow; none in a game left running, which shows it
+      * itself as each key goes in */
+     if (!keep_game_active)
+     {
+-        SetRect( &rect, (int)(60 * scale), (int)(290 * scale), (int)(60 * scale) + 10 * osk_unit() - 4, (int)(330 * scale) );
++        SetRect( &rect, left, (int)(290 * scale), left + 10 * osk_unit() - 4, (int)(330 * scale) );
+         fill_rect_gradient( rect.left, rect.top, rect.right, rect.bottom, 0xffffff, 0.10f, 0.10f );
+         fill_rect_gradient( rect.left, rect.bottom - max( (int)(2 * scale), 1 ), rect.right, rect.bottom, accent, 0.9f, 0.9f );
+         rect.left += (int)(10 * scale);
+@@ -755,20 +1076,30 @@
+             BOOL on = r == osk_row && c == osk_col;
+             BOOL lit = osk_keys[r][c].ch == OSK_SHIFT && osk_shift;
+ 
++            mirrored = was_mirrored;
+             osk_key_rect( r, c, &rect );
++            mirrored = FALSE;
+             fill_rect_gradient( rect.left, rect.top, rect.right, rect.bottom, on ? accent : 0xffffff,
+                                 on ? 0.75f : lit ? 0.30f : 0.10f, on ? 0.75f : lit ? 0.30f : 0.10f );
+-            draw_text( osk_label( &osk_keys[r][c], buf ), &rect, osk_keys[r][c].units > 1 ? small_font : key_font,
+-                       0xffffff, on ? 1.0f : 0.85f, DT_CENTER | DT_VCENTER | DT_SINGLELINE );
++            if (osk_keys[r][c].units > 1)
++            {
++                const WCHAR *label = osk_label( &osk_keys[r][c], buf );
++                HFONT font = fit_font( label, 18, FW_NORMAL, rect.right - rect.left - (int)(8 * scale) );
++
++                draw_text( label, &rect, font, 0xffffff, on ? 1.0f : 0.85f, DT_CENTER | DT_VCENTER | DT_SINGLELINE );
++                DeleteObject( font );
++            }
++            else draw_text( osk_label( &osk_keys[r][c], buf ), &rect, key_font, 0xffffff, on ? 1.0f : 0.85f, DT_CENTER | DT_VCENTER | DT_SINGLELINE );
+         }
++    mirrored = was_mirrored;
+ }
+ 
+ static const WCHAR *volume_note(void)
+ {
+-    static WCHAR note[32];
++    static WCHAR note[64];
+ 
+-    if (!volume_percent) lstrcpyW( note, L"Volume  \x00b7  Muted" );
+-    else swprintf( note, ARRAY_SIZE(note), L"Volume  \x00b7  %d%%", volume_percent );
++    if (!volume_percent) return pogue_text( L"Volume: muted" );
++    swprintf( note, ARRAY_SIZE(note), pogue_text( L"Volume: %d%%" ), volume_percent );
+     return note;
+ }
+ 
+@@ -777,9 +1108,9 @@
+     static WCHAR note[64];
+ 
+     if (achievement_count > ACHIEVEMENT_ROWS)
+-        swprintf( note, ARRAY_SIZE(note), L"Achievements %d\x2013%d of %d", achievement_first + 1,
++        swprintf( note, ARRAY_SIZE(note), pogue_text( L"Achievements %d\x2013%d of %d" ), achievement_first + 1,
+                   min( achievement_first + ACHIEVEMENT_ROWS, achievement_count ), achievement_count );
+-    else swprintf( note, ARRAY_SIZE(note), L"Achievements" );
++    else return pogue_text( L"Achievements" );
+     return note;
+ }
+ 
+@@ -799,7 +1130,7 @@
+ 
+         if (fx > 0) fx -= period;
+         for (; fx < edge; fx += period)
+-            for (x = max( (int)ceilf( fx ), 0 ); x < fx + thick && x < edge; x++) row[x] = over( white, row[x] );
++            for (x = max( (int)ceilf( fx ), 0 ); x < fx + thick && x < edge; x++) row[AT( x )] = over( white, row[AT( x )] );
+     }
+ }
+ 
+@@ -831,15 +1162,90 @@
+         DWORD *row = frame_bits + y * width;
+         int end = min( width, (int)(panel_edge( y ) + width * 0.045f) + 2 );
+ 
+-        for (x = 0; x < end; x++) row[x] = x + off < end ? row[x + off] : tint_at( x, y );
++        for (x = 0; x < end; x++) row[AT( x )] = x + off < end ? row[AT( x + off )] : tint_at( x, y );
+     }
+ }
+ 
++/* where to break a text in two: the space, or (Chinese and Japanese) the end of a sentence or any character, nearest
++ * its middle */
++static const WCHAR *line_break( const WCHAR *text )
++{
++    int len = lstrlenW( text ), i, best = 0;
++
++    for (i = 1; i < len; i++)
++        if ((text[i] == ' ' || text[i - 1] == 0x3002 || text[i - 1] == 0xff1f) && abs( i * 2 - len ) < abs( best * 2 - len )) best = i;
++    if (abs( best * 2 - len ) * 2 > len)
++        for (i = 1; i < len; i++)
++            if (text[i] >= 0x3040 && text[i - 1] >= 0x3040 && text[i] < 0xff00 && abs( i * 2 - len ) < abs( best * 2 - len )) best = i;
++    return best ? text + best : NULL;
++}
++
++/* the line under the logo: the game's title, then what the menu says, which is never cut short for it */
++static void draw_note( RECT *rect, HFONT small_font )
++{
++    const UINT format = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
++    const WCHAR *note, *space;
++    int room, wide, dot = text_width( L"  \x00b7  ", small_font );
++    HFONT font;
++
++    if (state_note[0]) note = state_note;
++    else switch (menu_page)
++    {
++    case PAGE_SAVE: note = pogue_text( L"Save State" ); break;
++    case PAGE_LOAD: note = pogue_text( L"Load State" ); break;
++    case PAGE_QUIT: note = pogue_text( quit_state ? L"Shut Windows down?" : L"Quit? What isn't saved is lost" ); break;
++    case PAGE_FORCE: note = pogue_text( L"Windows hasn't shut down. Force quit? What it hasn't saved is lost" ); break;
++    case PAGE_KEYBOARD: note = pogue_text( keep_game_active ? L"Typed in as you go" : L"Typed in when you choose Done" ); break;
++    case PAGE_ACHIEVEMENTS: note = achievements_note(); break;
++    case PAGE_VOLUME: note = volume_note(); break;
++    default:
++        note = pogue_text( target_frozen || target_self_paused ? L"Paused" : target_suspending ? L"Pausing\x2026" : L"Still running" );
++        break;
++    }
++    rect->right = min( rect->right, (int)(panel_edge( rect->bottom ) - 16 * scale) );
++    room = rect->right - rect->left;
++    wide = text_width( note, small_font );
++    if (title[0] && room - wide - dot > 90 * scale)
++    {
++        struct text_line line;
++        RECT r = *rect;
++
++        r.right = r.left + room - wide - dot;
++        open_line_cut( title, small_font, TRUE, r.right - r.left, &line );
++        close_line( &line );
++        draw_text( title, &r, small_font, 0xffffff, 0.65f, format | TEXT_NAME );
++        rect->left += line.width;
++        r = *rect;
++        r.right = r.left + dot;
++        draw_text( L"\x00b7", &r, small_font, 0xffffff, 0.65f, DT_CENTER | DT_VCENTER | DT_SINGLELINE );
++        rect->left += dot;
++    }
++    else if (wide > room * 1.3f && (space = line_break( note )))
++    {
++        /* too long for one line: two */
++        WCHAR first[160];
++        int half = (rect->bottom - rect->top) / 2, middle = (rect->top + rect->bottom) / 2;
++        RECT r = *rect;
++
++        lstrcpynW( first, note, min( space - note + 1, ARRAY_SIZE(first) ) );
++        note = *space == ' ' ? space + 1 : space;
++        font = fit_font( text_width( first, small_font ) > text_width( note, small_font ) ? first : note, 16, FW_NORMAL, room );
++        SetRect( &r, rect->left, middle - half - (int)(4 * scale), rect->right, middle - (int)(1 * scale) );
++        draw_text( first, &r, font, 0xffffff, 0.65f, format );
++        SetRect( &r, rect->left, middle + (int)(1 * scale), rect->right, middle + half + (int)(4 * scale) );
++        draw_text( note, &r, font, 0xffffff, 0.65f, format );
++        DeleteObject( font );
++        return;
++    }
++    font = fit_font( note, 18, FW_NORMAL, rect->right - rect->left );
++    draw_text( note, rect, font, 0xffffff, 0.65f, format );
++    DeleteObject( font );
++}
++
+ static void draw_frame(void)
+ {
+     HFONT item_font = make_font( 28, FW_NORMAL ), item_bold = make_font( 28, FW_SEMIBOLD ), small_font = make_font( 18, FW_NORMAL );
+     HFONT hint_font = make_font( 15, FW_NORMAL );
+-    WCHAR line[300];
+     RECT rect;
+     int i;
+ 
+@@ -848,14 +1254,6 @@
+     draw_logo();
+     draw_status();
+ 
+-    swprintf( line, ARRAY_SIZE(line), L"%s%s%s", title, title[0] ? L"  \x00b7  " : L"",
+-              state_note[0] ? state_note : menu_page == PAGE_SAVE ? L"Save State" : menu_page == PAGE_LOAD ? L"Load State" :
+-              menu_page == PAGE_QUIT ? (quit_state ? L"Shut Windows down?" : L"Quit? What isn't saved is lost") :
+-              menu_page == PAGE_FORCE ? L"Windows hasn't shut down. Force quit? What it hasn't saved is lost" :
+-              menu_page == PAGE_KEYBOARD ? (keep_game_active ? L"Typed in as you go" : L"Typed in when you choose Done") :
+-              menu_page == PAGE_ACHIEVEMENTS ? achievements_note() :
+-              menu_page == PAGE_VOLUME ? volume_note() :
+-              target_frozen || target_self_paused ? L"Paused" : target_suspending ? L"Pausing\x2026" : L"Still running" );
+     /* (higher with six items or more, which start higher too) */
+     SetRect( &rect, (int)(80 * scale), (int)((item_count > 5 ? 236 : 248) * scale), (int)(width * 0.40f),
+              (int)((item_count > 5 ? 268 : 280) * scale) );
+@@ -864,11 +1262,12 @@
+         draw_picture( icon_bits, icon_cx, icon_cy, rect.left, (rect.top + rect.bottom - icon_cy) / 2 );
+         rect.left += icon_cx + (int)(10 * scale);
+     }
+-    draw_text( line, &rect, small_font, 0xffffff, 0.65f, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS );
++    draw_note( &rect, small_font );
+ 
+     for (i = 0; i < item_count; i++)
+     {
+         float alpha = items[i].disabled ? 0.35f : i == selected ? 1.0f : 0.85f;
++        int text_left;
+ 
+         item_rect( i, &rect );
+         if (i == selected)
+@@ -879,25 +1278,42 @@
+         else if (i == hover_item)
+             fill_rect_gradient( rect.left, rect.top, rect.right, rect.bottom, 0xffffff, 0.10f, 0.0f );
+         rect.left += (int)(24 * scale);
+-        draw_text( items[i].text, &rect, i == selected ? item_bold : item_font, 0xffffff, alpha,
+-                   DT_LEFT | DT_VCENTER | DT_SINGLELINE );
++        text_left = rect.left;
+         if (items[i].detail[0])
+         {
++            HFONT font = fit_font( items[i].detail, 18, FW_NORMAL, (rect.right - rect.left) * 11 / 20 );
++            WCHAR *time = wcsstr( items[i].detail, L"  " );
++
++            /* only the day of a slot where both leave its name too little room */
++            if (time && text_width( items[i].text, item_font ) * 3 / 4 > rect.right - rect.left - text_width( items[i].detail, font ) - (int)(34 * scale))
++                *time = 0;
+             rect.right -= (int)(20 * scale);
+             if (items[i].arrows)
+             {
+                 float tri = 9 * scale, cy = (rect.top + rect.bottom) / 2.0f;
+-                int text = text_width( items[i].detail, small_font ), pad = (int)(12 * scale);
++                int text = text_width( items[i].detail, font ), pad = (int)(12 * scale);
+ 
+                 fill_triangle( rect.right - tri / 2, cy, tri, 3, 0xffffff, alpha * 0.75f );
+                 rect.right -= (int)tri + pad;
+                 fill_triangle( rect.right - text - pad - tri / 2, cy, tri, 2, 0xffffff, alpha * 0.75f );
+             }
+-            draw_text( items[i].detail, &rect, small_font, 0xffffff, alpha * 0.75f, DT_RIGHT | DT_VCENTER | DT_SINGLELINE );
++            draw_text( items[i].detail, &rect, font, 0xffffff, alpha * 0.75f, DT_RIGHT | DT_VCENTER | DT_SINGLELINE );
++            rect.right -= text_width( items[i].detail, font ) + (int)((items[i].arrows ? 34 : 14) * scale);
++            DeleteObject( font );
++        }
++        rect.left = text_left;
++        if (text_width( items[i].text, i == selected ? item_bold : item_font ) <= rect.right - rect.left)
++            draw_text( items[i].text, &rect, i == selected ? item_bold : item_font, 0xffffff, alpha, DT_LEFT | DT_VCENTER | DT_SINGLELINE );
++        else
++        {
++            HFONT font = fit_font( items[i].text, 28, i == selected ? FW_SEMIBOLD : FW_NORMAL, rect.right - rect.left );
++
++            draw_text( items[i].text, &rect, font, 0xffffff, alpha, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS );
++            DeleteObject( font );
+         }
+     }
+ 
+-    if (menu_page == PAGE_KEYBOARD) draw_keyboard( item_font, small_font );
++    if (menu_page == PAGE_KEYBOARD) draw_keyboard( item_font );
+     SetRect( &rect, (int)(60 * scale), height - (int)(56 * scale), (int)(width * 0.40f), height - (int)(28 * scale) );
+     {
+         static const WCHAR *main_hints[] = { L"A", L"Select", L"B", L"Resume", L"updown", L"Move", L"Esc", L"Resume", NULL };
+@@ -957,6 +1373,7 @@
+     }
+     draw_frame();
+     SetRect( &panel, 0, 0, min( (int)panel_edge( 0 ) + 1, width ), height );
++    if (mirrored) OffsetRect( &panel, width - panel.right, 0 );
+     send_frame( 255, &panel );
+ }
+ 
+@@ -1128,7 +1545,7 @@
+     screen_y = info.rcMonitor.top;
+     if (frame_bitmap && cx == width && cy == height)
+     {
+-        if (background_accent != accent) make_background();
++        if (background_accent != accent || background_mirrored != mirrored) make_background();
+         return TRUE;
+     }
+ 
+@@ -1364,7 +1781,7 @@
+ 
+     player_shown = game_env( L"WINE_UWP_XUID", xuid, ARRAY_SIZE(xuid) );
+     if (!player_shown) return;
+-    if (!game_env( L"WINE_UWP_GAMERTAG", player_name, ARRAY_SIZE(player_name) )) lstrcpyW( player_name, L"Player" );
++    if (!game_env( L"WINE_UWP_GAMERTAG", player_name, ARRAY_SIZE(player_name) )) lstrcpyW( player_name, pogue_text( L"Player" ) );
+     load_picture_or( L"WINE_UWP_GAMERPIC", default_gamerpic_png, sizeof(default_gamerpic_png),
+                      (UINT)(26 * scale), (UINT)(26 * scale), &player_bits, &player_cx, &player_cy );
+ }
+@@ -1520,6 +1937,7 @@
+     }
+     /* the game's own settings */
+     read_target_env( pid );
++    set_language();
+     if (!game_env_bool( L"WINE_OVERLAY", TRUE ) ||
+         (opening_for_disconnect && !game_env_bool( L"WINE_OVERLAY_DISCONNECT", TRUE )))
+     {
+@@ -1807,58 +2225,58 @@
+     switch (menu_page)
+     {
+     case PAGE_MAIN:
+-        add_item( ACT_RESUME, L"Resume", NULL, FALSE );
+-        add_item( ACT_KEYBOARD, L"Keyboard", NULL, FALSE );
+-        add_item( ACT_PAUSE, L"Pause Game", keep_game_active ? L"Off" : L"On", FALSE );
++        add_item( ACT_RESUME, pogue_text( L"Resume" ), NULL, FALSE );
++        add_item( ACT_KEYBOARD, pogue_text( L"Keyboard" ), NULL, FALSE );
++        add_item( ACT_PAUSE, pogue_text( L"Pause Game" ), pogue_text( keep_game_active ? L"Off" : L"On" ), FALSE );
+         if (state_slots)
+         {
+-            add_item( ACT_SAVE_PAGE, L"Save State", NULL, FALSE );
+-            add_item( ACT_LOAD_PAGE, L"Load State", NULL, FALSE );
++            add_item( ACT_SAVE_PAGE, pogue_text( L"Save State" ), NULL, FALSE );
++            add_item( ACT_LOAD_PAGE, pogue_text( L"Load State" ), NULL, FALSE );
+         }
+         if (volume_percent >= 0)
+         {
+-            if (volume_percent) swprintf( when, ARRAY_SIZE(when), L"%d%%", volume_percent );
+-            else lstrcpyW( when, L"Muted" );
+-            add_item( ACT_VOLUME_PAGE, L"Volume", when, FALSE );
++            if (volume_percent) swprintf( when, ARRAY_SIZE(when), pogue_text( L"%d%%" ), volume_percent );
++            else lstrcpyW( when, pogue_text( L"Muted" ) );
++            add_item( ACT_VOLUME_PAGE, pogue_text( L"Volume" ), when, FALSE );
+             items[item_count - 1].arrows = TRUE;
+         }
+-        add_item( ACT_SCREENSHOT, L"Screenshot", NULL, FALSE );
++        add_item( ACT_SCREENSHOT, pogue_text( L"Screenshot" ), NULL, FALSE );
+         if (achievements_shown)
+         {
+-            swprintf( when, ARRAY_SIZE(when), L"%d unlocked", achievement_count );
+-            add_item( ACT_ACHIEVEMENTS_PAGE, L"Achievements", when, FALSE );
++            swprintf( when, ARRAY_SIZE(when), pogue_text( L"%d unlocked" ), achievement_count );
++            add_item( ACT_ACHIEVEMENTS_PAGE, pogue_text( L"Achievements" ), when, FALSE );
+         }
+         if (quit_state == 1) add_item( ACT_CTRL_ALT_DEL, L"Ctrl+Alt+Del", NULL, FALSE );
+-        add_item( ACT_QUIT_PAGE, L"Quit Game", quit_state >= 2 ? L"Shutting down\x2026" : NULL, FALSE );
+-        if (quit_state == 3) add_item( ACT_FORCE_PAGE, L"Force Quit", NULL, FALSE );
++        add_item( ACT_QUIT_PAGE, pogue_text( L"Quit Game" ), quit_state >= 2 ? pogue_text( L"Shutting down\x2026" ) : NULL, FALSE );
++        if (quit_state == 3) add_item( ACT_FORCE_PAGE, pogue_text( L"Force Quit" ), NULL, FALSE );
+         break;
+     case PAGE_FORCE:
+-        add_item( ACT_BACK, L"Cancel", NULL, FALSE );
+-        add_item( ACT_FORCE, L"Force Quit", NULL, FALSE );
++        add_item( ACT_BACK, pogue_text( L"Cancel" ), NULL, FALSE );
++        add_item( ACT_FORCE, pogue_text( L"Force Quit" ), NULL, FALSE );
+         break;
+     case PAGE_VOLUME:
+-        add_item( ACT_LOUDER, L"Louder", NULL, volume_percent >= 100 );
+-        add_item( ACT_QUIETER, L"Quieter", NULL, volume_percent <= 0 );
+-        add_item( ACT_MUTE, volume_percent ? L"Mute" : L"Unmute", NULL, FALSE );
+-        add_item( ACT_BACK, L"Back", NULL, FALSE );
++        add_item( ACT_LOUDER, pogue_text( L"Louder" ), NULL, volume_percent >= 100 );
++        add_item( ACT_QUIETER, pogue_text( L"Quieter" ), NULL, volume_percent <= 0 );
++        add_item( ACT_MUTE, pogue_text( volume_percent ? L"Mute" : L"Unmute" ), NULL, FALSE );
++        add_item( ACT_BACK, pogue_text( L"Back" ), NULL, FALSE );
+         break;
+     case PAGE_ACHIEVEMENTS:
+         /* Xbox Live's servers have their names: only the numbers the game unlocked them by are known here */
+-        if (!achievement_count) add_item( ACT_NONE, L"None unlocked yet", NULL, TRUE );
++        if (!achievement_count) add_item( ACT_NONE, pogue_text( L"None unlocked yet" ), NULL, TRUE );
+         for (i = achievement_first; i < achievement_count && i < achievement_first + ACHIEVEMENT_ROWS; i++)
+         {
+-            swprintf( text, ARRAY_SIZE(text), L"Achievement %s", achievements[i].id );
++            swprintf( text, ARRAY_SIZE(text), pogue_text( L"Achievement %s" ), achievements[i].id );
+             time_text( achievements[i].time, when, ARRAY_SIZE(when) );
+             add_item( ACT_NONE, text, when, FALSE );
+         }
+-        add_item( ACT_BACK, L"Back", NULL, FALSE );
++        add_item( ACT_BACK, pogue_text( L"Back" ), NULL, FALSE );
+         break;
+     case PAGE_KEYBOARD:
+         break;   /* its keys instead (draw_keyboard) */
+     case PAGE_QUIT:
+         /* asked first: a stray A would lose what wasn't saved */
+-        add_item( ACT_BACK, L"Cancel", NULL, FALSE );
+-        add_item( ACT_QUIT, L"Quit Game", NULL, FALSE );
++        add_item( ACT_BACK, pogue_text( L"Cancel" ), NULL, FALSE );
++        add_item( ACT_QUIT, pogue_text( L"Quit Game" ), NULL, FALSE );
+         break;
+     case PAGE_SAVE:
+     case PAGE_LOAD:
+@@ -1866,11 +2284,11 @@
+         {
+             BOOL empty = !slot_time( i, when, ARRAY_SIZE(when) );
+ 
+-            swprintf( text, ARRAY_SIZE(text), L"Slot %d", i + 1 );
+-            if (menu_page == PAGE_SAVE) add_item( ACT_SAVE_SLOT + i, text, empty ? L"Empty" : when, FALSE );
+-            else add_item( ACT_LOAD_SLOT + i, text, empty ? L"Empty" : when, empty );
++            swprintf( text, ARRAY_SIZE(text), pogue_text( L"Slot %d" ), i + 1 );
++            if (menu_page == PAGE_SAVE) add_item( ACT_SAVE_SLOT + i, text, empty ? pogue_text( L"Empty" ) : when, FALSE );
++            else add_item( ACT_LOAD_SLOT + i, text, empty ? pogue_text( L"Empty" ) : when, empty );
+         }
+-        add_item( ACT_BACK, L"Back", NULL, FALSE );
++        add_item( ACT_BACK, pogue_text( L"Back" ), NULL, FALSE );
+         break;
+     }
+     if (selected >= item_count) selected = item_count - 1;
+@@ -1910,7 +2328,7 @@
+     if (state_busy_slot >= 0) return;
+     if (!SendMessageTimeoutW( target_hwnd, state_message, 1, slot, SMTO_ABORTIFHUNG, 500, &result ) || !result)
+     {
+-        swprintf( state_note, ARRAY_SIZE(state_note), L"Couldn't save to slot %d", slot + 1 );
++        swprintf( state_note, ARRAY_SIZE(state_note), pogue_text( L"Couldn't save to slot %d" ), slot + 1 );
+         redraw();
+         return;
+     }
+@@ -1919,7 +2337,7 @@
+     state_asked = unix_now();
+     state_busy_ticks = GetTickCount();
+     state_seen = FALSE;
+-    swprintf( state_note, ARRAY_SIZE(state_note), L"Saving to slot %d\x2026", slot + 1 );
++    swprintf( state_note, ARRAY_SIZE(state_note), pogue_text( L"Saving to slot %d\x2026" ), slot + 1 );
+     SetTimer( overlay_hwnd, TIMER_STATE, 250, NULL );
+     redraw();
+ }
+@@ -1944,10 +2362,10 @@
+             state_seen = TRUE;
+             return;
+         }
+-        swprintf( state_note, ARRAY_SIZE(state_note), L"Saved to slot %d", slot + 1 );
++        swprintf( state_note, ARRAY_SIZE(state_note), pogue_text( L"Saved to slot %d" ), slot + 1 );
+     }
+     else if (GetTickCount() - state_busy_ticks > 15000)
+-        swprintf( state_note, ARRAY_SIZE(state_note), L"Couldn't save to slot %d", slot + 1 );
++        swprintf( state_note, ARRAY_SIZE(state_note), pogue_text( L"Couldn't save to slot %d" ), slot + 1 );
+     else return;
+     KillTimer( overlay_hwnd, TIMER_STATE );
+     state_busy_slot = -1;
+@@ -1967,7 +2385,7 @@
+     if (state_busy_slot >= 0) return;
+     if (!SendMessageTimeoutW( target_hwnd, state_message, 2, slot, SMTO_ABORTIFHUNG, 500, &result ) || !result)
+     {
+-        swprintf( state_note, ARRAY_SIZE(state_note), L"Couldn't load slot %d", slot + 1 );
++        swprintf( state_note, ARRAY_SIZE(state_note), pogue_text( L"Couldn't load slot %d" ), slot + 1 );
+         redraw();
+         return;
+     }
+@@ -2187,7 +2605,7 @@
+     if (in_gamescope()) ok = screenshot_path( path, ARRAY_SIZE(path) ) && screenshot_gamescope( dc, path );
+     else ok = screenshot_x11();
+     ReleaseDC( NULL, dc );
+-    lstrcpyW( state_note, ok ? L"Screenshot saved" : L"Couldn't take a screenshot" );
++    lstrcpyW( state_note, pogue_text( ok ? L"Screenshot saved" : L"Couldn't take a screenshot" ) );
+     redraw();
+ }
+ 
+@@ -2510,7 +2928,7 @@
+     typing[0] = 0;
+ }
+ 
+-/* left and right on the Volume item set it, 10 % at a time */
++/* left and right on the Volume item set it, 10 % at a time (it rises towards the menu's far side) */
+ static BOOL volume_step( int direction )
+ {
+     if (menu_page != PAGE_MAIN || selected < 0 || selected >= item_count || items[selected].action != ACT_VOLUME_PAGE)
+@@ -2526,8 +2944,8 @@
+     if (menu_page == PAGE_KEYBOARD && osk_real_key( vk )) return;
+     switch (vk)
+     {
+-    case VK_LEFT: case 'A': volume_step( -1 ); break;
+-    case VK_RIGHT: case 'D': volume_step( 1 ); break;
++    case VK_LEFT: case 'A': volume_step( mirrored ? 1 : -1 ); break;
++    case VK_RIGHT: case 'D': volume_step( mirrored ? -1 : 1 ); break;
+     case VK_UP: case 'W': move_selection( -1 ); break;
+     case VK_DOWN: case 'S': case VK_TAB: move_selection( 1 ); break;
+     case VK_RETURN: case VK_SPACE: activate( selected ); break;
+@@ -2542,7 +2960,7 @@
+     RECT rect;
+     int i;
+ 
+-    pt.x -= screen_x;
++    pt.x = AT( pt.x - screen_x );
+     pt.y -= screen_y;
+     for (i = 0; i < item_count; i++)
+     {
+@@ -2686,7 +3104,7 @@
+         if (!osk_key_at( pt, &row, &col ))
+         {
+             /* a tap on the game beside it: back */
+-            if (msg == WM_LBUTTONUP && pt.x - screen_x > panel_edge( pt.y - screen_y ) + 40 * scale) osk_press( OSK_BACK );
++            if (msg == WM_LBUTTONUP && AT( pt.x - screen_x ) > panel_edge( pt.y - screen_y ) + 40 * scale) osk_press( OSK_BACK );
+             return;
+         }
+         if (msg == WM_MOUSEMOVE && (row != osk_row || col != osk_col))
+@@ -2717,7 +3135,7 @@
+     case WM_LBUTTONUP:
+         if (item >= 0) activate( item );
+         /* a tap (or click) on the game beside the panel: back, as B */
+-        else if (pt.x - screen_x > panel_edge( pt.y - screen_y ) + 40 * scale) back_or_resume();
++        else if (AT( pt.x - screen_x ) > panel_edge( pt.y - screen_y ) + 40 * scale) back_or_resume();
+         break;
+     case WM_RBUTTONUP:
+         back_or_resume();
+@@ -2788,7 +3206,7 @@
+                 opening_for_disconnect = FALSE;
+                 if (menu_open)
+                 {
+-                    lstrcpyW( state_note, L"Controller disconnected" );
++                    lstrcpyW( state_note, pogue_text( L"Controller disconnected" ) );
+                     redraw();
+                 }
+             }
+@@ -2841,8 +3259,8 @@
+     }
+     if (pressed & XINPUT_GAMEPAD_DPAD_UP) move_selection( -1 );
+     if (pressed & XINPUT_GAMEPAD_DPAD_DOWN) move_selection( 1 );
+-    if (pressed & XINPUT_GAMEPAD_DPAD_LEFT) volume_step( -1 );
+-    if (pressed & XINPUT_GAMEPAD_DPAD_RIGHT) volume_step( 1 );
++    if (pressed & XINPUT_GAMEPAD_DPAD_LEFT) volume_step( mirrored ? 1 : -1 );
++    if (pressed & XINPUT_GAMEPAD_DPAD_RIGHT) volume_step( mirrored ? -1 : 1 );
+     if (released & XINPUT_GAMEPAD_A) activate( selected );
+     else if (released & XINPUT_GAMEPAD_B) back_or_resume();
+     else if (released & XINPUT_GAMEPAD_START) close_menu( TRUE );
+@@ -2938,7 +3356,7 @@
+     SetRect( &rect, text_x, py + (int)(32 * scale), px + pw - pad, py + (int)(62 * scale) );
+     draw_text( toast_queue[0][1], &rect, big_font, 0xffffff, 1.0f, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS );
+     SetRect( &rect, text_x, py + (int)(62 * scale), px + pw - pad, py + (int)(82 * scale) );
+-    draw_text( toast_queue[0][2], &rect, small_font, 0xffffff, 0.65f, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS );
++    draw_text( toast_queue[0][2], &rect, small_font, 0xffffff, 0.65f, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | TEXT_NAME );
+     DeleteObject( small_font );
+     DeleteObject( big_font );
+ 
+@@ -3001,12 +3419,16 @@
+         build_items();
+         redraw();
+     }
+-    if (!menu_open) read_target_env( pid );
++    if (!menu_open)
++    {
++        read_target_env( pid );
++        set_language();
++    }
+     if (toast_queued >= ARRAY_SIZE(toast_queue)) return;
+     if (!game_env( L"WINE_OVERLAY_TITLE", game, ARRAY_SIZE(game) )) game[0] = 0;
+-    if (!game_env( L"WINE_UWP_GAMERTAG", name, ARRAY_SIZE(name) )) lstrcpyW( name, L"Player" );
+-    lstrcpyW( toast_queue[toast_queued][0], L"Achievement unlocked" );
+-    swprintf( toast_queue[toast_queued][1], ARRAY_SIZE(toast_queue[0][1]), L"Achievement %s", id );
++    if (!game_env( L"WINE_UWP_GAMERTAG", name, ARRAY_SIZE(name) )) lstrcpyW( name, pogue_text( L"Player" ) );
++    lstrcpyW( toast_queue[toast_queued][0], pogue_text( L"Achievement unlocked" ) );
++    swprintf( toast_queue[toast_queued][1], ARRAY_SIZE(toast_queue[0][1]), pogue_text( L"Achievement %s" ), id );
+     swprintf( toast_queue[toast_queued][2], ARRAY_SIZE(toast_queue[0][2]), L"%s%s%s", name, game[0] ? L"  \x00b7  " : L"", game );
+     toast_with_picture[toast_queued] = TRUE;
+     if (!toast_queued)
+diff --git a/programs/pogueoverlay/pogueoverlay.rc b/programs/pogueoverlay/pogueoverlay.rc
+new file mode 100644
+--- /dev/null
++++ b/programs/pogueoverlay/pogueoverlay.rc
+@@ -0,0 +1,69 @@
++/*
++ * The in-game menu's fonts (cut-down Noto fonts, SIL Open Font License 1.1)
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 3 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * An attribution must be kept, under section 7(b) of the GNU General
++ * Public License 3 (see NOTICE in wine-pogue): "Based on wine-pogue by
++ * Geoff Woollams, https://github.com/geoffwoollams/wine-pogue"
++ */
++
++#include "windef.h"
++#include "winbase.h"
++#include "winuser.h"
++
++/* @makedep: menu-latin-regular.ttf */
++menu_latin_regular RCDATA "menu-latin-regular.ttf"
++
++/* @makedep: menu-latin-bold.ttf */
++menu_latin_bold RCDATA "menu-latin-bold.ttf"
++
++/* @makedep: menu-hi-regular.ttf */
++menu_hi_regular RCDATA "menu-hi-regular.ttf"
++
++/* @makedep: menu-hi-bold.ttf */
++menu_hi_bold RCDATA "menu-hi-bold.ttf"
++
++/* @makedep: menu-th-regular.ttf */
++menu_th_regular RCDATA "menu-th-regular.ttf"
++
++/* @makedep: menu-th-bold.ttf */
++menu_th_bold RCDATA "menu-th-bold.ttf"
++
++/* @makedep: menu-ar-regular.ttf */
++menu_ar_regular RCDATA "menu-ar-regular.ttf"
++
++/* @makedep: menu-ar-bold.ttf */
++menu_ar_bold RCDATA "menu-ar-bold.ttf"
++
++/* @makedep: menu-zh-CN-regular.otf */
++menu_zh_CN_regular RCDATA "menu-zh-CN-regular.otf"
++
++/* @makedep: menu-zh-CN-bold.otf */
++menu_zh_CN_bold RCDATA "menu-zh-CN-bold.otf"
++
++/* @makedep: menu-zh-TW-regular.otf */
++menu_zh_TW_regular RCDATA "menu-zh-TW-regular.otf"
++
++/* @makedep: menu-zh-TW-bold.otf */
++menu_zh_TW_bold RCDATA "menu-zh-TW-bold.otf"
++
++/* @makedep: menu-ja-regular.otf */
++menu_ja_regular RCDATA "menu-ja-regular.otf"
++
++/* @makedep: menu-ja-bold.otf */
++menu_ja_bold RCDATA "menu-ja-bold.otf"
++
++/* @makedep: menu-ko-regular.otf */
++menu_ko_regular RCDATA "menu-ko-regular.otf"
++
++/* @makedep: menu-ko-bold.otf */
++menu_ko_bold RCDATA "menu-ko-bold.otf"

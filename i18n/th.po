@@ -1,0 +1,568 @@
+# wine-pogue: its own texts in Thai.
+# Licence: LGPL-3.0-or-later.
+msgid ""
+msgstr ""
+"Language: th\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+# The in-game menu, its keyboard and the achievement popup (programs/pogueoverlay)
+#. menu
+msgid "Resume"
+msgstr "เล่นต่อ"
+
+#. menu
+msgid "Keyboard"
+msgstr "คีย์บอร์ด"
+
+#. menu
+msgid "Pause Game"
+msgstr "หยุดเกมชั่วคราว"
+
+#. menu, system
+msgid "On"
+msgstr "เปิด"
+
+#. menu, system
+msgid "Off"
+msgstr "ปิด"
+
+#. menu
+msgid "Save State"
+msgstr "เซฟสเตท"
+
+#. menu
+msgid "Load State"
+msgstr "โหลดสเตท"
+
+#. menu
+msgid "Muted"
+msgstr "ปิดเสียงอยู่"
+
+#. menu
+msgid "Volume"
+msgstr "ระดับเสียง"
+
+#. menu
+msgid "Screenshot"
+msgstr "ถ่ายภาพหน้าจอ"
+
+#. menu
+msgid "%d unlocked"
+msgstr "ปลดล็อกแล้ว %d"
+
+#. menu
+msgid "Achievements"
+msgstr "รางวัลความสำเร็จ"
+
+#. menu
+msgid "Quit Game"
+msgstr "ออกจากเกม"
+
+#. menu
+msgid "Shutting down…"
+msgstr "กำลังปิดเครื่อง…"
+
+#. menu
+msgid "Force Quit"
+msgstr "บังคับออก"
+
+#. menu, web, system
+msgid "Cancel"
+msgstr "ยกเลิก"
+
+#. menu
+msgid "Louder"
+msgstr "เพิ่มเสียง"
+
+#. menu
+msgid "Quieter"
+msgstr "ลดเสียง"
+
+#. menu
+msgid "Mute"
+msgstr "ปิดเสียง"
+
+#. menu
+msgid "Unmute"
+msgstr "เปิดเสียง"
+
+#. menu, web
+msgid "Back"
+msgstr "ย้อนกลับ"
+
+#. menu
+msgid "None unlocked yet"
+msgstr "ยังไม่ได้ปลดล็อก"
+
+#. menu
+msgid "Achievement %s"
+msgstr "รางวัล %s"
+
+#. menu
+msgid "Slot %d"
+msgstr "ช่อง %d"
+
+#. menu
+msgid "Empty"
+msgstr "ว่าง"
+
+#. menu
+msgid "Couldn't save to slot %d"
+msgstr "บันทึกลงช่อง %d ไม่ได้"
+
+#. menu
+msgid "Saving to slot %d…"
+msgstr "กำลังบันทึกลงช่อง %d…"
+
+#. menu
+msgid "Saved to slot %d"
+msgstr "บันทึกลงช่อง %d แล้ว"
+
+#. menu
+msgid "Couldn't load slot %d"
+msgstr "โหลดช่อง %d ไม่ได้"
+
+#. menu
+msgid "Screenshot saved"
+msgstr "บันทึกภาพหน้าจอแล้ว"
+
+#. menu
+msgid "Couldn't take a screenshot"
+msgstr "ถ่ายภาพหน้าจอไม่ได้"
+
+#. menu
+msgid "Controller disconnected"
+msgstr "คอนโทรลเลอร์ขาดการเชื่อมต่อ"
+
+#. menu
+msgid "Shut Windows down?"
+msgstr "ปิดเครื่อง Windows ไหม"
+
+#. menu
+msgid "Quit? What isn't saved is lost"
+msgstr "ออกหรือไม่? สิ่งที่ยังไม่ได้บันทึกจะหายไป"
+
+#. menu
+msgid "Windows hasn't shut down. Force quit? What it hasn't saved is lost"
+msgstr "Windows ยังไม่ปิด บังคับออกไหม สิ่งที่ยังไม่ได้บันทึกจะหายไป"
+
+#. menu
+msgid "Typed in as you go"
+msgstr "พิมพ์ลงในเกมทันที"
+
+#. menu
+msgid "Typed in when you choose Done"
+msgstr "พิมพ์ลงในเกมเมื่อคุณเลือก \"เสร็จสิ้น\""
+
+#. menu
+msgid "Volume: muted"
+msgstr "ระดับเสียง: ปิดเสียงอยู่"
+
+#. menu
+msgid "Volume: %d%%"
+msgstr "ระดับเสียง: %d%%"
+
+#. menu
+msgid "%d%%"
+msgstr "%d%%"
+
+#. menu
+msgid "Achievements %d–%d of %d"
+msgstr "รางวัลความสำเร็จ %d–%d จาก %d"
+
+#. menu
+msgid "Paused"
+msgstr "หยุดชั่วคราว"
+
+#. menu
+msgid "Pausing…"
+msgstr "กำลังหยุดชั่วคราว…"
+
+#. menu
+msgid "Still running"
+msgstr "เกมยังเดินอยู่"
+
+#. menu
+msgid "Shift"
+msgstr "Shift"
+
+#. menu
+msgid "Done"
+msgstr "เสร็จสิ้น"
+
+#. menu
+msgid "Space"
+msgstr "เว้นวรรค"
+
+#. menu
+msgid "Del"
+msgstr "ลบ"
+
+#. menu
+msgid "Enter"
+msgstr "Enter"
+
+#. menu
+msgid "Select"
+msgstr "เลือก"
+
+#. menu
+msgid "Move"
+msgstr "เลื่อน"
+
+#. menu
+msgid "Key"
+msgstr "พิมพ์"
+
+#. menu
+msgid "Delete"
+msgstr "ลบ"
+
+#. menu
+msgid "Achievement unlocked"
+msgstr "ปลดล็อกรางวัลความสำเร็จแล้ว"
+
+#. menu
+msgid "Player"
+msgstr "ผู้เล่น"
+
+#. menu
+msgid "Run Windows software from every era"
+msgstr "เรียกใช้ซอฟต์แวร์ Windows จากทุกยุค"
+
+# Web pages in apps: questions, the page menu and small windows (dlls/embeddedbrowserwebview, dlls/uwpweb)
+#. web
+msgid "Permission"
+msgstr "การอนุญาต"
+
+#. web
+msgid "%s wants to do something only you can allow."
+msgstr "%s ต้องการทำสิ่งที่มีเพียงคุณเท่านั้นที่อนุญาตได้"
+
+#. web
+msgid "%s wants to use your microphone."
+msgstr "%s ต้องการใช้ไมโครโฟนของคุณ"
+
+#. web
+msgid "%s wants to use your camera."
+msgstr "%s ต้องการใช้กล้องของคุณ"
+
+#. web
+msgid "%s wants to know your location."
+msgstr "%s ต้องการทราบตำแหน่งของคุณ"
+
+#. web
+msgid "%s wants to show notifications."
+msgstr "%s ต้องการแสดงการแจ้งเตือน"
+
+#. web
+msgid "%s wants to use your motion or light sensors."
+msgstr "%s ต้องการใช้เซ็นเซอร์ตรวจจับการเคลื่อนไหวหรือแสงของคุณ"
+
+#. web
+msgid "%s wants to see text and images you copied."
+msgstr "%s ต้องการดูข้อความและรูปภาพที่คุณคัดลอก"
+
+#. web
+msgid "%s wants to download several files."
+msgstr "%s ต้องการดาวน์โหลดหลายไฟล์"
+
+#. web
+msgid "%s wants to change files on your computer."
+msgstr "%s ต้องการเปลี่ยนแปลงไฟล์ในคอมพิวเตอร์ของคุณ"
+
+#. web
+msgid "%s wants to play sound by itself."
+msgstr "%s ต้องการเล่นเสียงเองโดยอัตโนมัติ"
+
+#. web
+msgid "%s wants to use the fonts on your computer."
+msgstr "%s ต้องการใช้ฟอนต์ในคอมพิวเตอร์ของคุณ"
+
+#. web
+msgid "%s wants to control your MIDI devices."
+msgstr "%s ต้องการควบคุมอุปกรณ์ MIDI ของคุณ"
+
+#. web
+msgid "%s wants to manage windows on all your displays."
+msgstr "%s ต้องการจัดการหน้าต่างบนทุกจอภาพของคุณ"
+
+#. web
+msgid "Allow it?"
+msgstr "อนุญาตไหม"
+
+#. web
+msgid "Certificate"
+msgstr "ใบรับรอง"
+
+#. web
+msgid "%s asks who you are."
+msgstr "%s ถามว่าคุณคือใคร"
+
+#. web
+msgid "Use this certificate?"
+msgstr "ใช้ใบรับรองนี้ไหม"
+
+#. web
+msgid "Issued by %s"
+msgstr "ออกโดย %s"
+
+#. web
+msgid "%s is trying to open another program:"
+msgstr "%s กำลังพยายามเปิดโปรแกรมอื่น:"
+
+#. web
+msgid "Open it?"
+msgstr "เปิดไหม"
+
+#. web
+msgid "A web page"
+msgstr "หน้าเว็บ"
+
+#. web
+msgid "Open a program"
+msgstr "เปิดโปรแกรม"
+
+#. web
+msgid "Downloads"
+msgstr "ดาวน์โหลด"
+
+#. web
+msgid "Nothing was downloaded yet."
+msgstr "ยังไม่ได้ดาวน์โหลดอะไร"
+
+#. web
+msgid "downloading"
+msgstr "กำลังดาวน์โหลด"
+
+#. web
+msgid "stopped"
+msgstr "หยุดแล้ว"
+
+#. web
+msgid "done"
+msgstr "เสร็จแล้ว"
+
+#. web
+msgid "%s KB"
+msgstr "%s KB"
+
+#. web
+msgid "%s of %s KB"
+msgstr "%s จาก %s KB"
+
+#. web
+msgid "Forward"
+msgstr "ไปข้างหน้า"
+
+#. web
+msgid "Refresh"
+msgstr "รีเฟรช"
+
+#. web
+msgid "Print"
+msgstr "พิมพ์"
+
+#. web
+msgid "Open link in new window"
+msgstr "เปิดลิงก์ในหน้าต่างใหม่"
+
+#. web
+msgid "Save link as"
+msgstr "บันทึกลิงก์เป็น"
+
+#. web
+msgid "Copy link"
+msgstr "คัดลอกลิงก์"
+
+#. web
+msgid "Save image as"
+msgstr "บันทึกรูปภาพเป็น"
+
+#. web
+msgid "Copy image"
+msgstr "คัดลอกรูปภาพ"
+
+#. web
+msgid "Copy image link"
+msgstr "คัดลอกลิงก์รูปภาพ"
+
+#. web
+msgid "Save audio as"
+msgstr "บันทึกเสียงเป็น"
+
+#. web
+msgid "Save video as"
+msgstr "บันทึกวิดีโอเป็น"
+
+#. web
+msgid "Undo"
+msgstr "เลิกทำ"
+
+#. web
+msgid "Redo"
+msgstr "ทำซ้ำ"
+
+#. web
+msgid "Cut"
+msgstr "ตัด"
+
+#. web
+msgid "Copy"
+msgstr "คัดลอก"
+
+#. web
+msgid "Paste"
+msgstr "วาง"
+
+#. web
+msgid "Paste as plain text"
+msgstr "วางเป็นข้อความธรรมดา"
+
+#. web
+msgid "Select all"
+msgstr "เลือกทั้งหมด"
+
+#. web
+msgid "Inspect"
+msgstr "ตรวจสอบ"
+
+#. web
+msgid "The page could not be printed."
+msgstr "พิมพ์หน้านี้ไม่ได้"
+
+#. web
+msgid "Browser Task Manager"
+msgstr "ตัวจัดการงานของเบราว์เซอร์"
+
+#. web
+msgid "Task"
+msgstr "งาน"
+
+#. web
+msgid "Process ID"
+msgstr "ID กระบวนการ"
+
+#. web
+msgid "Browser"
+msgstr "เบราว์เซอร์"
+
+#. web
+msgid "Page"
+msgstr "หน้า"
+
+#. web
+msgid "Utility"
+msgstr "ยูทิลิตี"
+
+#. web
+msgid "Sandbox helper"
+msgstr "ตัวช่วยแซนด์บ็อกซ์"
+
+#. web
+msgid "Graphics"
+msgstr "กราฟิก"
+
+#. web
+msgid "Process"
+msgstr "กระบวนการ"
+
+#. web
+msgid "Find"
+msgstr "ค้นหา"
+
+#. web
+msgid "Leave this page? Changes you made may not be saved."
+msgstr "ออกจากหน้านี้ไหม การเปลี่ยนแปลงของคุณอาจไม่ถูกบันทึก"
+
+#. web
+msgid "OK"
+msgstr "ตกลง"
+
+# A page that did not load (webengine/webview2.js)
+#. page
+msgid "This page can’t be reached"
+msgstr "เข้าถึงหน้านี้ไม่ได้"
+
+#. page
+msgid "Its address could not be found."
+msgstr "ไม่พบที่อยู่ของหน้านี้"
+
+#. page
+msgid "There is no internet connection."
+msgstr "ไม่มีการเชื่อมต่ออินเทอร์เน็ต"
+
+#. page
+msgid "It refused the connection."
+msgstr "การเชื่อมต่อถูกปฏิเสธ"
+
+#. page
+msgid "It took too long to answer."
+msgstr "ใช้เวลาตอบกลับนานเกินไป"
+
+#. page
+msgid "Its certificate is not valid, so the connection isn’t private."
+msgstr "ใบรับรองไม่ถูกต้อง การเชื่อมต่อจึงไม่เป็นส่วนตัว"
+
+#. page
+msgid "Something went wrong while loading it."
+msgstr "เกิดข้อผิดพลาดขณะโหลดหน้านี้"
+
+# Settings, the camera, messages and invitations of the system
+#. system
+msgid "Settings"
+msgstr "การตั้งค่า"
+
+#. system
+msgid "Accounts"
+msgstr "บัญชี"
+
+#. system
+msgid "Camera"
+msgstr "กล้อง"
+
+#. system
+msgid "Starting the camera…"
+msgstr "กำลังเปิดกล้อง…"
+
+#. system
+msgid "We can't find your camera.\nCheck that it's connected."
+msgstr "ไม่พบกล้องของคุณ\nโปรดตรวจสอบว่าเชื่อมต่ออยู่"
+
+#. system
+msgid "Take photo"
+msgstr "ถ่ายภาพ"
+
+#. system
+msgid "Close"
+msgstr "ปิด"
+
+#. system
+msgid "Game invitation"
+msgstr "คำเชิญเล่นเกม"
+
+#. system
+msgid "%s invites you to join their game.\n\nJoin?"
+msgstr "%s เชิญคุณเข้าร่วมเกม\n\nเข้าร่วมไหม"
+
+#. system
+msgid "%s — Shutting down…"
+msgstr "%s — กำลังปิดเครื่อง…"
+
+#. system
+msgid "Windows hasn't shut down yet.\n\nForce quit? What Windows hasn't saved is lost, and its disk may need checking the next time it starts."
+msgstr "Windows ยังไม่ปิด\n\nบังคับออกไหม สิ่งที่ Windows ยังไม่ได้บันทึกจะหายไป และอาจต้องตรวจสอบดิสก์เมื่อเริ่มครั้งถัดไป"
+
+#. system
+msgid "select a date"
+msgstr "เลือกวันที่"
+
+#. system
+msgid "Supported files"
+msgstr "ไฟล์ที่รองรับ"
+
+#. system
+msgid "All files"
+msgstr "ไฟล์ทั้งหมด"

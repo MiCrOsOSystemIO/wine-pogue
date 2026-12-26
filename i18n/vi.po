@@ -1,0 +1,568 @@
+# wine-pogue: its own texts in Vietnamese.
+# Licence: LGPL-3.0-or-later.
+msgid ""
+msgstr ""
+"Language: vi\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+# The in-game menu, its keyboard and the achievement popup (programs/pogueoverlay)
+#. menu
+msgid "Resume"
+msgstr "Tiếp tục"
+
+#. menu
+msgid "Keyboard"
+msgstr "Bàn phím"
+
+#. menu
+msgid "Pause Game"
+msgstr "Tạm dừng game"
+
+#. menu, system
+msgid "On"
+msgstr "Bật"
+
+#. menu, system
+msgid "Off"
+msgstr "Tắt"
+
+#. menu
+msgid "Save State"
+msgstr "Lưu trạng thái"
+
+#. menu
+msgid "Load State"
+msgstr "Tải trạng thái"
+
+#. menu
+msgid "Muted"
+msgstr "Đã tắt tiếng"
+
+#. menu
+msgid "Volume"
+msgstr "Âm lượng"
+
+#. menu
+msgid "Screenshot"
+msgstr "Chụp màn hình"
+
+#. menu
+msgid "%d unlocked"
+msgstr "Đã mở khóa %d"
+
+#. menu
+msgid "Achievements"
+msgstr "Thành tựu"
+
+#. menu
+msgid "Quit Game"
+msgstr "Thoát game"
+
+#. menu
+msgid "Shutting down…"
+msgstr "Đang tắt…"
+
+#. menu
+msgid "Force Quit"
+msgstr "Buộc thoát"
+
+#. menu, web, system
+msgid "Cancel"
+msgstr "Hủy"
+
+#. menu
+msgid "Louder"
+msgstr "To hơn"
+
+#. menu
+msgid "Quieter"
+msgstr "Nhỏ hơn"
+
+#. menu
+msgid "Mute"
+msgstr "Tắt tiếng"
+
+#. menu
+msgid "Unmute"
+msgstr "Bật tiếng"
+
+#. menu, web
+msgid "Back"
+msgstr "Quay lại"
+
+#. menu
+msgid "None unlocked yet"
+msgstr "Chưa mở khóa thành tựu nào"
+
+#. menu
+msgid "Achievement %s"
+msgstr "Thành tựu %s"
+
+#. menu
+msgid "Slot %d"
+msgstr "Ô %d"
+
+#. menu
+msgid "Empty"
+msgstr "Trống"
+
+#. menu
+msgid "Couldn't save to slot %d"
+msgstr "Không thể lưu vào ô %d"
+
+#. menu
+msgid "Saving to slot %d…"
+msgstr "Đang lưu vào ô %d…"
+
+#. menu
+msgid "Saved to slot %d"
+msgstr "Đã lưu vào ô %d"
+
+#. menu
+msgid "Couldn't load slot %d"
+msgstr "Không thể tải ô %d"
+
+#. menu
+msgid "Screenshot saved"
+msgstr "Đã lưu ảnh chụp màn hình"
+
+#. menu
+msgid "Couldn't take a screenshot"
+msgstr "Không thể chụp màn hình"
+
+#. menu
+msgid "Controller disconnected"
+msgstr "Tay cầm bị ngắt kết nối"
+
+#. menu
+msgid "Shut Windows down?"
+msgstr "Tắt Windows?"
+
+#. menu
+msgid "Quit? What isn't saved is lost"
+msgstr "Thoát? Những gì chưa lưu sẽ mất"
+
+#. menu
+msgid "Windows hasn't shut down. Force quit? What it hasn't saved is lost"
+msgstr "Windows chưa tắt. Buộc thoát? Những gì chưa lưu sẽ mất"
+
+#. menu
+msgid "Typed in as you go"
+msgstr "Gõ đến đâu vào game đến đó"
+
+#. menu
+msgid "Typed in when you choose Done"
+msgstr "Được gõ vào game khi bạn chọn Xong"
+
+#. menu
+msgid "Volume: muted"
+msgstr "Âm lượng: đã tắt tiếng"
+
+#. menu
+msgid "Volume: %d%%"
+msgstr "Âm lượng: %d%%"
+
+#. menu
+msgid "%d%%"
+msgstr "%d%%"
+
+#. menu
+msgid "Achievements %d–%d of %d"
+msgstr "Thành tựu %d–%d trên %d"
+
+#. menu
+msgid "Paused"
+msgstr "Đã tạm dừng"
+
+#. menu
+msgid "Pausing…"
+msgstr "Đang tạm dừng…"
+
+#. menu
+msgid "Still running"
+msgstr "Vẫn đang chạy"
+
+#. menu
+msgid "Shift"
+msgstr "Shift"
+
+#. menu
+msgid "Done"
+msgstr "Xong"
+
+#. menu
+msgid "Space"
+msgstr "Phím cách"
+
+#. menu
+msgid "Del"
+msgstr "Xóa"
+
+#. menu
+msgid "Enter"
+msgstr "Enter"
+
+#. menu
+msgid "Select"
+msgstr "Chọn"
+
+#. menu
+msgid "Move"
+msgstr "Di chuyển"
+
+#. menu
+msgid "Key"
+msgstr "Gõ"
+
+#. menu
+msgid "Delete"
+msgstr "Xóa"
+
+#. menu
+msgid "Achievement unlocked"
+msgstr "Đã mở khóa thành tựu"
+
+#. menu
+msgid "Player"
+msgstr "Người chơi"
+
+#. menu
+msgid "Run Windows software from every era"
+msgstr "Chạy phần mềm Windows của mọi thời kỳ"
+
+# Web pages in apps: questions, the page menu and small windows (dlls/embeddedbrowserwebview, dlls/uwpweb)
+#. web
+msgid "Permission"
+msgstr "Quyền"
+
+#. web
+msgid "%s wants to do something only you can allow."
+msgstr "%s muốn làm một việc mà chỉ bạn mới có thể cho phép."
+
+#. web
+msgid "%s wants to use your microphone."
+msgstr "%s muốn dùng micrô của bạn."
+
+#. web
+msgid "%s wants to use your camera."
+msgstr "%s muốn dùng camera của bạn."
+
+#. web
+msgid "%s wants to know your location."
+msgstr "%s muốn biết vị trí của bạn."
+
+#. web
+msgid "%s wants to show notifications."
+msgstr "%s muốn hiện thông báo."
+
+#. web
+msgid "%s wants to use your motion or light sensors."
+msgstr "%s muốn dùng cảm biến chuyển động hoặc ánh sáng của bạn."
+
+#. web
+msgid "%s wants to see text and images you copied."
+msgstr "%s muốn xem văn bản và hình ảnh bạn đã sao chép."
+
+#. web
+msgid "%s wants to download several files."
+msgstr "%s muốn tải xuống nhiều tệp."
+
+#. web
+msgid "%s wants to change files on your computer."
+msgstr "%s muốn thay đổi tệp trên máy tính của bạn."
+
+#. web
+msgid "%s wants to play sound by itself."
+msgstr "%s muốn tự động phát âm thanh."
+
+#. web
+msgid "%s wants to use the fonts on your computer."
+msgstr "%s muốn dùng phông chữ trên máy tính của bạn."
+
+#. web
+msgid "%s wants to control your MIDI devices."
+msgstr "%s muốn điều khiển thiết bị MIDI của bạn."
+
+#. web
+msgid "%s wants to manage windows on all your displays."
+msgstr "%s muốn quản lý cửa sổ trên mọi màn hình của bạn."
+
+#. web
+msgid "Allow it?"
+msgstr "Cho phép?"
+
+#. web
+msgid "Certificate"
+msgstr "Chứng chỉ"
+
+#. web
+msgid "%s asks who you are."
+msgstr "%s hỏi bạn là ai."
+
+#. web
+msgid "Use this certificate?"
+msgstr "Dùng chứng chỉ này?"
+
+#. web
+msgid "Issued by %s"
+msgstr "Cấp bởi %s"
+
+#. web
+msgid "%s is trying to open another program:"
+msgstr "%s đang cố mở một chương trình khác:"
+
+#. web
+msgid "Open it?"
+msgstr "Mở chương trình đó?"
+
+#. web
+msgid "A web page"
+msgstr "Một trang web"
+
+#. web
+msgid "Open a program"
+msgstr "Mở chương trình"
+
+#. web
+msgid "Downloads"
+msgstr "Tải xuống"
+
+#. web
+msgid "Nothing was downloaded yet."
+msgstr "Chưa tải xuống gì."
+
+#. web
+msgid "downloading"
+msgstr "đang tải xuống"
+
+#. web
+msgid "stopped"
+msgstr "đã dừng"
+
+#. web
+msgid "done"
+msgstr "đã xong"
+
+#. web
+msgid "%s KB"
+msgstr "%s KB"
+
+#. web
+msgid "%s of %s KB"
+msgstr "%s trên %s KB"
+
+#. web
+msgid "Forward"
+msgstr "Tiến"
+
+#. web
+msgid "Refresh"
+msgstr "Tải lại"
+
+#. web
+msgid "Print"
+msgstr "In"
+
+#. web
+msgid "Open link in new window"
+msgstr "Mở liên kết trong cửa sổ mới"
+
+#. web
+msgid "Save link as"
+msgstr "Lưu liên kết thành"
+
+#. web
+msgid "Copy link"
+msgstr "Sao chép liên kết"
+
+#. web
+msgid "Save image as"
+msgstr "Lưu hình ảnh thành"
+
+#. web
+msgid "Copy image"
+msgstr "Sao chép hình ảnh"
+
+#. web
+msgid "Copy image link"
+msgstr "Sao chép liên kết hình ảnh"
+
+#. web
+msgid "Save audio as"
+msgstr "Lưu âm thanh thành"
+
+#. web
+msgid "Save video as"
+msgstr "Lưu video thành"
+
+#. web
+msgid "Undo"
+msgstr "Hoàn tác"
+
+#. web
+msgid "Redo"
+msgstr "Làm lại"
+
+#. web
+msgid "Cut"
+msgstr "Cắt"
+
+#. web
+msgid "Copy"
+msgstr "Sao chép"
+
+#. web
+msgid "Paste"
+msgstr "Dán"
+
+#. web
+msgid "Paste as plain text"
+msgstr "Dán dưới dạng văn bản thuần"
+
+#. web
+msgid "Select all"
+msgstr "Chọn tất cả"
+
+#. web
+msgid "Inspect"
+msgstr "Kiểm tra"
+
+#. web
+msgid "The page could not be printed."
+msgstr "Không thể in trang này."
+
+#. web
+msgid "Browser Task Manager"
+msgstr "Trình quản lý tác vụ của trình duyệt"
+
+#. web
+msgid "Task"
+msgstr "Tác vụ"
+
+#. web
+msgid "Process ID"
+msgstr "ID tiến trình"
+
+#. web
+msgid "Browser"
+msgstr "Trình duyệt"
+
+#. web
+msgid "Page"
+msgstr "Trang"
+
+#. web
+msgid "Utility"
+msgstr "Tiện ích"
+
+#. web
+msgid "Sandbox helper"
+msgstr "Trình trợ giúp hộp cát"
+
+#. web
+msgid "Graphics"
+msgstr "Đồ họa"
+
+#. web
+msgid "Process"
+msgstr "Tiến trình"
+
+#. web
+msgid "Find"
+msgstr "Tìm"
+
+#. web
+msgid "Leave this page? Changes you made may not be saved."
+msgstr "Rời trang này? Các thay đổi của bạn có thể không được lưu."
+
+#. web
+msgid "OK"
+msgstr "OK"
+
+# A page that did not load (webengine/webview2.js)
+#. page
+msgid "This page can’t be reached"
+msgstr "Không thể truy cập trang này"
+
+#. page
+msgid "Its address could not be found."
+msgstr "Không tìm thấy địa chỉ của trang."
+
+#. page
+msgid "There is no internet connection."
+msgstr "Không có kết nối internet."
+
+#. page
+msgid "It refused the connection."
+msgstr "Kết nối bị từ chối."
+
+#. page
+msgid "It took too long to answer."
+msgstr "Trang phản hồi quá lâu."
+
+#. page
+msgid "Its certificate is not valid, so the connection isn’t private."
+msgstr "Chứng chỉ của trang không hợp lệ nên kết nối không riêng tư."
+
+#. page
+msgid "Something went wrong while loading it."
+msgstr "Đã xảy ra lỗi khi tải trang."
+
+# Settings, the camera, messages and invitations of the system
+#. system
+msgid "Settings"
+msgstr "Thiết lập"
+
+#. system
+msgid "Accounts"
+msgstr "Tài khoản"
+
+#. system
+msgid "Camera"
+msgstr "Camera"
+
+#. system
+msgid "Starting the camera…"
+msgstr "Đang khởi động camera…"
+
+#. system
+msgid "We can't find your camera.\nCheck that it's connected."
+msgstr "Không tìm thấy camera của bạn.\nHãy kiểm tra xem camera đã được kết nối chưa."
+
+#. system
+msgid "Take photo"
+msgstr "Chụp ảnh"
+
+#. system
+msgid "Close"
+msgstr "Đóng"
+
+#. system
+msgid "Game invitation"
+msgstr "Lời mời chơi game"
+
+#. system
+msgid "%s invites you to join their game.\n\nJoin?"
+msgstr "%s mời bạn tham gia ván chơi của họ.\n\nTham gia?"
+
+#. system
+msgid "%s — Shutting down…"
+msgstr "%s — Đang tắt…"
+
+#. system
+msgid "Windows hasn't shut down yet.\n\nForce quit? What Windows hasn't saved is lost, and its disk may need checking the next time it starts."
+msgstr "Windows vẫn chưa tắt.\n\nBuộc thoát? Những gì Windows chưa lưu sẽ mất, và có thể cần kiểm tra ổ đĩa của nó trong lần khởi động tới."
+
+#. system
+msgid "select a date"
+msgstr "chọn ngày"
+
+#. system
+msgid "Supported files"
+msgstr "Tệp được hỗ trợ"
+
+#. system
+msgid "All files"
+msgstr "Tất cả tệp"

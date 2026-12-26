@@ -1,0 +1,568 @@
+# wine-pogue: its own texts in Simplified Chinese.
+# Licence: LGPL-3.0-or-later.
+msgid ""
+msgstr ""
+"Language: zh-CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+# The in-game menu, its keyboard and the achievement popup (programs/pogueoverlay)
+#. menu
+msgid "Resume"
+msgstr "继续"
+
+#. menu
+msgid "Keyboard"
+msgstr "键盘"
+
+#. menu
+msgid "Pause Game"
+msgstr "暂停游戏"
+
+#. menu, system
+msgid "On"
+msgstr "开启"
+
+#. menu, system
+msgid "Off"
+msgstr "关闭"
+
+#. menu
+msgid "Save State"
+msgstr "即时存档"
+
+#. menu
+msgid "Load State"
+msgstr "即时读档"
+
+#. menu
+msgid "Muted"
+msgstr "已静音"
+
+#. menu
+msgid "Volume"
+msgstr "音量"
+
+#. menu
+msgid "Screenshot"
+msgstr "截图"
+
+#. menu
+msgid "%d unlocked"
+msgstr "已解锁 %d 项"
+
+#. menu
+msgid "Achievements"
+msgstr "成就"
+
+#. menu
+msgid "Quit Game"
+msgstr "退出游戏"
+
+#. menu
+msgid "Shutting down…"
+msgstr "正在关机…"
+
+#. menu
+msgid "Force Quit"
+msgstr "强制退出"
+
+#. menu, web, system
+msgid "Cancel"
+msgstr "取消"
+
+#. menu
+msgid "Louder"
+msgstr "增大音量"
+
+#. menu
+msgid "Quieter"
+msgstr "减小音量"
+
+#. menu
+msgid "Mute"
+msgstr "静音"
+
+#. menu
+msgid "Unmute"
+msgstr "取消静音"
+
+#. menu, web
+msgid "Back"
+msgstr "返回"
+
+#. menu
+msgid "None unlocked yet"
+msgstr "尚未解锁任何成就"
+
+#. menu
+msgid "Achievement %s"
+msgstr "成就 %s"
+
+#. menu
+msgid "Slot %d"
+msgstr "存档位 %d"
+
+#. menu
+msgid "Empty"
+msgstr "空"
+
+#. menu
+msgid "Couldn't save to slot %d"
+msgstr "无法保存到存档位 %d"
+
+#. menu
+msgid "Saving to slot %d…"
+msgstr "正在保存到存档位 %d…"
+
+#. menu
+msgid "Saved to slot %d"
+msgstr "已保存到存档位 %d"
+
+#. menu
+msgid "Couldn't load slot %d"
+msgstr "无法读取存档位 %d"
+
+#. menu
+msgid "Screenshot saved"
+msgstr "截图已保存"
+
+#. menu
+msgid "Couldn't take a screenshot"
+msgstr "无法截图"
+
+#. menu
+msgid "Controller disconnected"
+msgstr "手柄已断开连接"
+
+#. menu
+msgid "Shut Windows down?"
+msgstr "关闭 Windows？"
+
+#. menu
+msgid "Quit? What isn't saved is lost"
+msgstr "要退出吗？未保存的内容将会丢失"
+
+#. menu
+msgid "Windows hasn't shut down. Force quit? What it hasn't saved is lost"
+msgstr "Windows 尚未关闭。强制退出？未保存的内容将会丢失"
+
+#. menu
+msgid "Typed in as you go"
+msgstr "边输入边送入游戏"
+
+#. menu
+msgid "Typed in when you choose Done"
+msgstr "选择“完成”后送入游戏"
+
+#. menu
+msgid "Volume: muted"
+msgstr "音量：已静音"
+
+#. menu
+msgid "Volume: %d%%"
+msgstr "音量：%d%%"
+
+#. menu
+msgid "%d%%"
+msgstr "%d%%"
+
+#. menu
+msgid "Achievements %d–%d of %d"
+msgstr "成就 %d–%d，共 %d 项"
+
+#. menu
+msgid "Paused"
+msgstr "已暂停"
+
+#. menu
+msgid "Pausing…"
+msgstr "正在暂停…"
+
+#. menu
+msgid "Still running"
+msgstr "仍在运行"
+
+#. menu
+msgid "Shift"
+msgstr "Shift"
+
+#. menu
+msgid "Done"
+msgstr "完成"
+
+#. menu
+msgid "Space"
+msgstr "空格键"
+
+#. menu
+msgid "Del"
+msgstr "删除"
+
+#. menu
+msgid "Enter"
+msgstr "Enter"
+
+#. menu
+msgid "Select"
+msgstr "选择"
+
+#. menu
+msgid "Move"
+msgstr "移动"
+
+#. menu
+msgid "Key"
+msgstr "按键"
+
+#. menu
+msgid "Delete"
+msgstr "删除"
+
+#. menu
+msgid "Achievement unlocked"
+msgstr "已解锁成就"
+
+#. menu
+msgid "Player"
+msgstr "玩家"
+
+#. menu
+msgid "Run Windows software from every era"
+msgstr "运行各个时代的 Windows 软件"
+
+# Web pages in apps: questions, the page menu and small windows (dlls/embeddedbrowserwebview, dlls/uwpweb)
+#. web
+msgid "Permission"
+msgstr "权限"
+
+#. web
+msgid "%s wants to do something only you can allow."
+msgstr "%s 想执行一项只有你才能允许的操作。"
+
+#. web
+msgid "%s wants to use your microphone."
+msgstr "%s 想使用你的麦克风。"
+
+#. web
+msgid "%s wants to use your camera."
+msgstr "%s 想使用你的相机。"
+
+#. web
+msgid "%s wants to know your location."
+msgstr "%s 想获取你的位置。"
+
+#. web
+msgid "%s wants to show notifications."
+msgstr "%s 想显示通知。"
+
+#. web
+msgid "%s wants to use your motion or light sensors."
+msgstr "%s 想使用你的运动或光线传感器。"
+
+#. web
+msgid "%s wants to see text and images you copied."
+msgstr "%s 想查看你复制的文字和图片。"
+
+#. web
+msgid "%s wants to download several files."
+msgstr "%s 想下载多个文件。"
+
+#. web
+msgid "%s wants to change files on your computer."
+msgstr "%s 想更改你电脑上的文件。"
+
+#. web
+msgid "%s wants to play sound by itself."
+msgstr "%s 想自动播放声音。"
+
+#. web
+msgid "%s wants to use the fonts on your computer."
+msgstr "%s 想使用你电脑上的字体。"
+
+#. web
+msgid "%s wants to control your MIDI devices."
+msgstr "%s 想控制你的 MIDI 设备。"
+
+#. web
+msgid "%s wants to manage windows on all your displays."
+msgstr "%s 想管理你所有显示器上的窗口。"
+
+#. web
+msgid "Allow it?"
+msgstr "允许吗？"
+
+#. web
+msgid "Certificate"
+msgstr "证书"
+
+#. web
+msgid "%s asks who you are."
+msgstr "%s 要求确认你的身份。"
+
+#. web
+msgid "Use this certificate?"
+msgstr "使用此证书？"
+
+#. web
+msgid "Issued by %s"
+msgstr "颁发者：%s"
+
+#. web
+msgid "%s is trying to open another program:"
+msgstr "%s 正在尝试打开另一个程序："
+
+#. web
+msgid "Open it?"
+msgstr "要打开吗？"
+
+#. web
+msgid "A web page"
+msgstr "网页"
+
+#. web
+msgid "Open a program"
+msgstr "打开程序"
+
+#. web
+msgid "Downloads"
+msgstr "下载"
+
+#. web
+msgid "Nothing was downloaded yet."
+msgstr "还没有下载任何内容。"
+
+#. web
+msgid "downloading"
+msgstr "正在下载"
+
+#. web
+msgid "stopped"
+msgstr "已停止"
+
+#. web
+msgid "done"
+msgstr "已完成"
+
+#. web
+msgid "%s KB"
+msgstr "%s KB"
+
+#. web
+msgid "%s of %s KB"
+msgstr "%s / %s KB"
+
+#. web
+msgid "Forward"
+msgstr "前进"
+
+#. web
+msgid "Refresh"
+msgstr "刷新"
+
+#. web
+msgid "Print"
+msgstr "打印"
+
+#. web
+msgid "Open link in new window"
+msgstr "在新窗口中打开链接"
+
+#. web
+msgid "Save link as"
+msgstr "链接另存为"
+
+#. web
+msgid "Copy link"
+msgstr "复制链接"
+
+#. web
+msgid "Save image as"
+msgstr "图片另存为"
+
+#. web
+msgid "Copy image"
+msgstr "复制图片"
+
+#. web
+msgid "Copy image link"
+msgstr "复制图片链接"
+
+#. web
+msgid "Save audio as"
+msgstr "音频另存为"
+
+#. web
+msgid "Save video as"
+msgstr "视频另存为"
+
+#. web
+msgid "Undo"
+msgstr "撤销"
+
+#. web
+msgid "Redo"
+msgstr "重做"
+
+#. web
+msgid "Cut"
+msgstr "剪切"
+
+#. web
+msgid "Copy"
+msgstr "复制"
+
+#. web
+msgid "Paste"
+msgstr "粘贴"
+
+#. web
+msgid "Paste as plain text"
+msgstr "粘贴为纯文本"
+
+#. web
+msgid "Select all"
+msgstr "全选"
+
+#. web
+msgid "Inspect"
+msgstr "检查"
+
+#. web
+msgid "The page could not be printed."
+msgstr "无法打印该页面。"
+
+#. web
+msgid "Browser Task Manager"
+msgstr "浏览器任务管理器"
+
+#. web
+msgid "Task"
+msgstr "任务"
+
+#. web
+msgid "Process ID"
+msgstr "进程 ID"
+
+#. web
+msgid "Browser"
+msgstr "浏览器"
+
+#. web
+msgid "Page"
+msgstr "页面"
+
+#. web
+msgid "Utility"
+msgstr "实用工具"
+
+#. web
+msgid "Sandbox helper"
+msgstr "沙盒辅助程序"
+
+#. web
+msgid "Graphics"
+msgstr "图形"
+
+#. web
+msgid "Process"
+msgstr "进程"
+
+#. web
+msgid "Find"
+msgstr "查找"
+
+#. web
+msgid "Leave this page? Changes you made may not be saved."
+msgstr "离开此页面？你所做的更改可能不会保存。"
+
+#. web
+msgid "OK"
+msgstr "确定"
+
+# A page that did not load (webengine/webview2.js)
+#. page
+msgid "This page can’t be reached"
+msgstr "无法访问此页面"
+
+#. page
+msgid "Its address could not be found."
+msgstr "找不到它的地址。"
+
+#. page
+msgid "There is no internet connection."
+msgstr "没有互联网连接。"
+
+#. page
+msgid "It refused the connection."
+msgstr "它拒绝了连接。"
+
+#. page
+msgid "It took too long to answer."
+msgstr "它的响应时间过长。"
+
+#. page
+msgid "Its certificate is not valid, so the connection isn’t private."
+msgstr "它的证书无效，因此连接不是私密的。"
+
+#. page
+msgid "Something went wrong while loading it."
+msgstr "加载时出了问题。"
+
+# Settings, the camera, messages and invitations of the system
+#. system
+msgid "Settings"
+msgstr "设置"
+
+#. system
+msgid "Accounts"
+msgstr "账户"
+
+#. system
+msgid "Camera"
+msgstr "相机"
+
+#. system
+msgid "Starting the camera…"
+msgstr "正在启动相机…"
+
+#. system
+msgid "We can't find your camera.\nCheck that it's connected."
+msgstr "找不到你的相机。\n请检查是否已连接。"
+
+#. system
+msgid "Take photo"
+msgstr "拍照"
+
+#. system
+msgid "Close"
+msgstr "关闭"
+
+#. system
+msgid "Game invitation"
+msgstr "游戏邀请"
+
+#. system
+msgid "%s invites you to join their game.\n\nJoin?"
+msgstr "%s 邀请你加入他们的游戏。\n\n加入吗？"
+
+#. system
+msgid "%s — Shutting down…"
+msgstr "%s — 正在关机…"
+
+#. system
+msgid "Windows hasn't shut down yet.\n\nForce quit? What Windows hasn't saved is lost, and its disk may need checking the next time it starts."
+msgstr "Windows 尚未关闭。\n\n强制退出？Windows 未保存的内容将会丢失，下次启动时可能需要检查磁盘。"
+
+#. system
+msgid "select a date"
+msgstr "选择日期"
+
+#. system
+msgid "Supported files"
+msgstr "支持的文件"
+
+#. system
+msgid "All files"
+msgstr "所有文件"

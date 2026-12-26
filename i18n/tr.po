@@ -1,0 +1,568 @@
+# wine-pogue: its own texts in Turkish.
+# Licence: LGPL-3.0-or-later.
+msgid ""
+msgstr ""
+"Language: tr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+# The in-game menu, its keyboard and the achievement popup (programs/pogueoverlay)
+#. menu
+msgid "Resume"
+msgstr "Devam et"
+
+#. menu
+msgid "Keyboard"
+msgstr "Klavye"
+
+#. menu
+msgid "Pause Game"
+msgstr "Oyunu duraklat"
+
+#. menu, system
+msgid "On"
+msgstr "Açık"
+
+#. menu, system
+msgid "Off"
+msgstr "Kapalı"
+
+#. menu
+msgid "Save State"
+msgstr "Durumu kaydet"
+
+#. menu
+msgid "Load State"
+msgstr "Durumu yükle"
+
+#. menu
+msgid "Muted"
+msgstr "Sessiz"
+
+#. menu
+msgid "Volume"
+msgstr "Ses düzeyi"
+
+#. menu
+msgid "Screenshot"
+msgstr "Ekran görüntüsü"
+
+#. menu
+msgid "%d unlocked"
+msgstr "%d açıldı"
+
+#. menu
+msgid "Achievements"
+msgstr "Başarımlar"
+
+#. menu
+msgid "Quit Game"
+msgstr "Oyundan çık"
+
+#. menu
+msgid "Shutting down…"
+msgstr "Kapatılıyor…"
+
+#. menu
+msgid "Force Quit"
+msgstr "Zorla kapat"
+
+#. menu, web, system
+msgid "Cancel"
+msgstr "İptal"
+
+#. menu
+msgid "Louder"
+msgstr "Sesi yükselt"
+
+#. menu
+msgid "Quieter"
+msgstr "Sesi azalt"
+
+#. menu
+msgid "Mute"
+msgstr "Sesi kapat"
+
+#. menu
+msgid "Unmute"
+msgstr "Sesi aç"
+
+#. menu, web
+msgid "Back"
+msgstr "Geri"
+
+#. menu
+msgid "None unlocked yet"
+msgstr "Henüz açılan yok"
+
+#. menu
+msgid "Achievement %s"
+msgstr "Başarım %s"
+
+#. menu
+msgid "Slot %d"
+msgstr "Yuva %d"
+
+#. menu
+msgid "Empty"
+msgstr "Boş"
+
+#. menu
+msgid "Couldn't save to slot %d"
+msgstr "%d. yuvaya kaydedilemedi"
+
+#. menu
+msgid "Saving to slot %d…"
+msgstr "%d. yuvaya kaydediliyor…"
+
+#. menu
+msgid "Saved to slot %d"
+msgstr "%d. yuvaya kaydedildi"
+
+#. menu
+msgid "Couldn't load slot %d"
+msgstr "%d. yuva yüklenemedi"
+
+#. menu
+msgid "Screenshot saved"
+msgstr "Ekran görüntüsü kaydedildi"
+
+#. menu
+msgid "Couldn't take a screenshot"
+msgstr "Ekran görüntüsü alınamadı"
+
+#. menu
+msgid "Controller disconnected"
+msgstr "Oyun kumandasının bağlantısı kesildi"
+
+#. menu
+msgid "Shut Windows down?"
+msgstr "Windows kapatılsın mı?"
+
+#. menu
+msgid "Quit? What isn't saved is lost"
+msgstr "Çıkılsın mı? Kaydedilmeyenler kaybolur"
+
+#. menu
+msgid "Windows hasn't shut down. Force quit? What it hasn't saved is lost"
+msgstr "Windows kapanmadı. Zorla kapatılsın mı? Kaydetmedikleri kaybolur"
+
+#. menu
+msgid "Typed in as you go"
+msgstr "Siz yazdıkça girilir"
+
+#. menu
+msgid "Typed in when you choose Done"
+msgstr "Bitti'yi seçince girilir"
+
+#. menu
+msgid "Volume: muted"
+msgstr "Ses düzeyi: sessiz"
+
+#. menu
+msgid "Volume: %d%%"
+msgstr "Ses düzeyi: %%%d"
+
+#. menu
+msgid "%d%%"
+msgstr "%%%d"
+
+#. menu
+msgid "Achievements %d–%d of %d"
+msgstr "Başarımlar %d–%d / %d"
+
+#. menu
+msgid "Paused"
+msgstr "Duraklatıldı"
+
+#. menu
+msgid "Pausing…"
+msgstr "Duraklatılıyor…"
+
+#. menu
+msgid "Still running"
+msgstr "Hâlâ çalışıyor"
+
+#. menu
+msgid "Shift"
+msgstr "Shift"
+
+#. menu
+msgid "Done"
+msgstr "Bitti"
+
+#. menu
+msgid "Space"
+msgstr "Boşluk"
+
+#. menu
+msgid "Del"
+msgstr "Sil"
+
+#. menu
+msgid "Enter"
+msgstr "Enter"
+
+#. menu
+msgid "Select"
+msgstr "Seç"
+
+#. menu
+msgid "Move"
+msgstr "Gezin"
+
+#. menu
+msgid "Key"
+msgstr "Tuş"
+
+#. menu
+msgid "Delete"
+msgstr "Sil"
+
+#. menu
+msgid "Achievement unlocked"
+msgstr "Başarım açıldı"
+
+#. menu
+msgid "Player"
+msgstr "Oyuncu"
+
+#. menu
+msgid "Run Windows software from every era"
+msgstr "Her dönemin Windows yazılımları"
+
+# Web pages in apps: questions, the page menu and small windows (dlls/embeddedbrowserwebview, dlls/uwpweb)
+#. web
+msgid "Permission"
+msgstr "İzin"
+
+#. web
+msgid "%s wants to do something only you can allow."
+msgstr "%s yalnızca sizin izin verebileceğiniz bir şey yapmak istiyor."
+
+#. web
+msgid "%s wants to use your microphone."
+msgstr "%s mikrofonunuzu kullanmak istiyor."
+
+#. web
+msgid "%s wants to use your camera."
+msgstr "%s kameranızı kullanmak istiyor."
+
+#. web
+msgid "%s wants to know your location."
+msgstr "%s konumunuzu öğrenmek istiyor."
+
+#. web
+msgid "%s wants to show notifications."
+msgstr "%s bildirim göstermek istiyor."
+
+#. web
+msgid "%s wants to use your motion or light sensors."
+msgstr "%s hareket veya ışık sensörlerinizi kullanmak istiyor."
+
+#. web
+msgid "%s wants to see text and images you copied."
+msgstr "%s kopyaladığınız metin ve görselleri görmek istiyor."
+
+#. web
+msgid "%s wants to download several files."
+msgstr "%s birden fazla dosya indirmek istiyor."
+
+#. web
+msgid "%s wants to change files on your computer."
+msgstr "%s bilgisayarınızdaki dosyaları değiştirmek istiyor."
+
+#. web
+msgid "%s wants to play sound by itself."
+msgstr "%s kendiliğinden ses çalmak istiyor."
+
+#. web
+msgid "%s wants to use the fonts on your computer."
+msgstr "%s bilgisayarınızdaki yazı tiplerini kullanmak istiyor."
+
+#. web
+msgid "%s wants to control your MIDI devices."
+msgstr "%s MIDI aygıtlarınızı denetlemek istiyor."
+
+#. web
+msgid "%s wants to manage windows on all your displays."
+msgstr "%s tüm ekranlarınızdaki pencereleri yönetmek istiyor."
+
+#. web
+msgid "Allow it?"
+msgstr "İzin verilsin mi?"
+
+#. web
+msgid "Certificate"
+msgstr "Sertifika"
+
+#. web
+msgid "%s asks who you are."
+msgstr "%s kim olduğunuzu soruyor."
+
+#. web
+msgid "Use this certificate?"
+msgstr "Bu sertifika kullanılsın mı?"
+
+#. web
+msgid "Issued by %s"
+msgstr "Veren: %s"
+
+#. web
+msgid "%s is trying to open another program:"
+msgstr "%s başka bir programı açmaya çalışıyor:"
+
+#. web
+msgid "Open it?"
+msgstr "Açılsın mı?"
+
+#. web
+msgid "A web page"
+msgstr "Web sayfası"
+
+#. web
+msgid "Open a program"
+msgstr "Program aç"
+
+#. web
+msgid "Downloads"
+msgstr "İndirilenler"
+
+#. web
+msgid "Nothing was downloaded yet."
+msgstr "Henüz hiçbir şey indirilmedi."
+
+#. web
+msgid "downloading"
+msgstr "indiriliyor"
+
+#. web
+msgid "stopped"
+msgstr "durduruldu"
+
+#. web
+msgid "done"
+msgstr "bitti"
+
+#. web
+msgid "%s KB"
+msgstr "%s KB"
+
+#. web
+msgid "%s of %s KB"
+msgstr "%s / %s KB"
+
+#. web
+msgid "Forward"
+msgstr "İleri"
+
+#. web
+msgid "Refresh"
+msgstr "Yenile"
+
+#. web
+msgid "Print"
+msgstr "Yazdır"
+
+#. web
+msgid "Open link in new window"
+msgstr "Bağlantıyı yeni pencerede aç"
+
+#. web
+msgid "Save link as"
+msgstr "Bağlantıyı farklı kaydet"
+
+#. web
+msgid "Copy link"
+msgstr "Bağlantıyı kopyala"
+
+#. web
+msgid "Save image as"
+msgstr "Görseli farklı kaydet"
+
+#. web
+msgid "Copy image"
+msgstr "Görseli kopyala"
+
+#. web
+msgid "Copy image link"
+msgstr "Görsel bağlantısını kopyala"
+
+#. web
+msgid "Save audio as"
+msgstr "Sesi farklı kaydet"
+
+#. web
+msgid "Save video as"
+msgstr "Videoyu farklı kaydet"
+
+#. web
+msgid "Undo"
+msgstr "Geri al"
+
+#. web
+msgid "Redo"
+msgstr "Yinele"
+
+#. web
+msgid "Cut"
+msgstr "Kes"
+
+#. web
+msgid "Copy"
+msgstr "Kopyala"
+
+#. web
+msgid "Paste"
+msgstr "Yapıştır"
+
+#. web
+msgid "Paste as plain text"
+msgstr "Düz metin olarak yapıştır"
+
+#. web
+msgid "Select all"
+msgstr "Tümünü seç"
+
+#. web
+msgid "Inspect"
+msgstr "İncele"
+
+#. web
+msgid "The page could not be printed."
+msgstr "Sayfa yazdırılamadı."
+
+#. web
+msgid "Browser Task Manager"
+msgstr "Tarayıcı Görev Yöneticisi"
+
+#. web
+msgid "Task"
+msgstr "Görev"
+
+#. web
+msgid "Process ID"
+msgstr "İşlem kimliği"
+
+#. web
+msgid "Browser"
+msgstr "Tarayıcı"
+
+#. web
+msgid "Page"
+msgstr "Sayfa"
+
+#. web
+msgid "Utility"
+msgstr "Yardımcı program"
+
+#. web
+msgid "Sandbox helper"
+msgstr "Korumalı alan yardımcısı"
+
+#. web
+msgid "Graphics"
+msgstr "Grafik"
+
+#. web
+msgid "Process"
+msgstr "İşlem"
+
+#. web
+msgid "Find"
+msgstr "Bul"
+
+#. web
+msgid "Leave this page? Changes you made may not be saved."
+msgstr "Bu sayfadan ayrılmak istiyor musunuz? Yaptığınız değişiklikler kaydedilmeyebilir."
+
+#. web
+msgid "OK"
+msgstr "Tamam"
+
+# A page that did not load (webengine/webview2.js)
+#. page
+msgid "This page can’t be reached"
+msgstr "Bu sayfaya ulaşılamıyor"
+
+#. page
+msgid "Its address could not be found."
+msgstr "Adresi bulunamadı."
+
+#. page
+msgid "There is no internet connection."
+msgstr "İnternet bağlantısı yok."
+
+#. page
+msgid "It refused the connection."
+msgstr "Bağlantıyı reddetti."
+
+#. page
+msgid "It took too long to answer."
+msgstr "Yanıt vermesi çok uzun sürdü."
+
+#. page
+msgid "Its certificate is not valid, so the connection isn’t private."
+msgstr "Sertifikası geçerli değil, bu yüzden bağlantı gizli değil."
+
+#. page
+msgid "Something went wrong while loading it."
+msgstr "Yüklenirken bir sorun oluştu."
+
+# Settings, the camera, messages and invitations of the system
+#. system
+msgid "Settings"
+msgstr "Ayarlar"
+
+#. system
+msgid "Accounts"
+msgstr "Hesaplar"
+
+#. system
+msgid "Camera"
+msgstr "Kamera"
+
+#. system
+msgid "Starting the camera…"
+msgstr "Kamera başlatılıyor…"
+
+#. system
+msgid "We can't find your camera.\nCheck that it's connected."
+msgstr "Kameranız bulunamadı.\nBağlı olduğundan emin olun."
+
+#. system
+msgid "Take photo"
+msgstr "Fotoğraf çek"
+
+#. system
+msgid "Close"
+msgstr "Kapat"
+
+#. system
+msgid "Game invitation"
+msgstr "Oyun daveti"
+
+#. system
+msgid "%s invites you to join their game.\n\nJoin?"
+msgstr "%s sizi oyununa davet ediyor.\n\nKatılmak ister misiniz?"
+
+#. system
+msgid "%s — Shutting down…"
+msgstr "%s — Kapatılıyor…"
+
+#. system
+msgid "Windows hasn't shut down yet.\n\nForce quit? What Windows hasn't saved is lost, and its disk may need checking the next time it starts."
+msgstr "Windows henüz kapanmadı.\n\nZorla kapatılsın mı? Windows'un kaydetmedikleri kaybolur ve bir sonraki başlatılışında diskinin denetlenmesi gerekebilir."
+
+#. system
+msgid "select a date"
+msgstr "tarih seçin"
+
+#. system
+msgid "Supported files"
+msgstr "Desteklenen dosyalar"
+
+#. system
+msgid "All files"
+msgstr "Tüm dosyalar"

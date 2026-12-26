@@ -8,6 +8,7 @@ const path = require('path');
 const { S_OK, S_FALSE, E_FAIL } = require('./wire.js');
 const sessions = require('./sessions.js');
 const uwpweb = require('./uwpweb.js');
+const texts = require('./texts.js');
 
 const X = {   // from the app
   FILTERS: 300, CDP: 301, CDP_LISTEN: 302, EVAL: 303, EVAL_RESULT: 304, FRAME_MESSAGE: 305, FRAME_HOST: 306, PRINT: 307, FAVICON: 308,
@@ -169,8 +170,8 @@ class Page extends uwpweb.Page {
   errorPage(c, text, code, url) {
     if (!(this.options & O.ERROR_PAGE)) return;
     const say = { '-105': 'Its address could not be found.', '-137': 'Its address could not be found.', '-106': 'There is no internet connection.', '-102': 'It refused the connection.', '-118': 'It took too long to answer.', '-7': 'It took too long to answer.' };
-    const body = { title: 'This page can\u2019t be reached', why: say[code] || (code <= -200 && code > -300 ? 'Its certificate is not valid, so the connection isn\u2019t private.' : 'Something went wrong while loading it.'), url: this.url(url), text };
-    c.mainFrame.executeJavaScript(`(b=>{document.documentElement.innerHTML='<head><style>body{font:16px Segoe UI,sans-serif;max-width:600px;margin:15vh auto;padding:0 24px;color:#333;background:#fff}h1{font-size:24px;font-weight:600}p{overflow-wrap:anywhere}small{color:#767676}</style></head><body><h1></h1><p></p><p></p><small></small></body>';const t=document.querySelectorAll('h1,p,small');[b.title,b.url,b.why,b.text].forEach((x,i)=>{t[i].textContent=x});document.title=b.title})(${JSON.stringify(body)})`).catch(() => {});
+    const body = { title: texts.text('This page can\u2019t be reached'), why: texts.text(say[code] || (code <= -200 && code > -300 ? 'Its certificate is not valid, so the connection isn\u2019t private.' : 'Something went wrong while loading it.')), rtl: texts.rtl, url: this.url(url), text };
+    c.mainFrame.executeJavaScript(`(b=>{document.documentElement.dir=b.rtl?'rtl':'ltr';document.documentElement.innerHTML='<head><style>body{font:16px Segoe UI,sans-serif;max-width:600px;margin:15vh auto;padding:0 24px;color:#333;background:#fff}h1{font-size:24px;font-weight:600}p{overflow-wrap:anywhere}small{color:#767676}</style></head><body><h1></h1><p></p><p></p><small></small></body>';const t=document.querySelectorAll('h1,p,small');[b.title,b.url,b.why,b.text].forEach((x,i)=>{t[i].textContent=x});document.title=b.title})(${JSON.stringify(body)})`).catch(() => {});
   }
 
   /* ---- new windows ---- */

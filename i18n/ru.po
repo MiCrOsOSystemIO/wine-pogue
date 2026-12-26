@@ -1,0 +1,568 @@
+# wine-pogue: its own texts in Russian.
+# Licence: LGPL-3.0-or-later.
+msgid ""
+msgstr ""
+"Language: ru\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+# The in-game menu, its keyboard and the achievement popup (programs/pogueoverlay)
+#. menu
+msgid "Resume"
+msgstr "Продолжить"
+
+#. menu
+msgid "Keyboard"
+msgstr "Клавиатура"
+
+#. menu
+msgid "Pause Game"
+msgstr "Ставить игру на паузу"
+
+#. menu, system
+msgid "On"
+msgstr "Вкл."
+
+#. menu, system
+msgid "Off"
+msgstr "Выкл."
+
+#. menu
+msgid "Save State"
+msgstr "Сохранить состояние"
+
+#. menu
+msgid "Load State"
+msgstr "Загрузить состояние"
+
+#. menu
+msgid "Muted"
+msgstr "Без звука"
+
+#. menu
+msgid "Volume"
+msgstr "Громкость"
+
+#. menu
+msgid "Screenshot"
+msgstr "Снимок экрана"
+
+#. menu
+msgid "%d unlocked"
+msgstr "Открыто: %d"
+
+#. menu
+msgid "Achievements"
+msgstr "Достижения"
+
+#. menu
+msgid "Quit Game"
+msgstr "Выйти из игры"
+
+#. menu
+msgid "Shutting down…"
+msgstr "Завершение работы…"
+
+#. menu
+msgid "Force Quit"
+msgstr "Завершить принудительно"
+
+#. menu, web, system
+msgid "Cancel"
+msgstr "Отмена"
+
+#. menu
+msgid "Louder"
+msgstr "Громче"
+
+#. menu
+msgid "Quieter"
+msgstr "Тише"
+
+#. menu
+msgid "Mute"
+msgstr "Выключить звук"
+
+#. menu
+msgid "Unmute"
+msgstr "Включить звук"
+
+#. menu, web
+msgid "Back"
+msgstr "Назад"
+
+#. menu
+msgid "None unlocked yet"
+msgstr "Пока ничего не открыто"
+
+#. menu
+msgid "Achievement %s"
+msgstr "Достижение %s"
+
+#. menu
+msgid "Slot %d"
+msgstr "Слот %d"
+
+#. menu
+msgid "Empty"
+msgstr "Пусто"
+
+#. menu
+msgid "Couldn't save to slot %d"
+msgstr "Не удалось сохранить в слот %d"
+
+#. menu
+msgid "Saving to slot %d…"
+msgstr "Сохранение в слот %d…"
+
+#. menu
+msgid "Saved to slot %d"
+msgstr "Сохранено в слот %d"
+
+#. menu
+msgid "Couldn't load slot %d"
+msgstr "Не удалось загрузить слот %d"
+
+#. menu
+msgid "Screenshot saved"
+msgstr "Снимок экрана сохранён"
+
+#. menu
+msgid "Couldn't take a screenshot"
+msgstr "Не удалось сделать снимок экрана"
+
+#. menu
+msgid "Controller disconnected"
+msgstr "Контроллер отключён"
+
+#. menu
+msgid "Shut Windows down?"
+msgstr "Завершить работу Windows?"
+
+#. menu
+msgid "Quit? What isn't saved is lost"
+msgstr "Выйти? Всё несохранённое будет потеряно"
+
+#. menu
+msgid "Windows hasn't shut down. Force quit? What it hasn't saved is lost"
+msgstr "Windows не завершила работу. Завершить принудительно? Всё, что она не сохранила, пропадёт"
+
+#. menu
+msgid "Typed in as you go"
+msgstr "Вводится сразу"
+
+#. menu
+msgid "Typed in when you choose Done"
+msgstr "Вводится, когда вы выберете «Готово»"
+
+#. menu
+msgid "Volume: muted"
+msgstr "Громкость: без звука"
+
+#. menu
+msgid "Volume: %d%%"
+msgstr "Громкость: %d %%"
+
+#. menu
+msgid "%d%%"
+msgstr "%d %%"
+
+#. menu
+msgid "Achievements %d–%d of %d"
+msgstr "Достижения %d–%d из %d"
+
+#. menu
+msgid "Paused"
+msgstr "Пауза"
+
+#. menu
+msgid "Pausing…"
+msgstr "Приостановка…"
+
+#. menu
+msgid "Still running"
+msgstr "Игра продолжается"
+
+#. menu
+msgid "Shift"
+msgstr "Shift"
+
+#. menu
+msgid "Done"
+msgstr "Готово"
+
+#. menu
+msgid "Space"
+msgstr "Пробел"
+
+#. menu
+msgid "Del"
+msgstr "Удал."
+
+#. menu
+msgid "Enter"
+msgstr "Enter"
+
+#. menu
+msgid "Select"
+msgstr "Выбрать"
+
+#. menu
+msgid "Move"
+msgstr "Переместиться"
+
+#. menu
+msgid "Key"
+msgstr "Клавиша"
+
+#. menu
+msgid "Delete"
+msgstr "Удалить"
+
+#. menu
+msgid "Achievement unlocked"
+msgstr "Достижение открыто"
+
+#. menu
+msgid "Player"
+msgstr "Игрок"
+
+#. menu
+msgid "Run Windows software from every era"
+msgstr "Программы Windows всех времён"
+
+# Web pages in apps: questions, the page menu and small windows (dlls/embeddedbrowserwebview, dlls/uwpweb)
+#. web
+msgid "Permission"
+msgstr "Разрешение"
+
+#. web
+msgid "%s wants to do something only you can allow."
+msgstr "%s хочет сделать то, что можете разрешить только вы."
+
+#. web
+msgid "%s wants to use your microphone."
+msgstr "%s хочет использовать ваш микрофон."
+
+#. web
+msgid "%s wants to use your camera."
+msgstr "%s хочет использовать вашу камеру."
+
+#. web
+msgid "%s wants to know your location."
+msgstr "%s хочет узнать ваше местоположение."
+
+#. web
+msgid "%s wants to show notifications."
+msgstr "%s хочет показывать уведомления."
+
+#. web
+msgid "%s wants to use your motion or light sensors."
+msgstr "%s хочет использовать датчики движения или освещённости."
+
+#. web
+msgid "%s wants to see text and images you copied."
+msgstr "%s хочет видеть скопированные вами текст и изображения."
+
+#. web
+msgid "%s wants to download several files."
+msgstr "%s хочет скачать несколько файлов."
+
+#. web
+msgid "%s wants to change files on your computer."
+msgstr "%s хочет изменять файлы на вашем компьютере."
+
+#. web
+msgid "%s wants to play sound by itself."
+msgstr "%s хочет сам воспроизводить звук."
+
+#. web
+msgid "%s wants to use the fonts on your computer."
+msgstr "%s хочет использовать шрифты на вашем компьютере."
+
+#. web
+msgid "%s wants to control your MIDI devices."
+msgstr "%s хочет управлять вашими MIDI-устройствами."
+
+#. web
+msgid "%s wants to manage windows on all your displays."
+msgstr "%s хочет управлять окнами на всех ваших экранах."
+
+#. web
+msgid "Allow it?"
+msgstr "Разрешить?"
+
+#. web
+msgid "Certificate"
+msgstr "Сертификат"
+
+#. web
+msgid "%s asks who you are."
+msgstr "%s спрашивает, кто вы."
+
+#. web
+msgid "Use this certificate?"
+msgstr "Использовать этот сертификат?"
+
+#. web
+msgid "Issued by %s"
+msgstr "Кем выдан: %s"
+
+#. web
+msgid "%s is trying to open another program:"
+msgstr "%s пытается открыть другую программу:"
+
+#. web
+msgid "Open it?"
+msgstr "Открыть?"
+
+#. web
+msgid "A web page"
+msgstr "Веб-страница"
+
+#. web
+msgid "Open a program"
+msgstr "Открыть программу"
+
+#. web
+msgid "Downloads"
+msgstr "Загрузки"
+
+#. web
+msgid "Nothing was downloaded yet."
+msgstr "Пока ничего не скачано."
+
+#. web
+msgid "downloading"
+msgstr "скачивается"
+
+#. web
+msgid "stopped"
+msgstr "остановлено"
+
+#. web
+msgid "done"
+msgstr "готово"
+
+#. web
+msgid "%s KB"
+msgstr "%s КБ"
+
+#. web
+msgid "%s of %s KB"
+msgstr "%s из %s КБ"
+
+#. web
+msgid "Forward"
+msgstr "Вперёд"
+
+#. web
+msgid "Refresh"
+msgstr "Обновить"
+
+#. web
+msgid "Print"
+msgstr "Печать"
+
+#. web
+msgid "Open link in new window"
+msgstr "Открыть ссылку в новом окне"
+
+#. web
+msgid "Save link as"
+msgstr "Сохранить ссылку как"
+
+#. web
+msgid "Copy link"
+msgstr "Копировать ссылку"
+
+#. web
+msgid "Save image as"
+msgstr "Сохранить изображение как"
+
+#. web
+msgid "Copy image"
+msgstr "Копировать изображение"
+
+#. web
+msgid "Copy image link"
+msgstr "Копировать ссылку на изображение"
+
+#. web
+msgid "Save audio as"
+msgstr "Сохранить аудио как"
+
+#. web
+msgid "Save video as"
+msgstr "Сохранить видео как"
+
+#. web
+msgid "Undo"
+msgstr "Отменить"
+
+#. web
+msgid "Redo"
+msgstr "Повторить"
+
+#. web
+msgid "Cut"
+msgstr "Вырезать"
+
+#. web
+msgid "Copy"
+msgstr "Копировать"
+
+#. web
+msgid "Paste"
+msgstr "Вставить"
+
+#. web
+msgid "Paste as plain text"
+msgstr "Вставить как обычный текст"
+
+#. web
+msgid "Select all"
+msgstr "Выделить всё"
+
+#. web
+msgid "Inspect"
+msgstr "Исследовать"
+
+#. web
+msgid "The page could not be printed."
+msgstr "Не удалось напечатать страницу."
+
+#. web
+msgid "Browser Task Manager"
+msgstr "Диспетчер задач браузера"
+
+#. web
+msgid "Task"
+msgstr "Задача"
+
+#. web
+msgid "Process ID"
+msgstr "ID процесса"
+
+#. web
+msgid "Browser"
+msgstr "Браузер"
+
+#. web
+msgid "Page"
+msgstr "Страница"
+
+#. web
+msgid "Utility"
+msgstr "Служебный процесс"
+
+#. web
+msgid "Sandbox helper"
+msgstr "Помощник песочницы"
+
+#. web
+msgid "Graphics"
+msgstr "Графика"
+
+#. web
+msgid "Process"
+msgstr "Процесс"
+
+#. web
+msgid "Find"
+msgstr "Найти"
+
+#. web
+msgid "Leave this page? Changes you made may not be saved."
+msgstr "Покинуть эту страницу? Изменения могут не сохраниться."
+
+#. web
+msgid "OK"
+msgstr "OK"
+
+# A page that did not load (webengine/webview2.js)
+#. page
+msgid "This page can’t be reached"
+msgstr "Не удаётся открыть эту страницу"
+
+#. page
+msgid "Its address could not be found."
+msgstr "Не удалось найти её адрес."
+
+#. page
+msgid "There is no internet connection."
+msgstr "Нет подключения к интернету."
+
+#. page
+msgid "It refused the connection."
+msgstr "В подключении отказано."
+
+#. page
+msgid "It took too long to answer."
+msgstr "Ответа пришлось ждать слишком долго."
+
+#. page
+msgid "Its certificate is not valid, so the connection isn’t private."
+msgstr "Сертификат недействителен, поэтому подключение не защищено."
+
+#. page
+msgid "Something went wrong while loading it."
+msgstr "При загрузке что-то пошло не так."
+
+# Settings, the camera, messages and invitations of the system
+#. system
+msgid "Settings"
+msgstr "Настройки"
+
+#. system
+msgid "Accounts"
+msgstr "Учётные записи"
+
+#. system
+msgid "Camera"
+msgstr "Камера"
+
+#. system
+msgid "Starting the camera…"
+msgstr "Запуск камеры…"
+
+#. system
+msgid "We can't find your camera.\nCheck that it's connected."
+msgstr "Не удалось найти камеру.\nПроверьте, подключена ли она."
+
+#. system
+msgid "Take photo"
+msgstr "Сделать фото"
+
+#. system
+msgid "Close"
+msgstr "Закрыть"
+
+#. system
+msgid "Game invitation"
+msgstr "Приглашение в игру"
+
+#. system
+msgid "%s invites you to join their game.\n\nJoin?"
+msgstr "%s приглашает вас в свою игру.\n\nПрисоединиться?"
+
+#. system
+msgid "%s — Shutting down…"
+msgstr "%s — Завершение работы…"
+
+#. system
+msgid "Windows hasn't shut down yet.\n\nForce quit? What Windows hasn't saved is lost, and its disk may need checking the next time it starts."
+msgstr "Windows ещё не завершила работу.\n\nЗавершить принудительно? Всё, что Windows не сохранила, пропадёт, а при следующем запуске может потребоваться проверка её диска."
+
+#. system
+msgid "select a date"
+msgstr "выберите дату"
+
+#. system
+msgid "Supported files"
+msgstr "Поддерживаемые файлы"
+
+#. system
+msgid "All files"
+msgstr "Все файлы"

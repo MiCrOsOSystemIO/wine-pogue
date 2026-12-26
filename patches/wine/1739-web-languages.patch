@@ -1,0 +1,295 @@
+Subject: embeddedbrowserwebview, uwpweb: questions, menus and windows of web pages in the player's language
+
+diff --git a/dlls/embeddedbrowserwebview/events.c b/dlls/embeddedbrowserwebview/events.c
+--- a/dlls/embeddedbrowserwebview/events.c
++++ b/dlls/embeddedbrowserwebview/events.c
+@@ -22,6 +22,8 @@
+ #include "commdlg.h"
+ #include "shellapi.h"
+ #include "shlwapi.h"
++#define POGUE_TEXT_WEB
++#include "wine/poguetext.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(webview2);
+ 
+@@ -683,9 +685,19 @@
+ {
+     static const WCHAR *const names[] =
+     {
+-        L"do something only you can allow", L"use your microphone", L"use your camera", L"know your location", L"show notifications",
+-        L"use your motion or light sensors", L"see text and images you copied", L"download several files", L"change files on your computer",
+-        L"play sound by itself", L"use the fonts on your computer", L"control your MIDI devices", L"manage windows on all your displays",
++        L"%s wants to do something only you can allow.",
++        L"%s wants to use your microphone.",
++        L"%s wants to use your camera.",
++        L"%s wants to know your location.",
++        L"%s wants to show notifications.",
++        L"%s wants to use your motion or light sensors.",
++        L"%s wants to see text and images you copied.",
++        L"%s wants to download several files.",
++        L"%s wants to change files on your computer.",
++        L"%s wants to play sound by itself.",
++        L"%s wants to use the fonts on your computer.",
++        L"%s wants to control your MIDI devices.",
++        L"%s wants to manage windows on all your displays.",
+     };
+     struct permission *args = (struct permission *)a;
+     struct webengine_writer w = { 0 };
+@@ -694,9 +706,13 @@
+     if (args->state == COREWEBVIEW2_PERMISSION_STATE_DEFAULT && a->view->web)
+     {
+         /* the user decides, as in a browser */
+-        swprintf( text, ARRAY_SIZE(text), L"%.500s wants to %s.\n\nAllow it?", args->uri,
+-                  args->kind < ARRAY_SIZE(names) ? names[args->kind] : names[0] );
+-        args->state = MessageBoxW( owner_of( a->view ), text, L"Permission", MB_YESNO | MB_ICONQUESTION ) == IDYES
++        WCHAR who[501];
++
++        lstrcpynW( who, args->uri, ARRAY_SIZE(who) );
++        swprintf( text, ARRAY_SIZE(text), pogue_text( args->kind < ARRAY_SIZE(names) ? names[args->kind] : names[0] ), who );
++        wcscat( text, L"\n\n" );
++        wcscat( text, pogue_text( L"Allow it?" ) );
++        args->state = MessageBoxW( owner_of( a->view ), text, pogue_text( L"Permission" ), MB_YESNO | MB_ICONQUESTION | pogue_box_flags() ) == IDYES
+                       ? COREWEBVIEW2_PERMISSION_STATE_ALLOW : COREWEBVIEW2_PERMISSION_STATE_DENY;
+     }
+     webengine_put_u32( &w, args->state );
+@@ -1015,9 +1031,14 @@
+         for (i = 0; i < args->certificates->count && a->view->web; i++)
+         {
+             struct certificate *certificate = args->certificates->items[i];
+-            swprintf( text, ARRAY_SIZE(text), L"%.200s asks who you are.\n\nUse this certificate?\n%.300s\nIssued by %.300s", args->host,
+-                      certificate->subject, certificate->issuer );
+-            answer = MessageBoxW( owner_of( a->view ), text, L"Certificate", MB_YESNOCANCEL | MB_ICONQUESTION );
++            WCHAR who[201], issuer[301], first[400], last[400];
++
++            lstrcpynW( who, args->host, ARRAY_SIZE(who) );
++            lstrcpynW( issuer, certificate->issuer, ARRAY_SIZE(issuer) );
++            swprintf( first, ARRAY_SIZE(first), pogue_text( L"%s asks who you are." ), who );
++            swprintf( last, ARRAY_SIZE(last), pogue_text( L"Issued by %s" ), issuer );
++            swprintf( text, ARRAY_SIZE(text), L"%s\n\n%s\n%.300s\n%s", first, pogue_text( L"Use this certificate?" ), certificate->subject, last );
++            answer = MessageBoxW( owner_of( a->view ), text, pogue_text( L"Certificate" ), MB_YESNOCANCEL | MB_ICONQUESTION | pogue_box_flags() );
+             if (answer == IDYES) replace( &args->selected, certificate );
+             if (answer != IDNO) break;
+         }
+@@ -1302,13 +1323,14 @@
+ static void external_complete( struct args *a )
+ {
+     struct external *args = (struct external *)a;
+-    WCHAR text[1024];
++    WCHAR text[1024], who[201], first[400];
+ 
+     view_reply( a->view, a->id, S_OK, NULL );
+     if (args->cancel || !a->view->web || !args->uri) return;
+-    swprintf( text, ARRAY_SIZE(text), L"%.200s is trying to open another program:\n\n%.600s\n\nOpen it?",
+-              args->origin && *args->origin ? args->origin : L"A web page", args->uri );
+-    if (MessageBoxW( owner_of( a->view ), text, L"Open a program", MB_YESNO | MB_ICONQUESTION ) == IDYES)
++    lstrcpynW( who, args->origin && *args->origin ? args->origin : pogue_text( L"A web page" ), ARRAY_SIZE(who) );
++    swprintf( first, ARRAY_SIZE(first), pogue_text( L"%s is trying to open another program:" ), who );
++    swprintf( text, ARRAY_SIZE(text), L"%s\n\n%.550s\n\n%s", first, args->uri, pogue_text( L"Open it?" ) );
++    if (MessageBoxW( owner_of( a->view ), text, pogue_text( L"Open a program" ), MB_YESNO | MB_ICONQUESTION | pogue_box_flags() ) == IDYES)
+         ShellExecuteW( owner_of( a->view ), L"open", args->uri, NULL, NULL, SW_SHOWNORMAL );
+ }
+ 
+@@ -1438,6 +1460,11 @@
+ static const struct class download_starting_class = { "download_starting", download_starting_iids, download_starting_destroy };
+ 
+ /* the window that lists them, brought up to date */
++static const WCHAR *page_direction(void)
++{
++    return pogue_get_language() == POGUE_AR ? L" dir=rtl" : L"";
++}
++
+ static void append_html( WCHAR *html, size_t size, const WCHAR *text )
+ {
+     WCHAR *p = html + wcslen( html ), *end = html + size - 8;
+@@ -1455,24 +1482,30 @@
+     static const WCHAR *const states[] = { L"downloading", L"stopped", L"done" };
+     static const size_t size = 16384;
+     struct download *download;
+-    WCHAR *html, line[128];
++    WCHAR *html, line[256], got[32], all[32];
+ 
+     if (!view->list_popup || !view->list_popup->view->web || !(html = malloc( size * sizeof(WCHAR) ))) return;
+-    wcscpy( html, L"<meta charset=utf-8><title>Downloads</title><style>body{font:14px Segoe UI,sans-serif;margin:16px}"
+-                  L"p{margin:0 0 12px;overflow-wrap:anywhere}small{color:#666}</style>" );
+-    if (list_empty( &view->downloads )) wcscat( html, L"<p>Nothing was downloaded yet." );
++    swprintf( html, size, L"<html%s><meta charset=utf-8><title>%s</title><style>body{font:14px Segoe UI,sans-serif;margin:16px}"
++              L"p{margin:0 0 12px;overflow-wrap:anywhere}small{color:#666}</style>", page_direction(), pogue_text( L"Downloads" ) );
++    if (list_empty( &view->downloads ))
++    {
++        wcscat( html, L"<p>" );
++        wcscat( html, pogue_text( L"Nothing was downloaded yet." ) );
++    }
+     LIST_FOR_EACH_ENTRY( download, &view->downloads, struct download, entry )
+     {
+         if (wcslen( html ) > size - 1200) break;
+         wcscat( html, L"<p>" );
+         append_html( html, size, PathFindFileNameW( download->path ) );
+-        swprintf( line, ARRAY_SIZE(line), L"<br><small>%s, %I64d KB", states[download->state], download->received / 1024 );
++        swprintf( line, ARRAY_SIZE(line), L"<br><small>%s%s ", pogue_text( states[download->state] ),
++                  pogue_get_language() == POGUE_AR ? L"\x060c" : L"," );
+         wcscat( html, line );
++        swprintf( got, ARRAY_SIZE(got), L"%I64d", download->received / 1024 );
++        swprintf( all, ARRAY_SIZE(all), L"%I64d", download->total / 1024 );
+         if (download->state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS && download->total > 0)
+-        {
+-            swprintf( line, ARRAY_SIZE(line), L" of %I64d KB", download->total / 1024 );
+-            wcscat( html, line );
+-        }
++            swprintf( line, ARRAY_SIZE(line), pogue_text( L"%s of %s KB" ), got, all );
++        else swprintf( line, ARRAY_SIZE(line), pogue_text( L"%s KB" ), got );
++        wcscat( html, line );
+         wcscat( html, L"</small>" );
+     }
+     uwpweb_navigate_to_string( view->list_popup->view->web, html );
+@@ -1488,7 +1521,7 @@
+     if (view->download_dialog == !!open) return S_OK;
+     if (open)
+     {
+-        if (FAILED(hr = open_popup( view, &rect, L"Downloads", &view->list_popup ))) return hr;
++        if (FAILED(hr = open_popup( view, &rect, pogue_text( L"Downloads" ), &view->list_popup ))) return hr;
+         addref( view->list_popup );
+         view->list_popup->view->list_of = addref( view );
+         list_downloads( view );
+@@ -1850,7 +1883,7 @@
+ static void add_item( struct menu *args, const WCHAR *name, const WCHAR *label, const WCHAR *shortcut, BOOL enabled )
+ {
+     ICoreWebView2ContextMenuItem *item;
+-    if (SUCCEEDED(menu_item_create( name, label, shortcut, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, enabled, NULL, FALSE, &item )))
++    if (SUCCEEDED(menu_item_create( name, pogue_text( label ), shortcut, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, enabled, NULL, FALSE, &item )))
+         collection_add( args->items, item );
+ }
+ 
+@@ -2186,7 +2219,8 @@
+     COREWEBVIEW2_PRINT_STATUS result = COREWEBVIEW2_PRINT_STATUS_OTHER_ERROR;
+ 
+     if (status == S_OK) result = webengine_get_u32( r );
+-    if (result && !handler && view->web) MessageBoxW( owner_of( view ), L"The page could not be printed.", L"Print", MB_OK | MB_ICONWARNING );
++    if (result && !handler && view->web) MessageBoxW( owner_of( view ), pogue_text( L"The page could not be printed." ),
++                                                         pogue_text( L"Print" ), MB_OK | MB_ICONWARNING | pogue_box_flags() );
+     invoke_int( handler, status, result );
+ }
+ 
+diff --git a/dlls/embeddedbrowserwebview/find.c b/dlls/embeddedbrowserwebview/find.c
+--- a/dlls/embeddedbrowserwebview/find.c
++++ b/dlls/embeddedbrowserwebview/find.c
+@@ -19,6 +19,8 @@
+ #include "private.h"
+ #include "wingdi.h"
+ #include "wine/debug.h"
++#define POGUE_TEXT_WEB
++#include "wine/poguetext.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(webview2);
+ 
+@@ -144,7 +146,7 @@
+     cy = MulDiv( 38, dpi, 96 );
+     rect = controller->bounds;
+     MapWindowPoints( controller->parent, NULL, (POINT *)&rect, 2 );
+-    if (!(view->find_bar = CreateWindowExW( WS_EX_TOOLWINDOW, name, L"Find", WS_POPUP | WS_BORDER | WS_CLIPCHILDREN,
++    if (!(view->find_bar = CreateWindowExW( WS_EX_TOOLWINDOW, name, pogue_text( L"Find" ), WS_POPUP | WS_BORDER | WS_CLIPCHILDREN,
+                                             max( rect.left, rect.right - cx - MulDiv( 16, dpi, 96 ) ), rect.top, cx, cy, root, NULL, NULL, NULL ))) return;
+     SetWindowLongPtrW( view->find_bar, GWLP_USERDATA, (LONG_PTR)addref( view ) );
+     edit = add( view->find_bar, L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, ID_TEXT, 6, 190, dpi );
+diff --git a/dlls/embeddedbrowserwebview/view.c b/dlls/embeddedbrowserwebview/view.c
+--- a/dlls/embeddedbrowserwebview/view.c
++++ b/dlls/embeddedbrowserwebview/view.c
+@@ -20,6 +20,8 @@
+ 
+ #include "private.h"
+ #include "shlobj.h"
++#define POGUE_TEXT_WEB
++#include "wine/poguetext.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(webview2);
+ 
+@@ -876,25 +878,28 @@
+     ICoreWebView2ProcessInfo *info;
+     struct controller *controller;
+     COREWEBVIEW2_PROCESS_KIND kind;
+-    WCHAR html[8192] = L"<title>Browser Task Manager</title><style>body{font:14px Segoe UI,sans-serif;margin:16px}"
+-                       L"td,th{text-align:left;padding:4px 24px 4px 0}</style><table><tr><th>Task<th>Process ID";
++    const WCHAR *title = pogue_text( L"Browser Task Manager" );
++    WCHAR html[8192];
+     UINT32 count = 0, i;
+     INT32 pid;
+     HRESULT hr;
+ 
+     if (!view->web) return RO_E_CLOSED;
+     if (FAILED(hr = process_infos( view->env, &infos, NULL ))) return hr;
++    swprintf( html, ARRAY_SIZE(html), L"<html%s><title>%s</title><style>body{font:14px Segoe UI,sans-serif;margin:16px}"
++              L"td,th{text-align:start;padding:4px 0;padding-inline-end:24px}</style><table><tr><th>%s<th>%s",
++              pogue_get_language() == POGUE_AR ? L" dir=rtl" : L"", title, pogue_text( L"Task" ), pogue_text( L"Process ID" ) );
+     ICoreWebView2ProcessInfoCollection_get_Count( infos, &count );
+     for (i = 0; i < count && wcslen( html ) < ARRAY_SIZE(html) - 100; i++)
+     {
+         if (FAILED(ICoreWebView2ProcessInfoCollection_GetValueAtIndex( infos, i, &info ))) break;
+         ICoreWebView2ProcessInfo_get_Kind( info, &kind );
+         ICoreWebView2ProcessInfo_get_ProcessId( info, &pid );
+-        swprintf( html + wcslen( html ), 100, L"<tr><td>%s<td>%d", kind < ARRAY_SIZE(kinds) ? kinds[kind] : L"Process", pid );
++        swprintf( html + wcslen( html ), 100, L"<tr><td>%s<td>%d", pogue_text( kind < ARRAY_SIZE(kinds) ? kinds[kind] : L"Process" ), pid );
+         ICoreWebView2ProcessInfo_Release( info );
+     }
+     ICoreWebView2ProcessInfoCollection_Release( infos );
+-    if (FAILED(hr = open_popup( view, &rect, L"Browser Task Manager", &controller ))) return hr;
++    if (FAILED(hr = open_popup( view, &rect, title, &controller ))) return hr;
+     return uwpweb_navigate_to_string( controller->view->web, html );
+ }
+ 
+diff --git a/dlls/uwpweb/engine.c b/dlls/uwpweb/engine.c
+--- a/dlls/uwpweb/engine.c
++++ b/dlls/uwpweb/engine.c
+@@ -47,6 +47,8 @@
+ #include "wine/debug.h"
+ #include "wine/webengine.h"
+ #include "wine/uwpweb.h"
++#define POGUE_TEXT_WEB
++#include "wine/poguetext.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(uwpweb);
+ 
+@@ -980,8 +982,8 @@
+     p += 13;
+     p = add_item( p, SS_LEFT | SS_NOPREFIX, 8, 8, 204, 30, 100, 0x82, L"" );
+     p = add_item( p, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 8, 40, 204, 14, 101, 0x81, L"" );
+-    p = add_item( p, BS_DEFPUSHBUTTON | WS_TABSTOP, 106, 62, 50, 14, IDOK, 0x80, L"OK" );
+-    add_item( p, BS_PUSHBUTTON | WS_TABSTOP, 162, 62, 50, 14, IDCANCEL, 0x80, L"Cancel" );
++    p = add_item( p, BS_DEFPUSHBUTTON | WS_TABSTOP, 106, 62, 50, 14, IDOK, 0x80, pogue_text( L"OK" ) );
++    add_item( p, BS_PUSHBUTTON | WS_TABSTOP, 162, 62, 50, 14, IDCANCEL, 0x80, pogue_text( L"Cancel" ) );
+     return DialogBoxIndirectParamW( instance, dlg, owner, prompt_proc, (LPARAM)text ) == IDOK;
+ }
+ 
+@@ -1006,7 +1008,8 @@
+             value = p.value;
+         }
+         else if (args.kind == UWPWEB_BEFOREUNLOAD)
+-            args.success = MessageBoxW( dialog_owner( web ), L"Leave this page? Changes you made may not be saved.", title, MB_OKCANCEL | MB_ICONQUESTION ) == IDOK;
++            args.success = MessageBoxW( dialog_owner( web ), pogue_text( L"Leave this page? Changes you made may not be saved." ), title,
++                                        MB_OKCANCEL | MB_ICONQUESTION | pogue_box_flags() ) == IDOK;
+         else if (args.kind == UWPWEB_CONFIRM) args.success = MessageBoxW( dialog_owner( web ), text, title, MB_OKCANCEL ) == IDOK;
+         else MessageBoxW( dialog_owner( web ), text, title, MB_OK );
+     }
+@@ -2089,18 +2092,18 @@
+ {
+     static const struct { UINT flag; const WCHAR *text; const WCHAR *command; } items[] =
+     {
+-        { UWPWEB_MENU_CUT, L"Cu&t", L"cut" }, { UWPWEB_MENU_COPY, L"&Copy", L"copy" }, { UWPWEB_MENU_PASTE, L"&Paste", L"paste" },
+-        { UWPWEB_MENU_SELECT_ALL, L"Select &all", L"selectAll" },
++        { UWPWEB_MENU_CUT, L"Cut", L"cut" }, { UWPWEB_MENU_COPY, L"Copy", L"copy" }, { UWPWEB_MENU_PASTE, L"Paste", L"paste" },
++        { UWPWEB_MENU_SELECT_ALL, L"Select all", L"selectAll" },
+     };
+     HMENU menu = CreatePopupMenu();
+     POINT pt = { x, y };
+     UINT i, choice;
+ 
+-    AppendMenuW( menu, web->can_back ? MF_STRING : MF_GRAYED, 10, L"&Back" );
+-    AppendMenuW( menu, web->can_forward ? MF_STRING : MF_GRAYED, 11, L"&Forward" );
+-    AppendMenuW( menu, MF_STRING, 12, L"&Refresh" );
++    AppendMenuW( menu, web->can_back ? MF_STRING : MF_GRAYED, 10, pogue_text( L"Back" ) );
++    AppendMenuW( menu, web->can_forward ? MF_STRING : MF_GRAYED, 11, pogue_text( L"Forward" ) );
++    AppendMenuW( menu, MF_STRING, 12, pogue_text( L"Refresh" ) );
+     AppendMenuW( menu, MF_SEPARATOR, 0, NULL );
+-    for (i = 0; i < ARRAY_SIZE(items); i++) AppendMenuW( menu, flags & items[i].flag ? MF_STRING : MF_GRAYED, i + 1, items[i].text );
++    for (i = 0; i < ARRAY_SIZE(items); i++) AppendMenuW( menu, flags & items[i].flag ? MF_STRING : MF_GRAYED, i + 1, pogue_text( items[i].text ) );
+     ClientToScreen( web->hwnd, &pt );
+     choice = TrackPopupMenu( menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, pt.x, pt.y, 0, web->hwnd, NULL );
+     DestroyMenu( menu );

@@ -1,0 +1,568 @@
+# wine-pogue: its own texts in Pirate English.
+# Licence: LGPL-3.0-or-later.
+msgid ""
+msgstr ""
+"Language: en-x-pirate\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+# The in-game menu, its keyboard and the achievement popup (programs/pogueoverlay)
+#. menu
+msgid "Resume"
+msgstr "Back to the Game"
+
+#. menu
+msgid "Keyboard"
+msgstr "Keyboard"
+
+#. menu
+msgid "Pause Game"
+msgstr "Pause the Game"
+
+#. menu, system
+msgid "On"
+msgstr "Aye"
+
+#. menu, system
+msgid "Off"
+msgstr "Nay"
+
+#. menu
+msgid "Save State"
+msgstr "Stow This Moment"
+
+#. menu
+msgid "Load State"
+msgstr "Haul Back a Moment"
+
+#. menu
+msgid "Muted"
+msgstr "Silent as the deep"
+
+#. menu
+msgid "Volume"
+msgstr "Volume"
+
+#. menu
+msgid "Screenshot"
+msgstr "Paint the Scene"
+
+#. menu
+msgid "%d unlocked"
+msgstr "%d plundered"
+
+#. menu
+msgid "Achievements"
+msgstr "Achievements"
+
+#. menu
+msgid "Quit Game"
+msgstr "Abandon Ship"
+
+#. menu
+msgid "Shutting down…"
+msgstr "Shuttin' down…"
+
+#. menu
+msgid "Force Quit"
+msgstr "Force Quit"
+
+#. menu, web, system
+msgid "Cancel"
+msgstr "Belay that"
+
+#. menu
+msgid "Louder"
+msgstr "Louder"
+
+#. menu
+msgid "Quieter"
+msgstr "Quieter"
+
+#. menu
+msgid "Mute"
+msgstr "Hush"
+
+#. menu
+msgid "Unmute"
+msgstr "Unhush"
+
+#. menu, web
+msgid "Back"
+msgstr "Back"
+
+#. menu
+msgid "None unlocked yet"
+msgstr "None plundered yet"
+
+#. menu
+msgid "Achievement %s"
+msgstr "Achievement %s"
+
+#. menu
+msgid "Slot %d"
+msgstr "Chest %d"
+
+#. menu
+msgid "Empty"
+msgstr "Empty"
+
+#. menu
+msgid "Couldn't save to slot %d"
+msgstr "Blimey, couldn't stow in chest %d"
+
+#. menu
+msgid "Saving to slot %d…"
+msgstr "Stowin' in chest %d…"
+
+#. menu
+msgid "Saved to slot %d"
+msgstr "Stowed in chest %d"
+
+#. menu
+msgid "Couldn't load slot %d"
+msgstr "Blimey, couldn't haul back chest %d"
+
+#. menu
+msgid "Screenshot saved"
+msgstr "The scene be painted"
+
+#. menu
+msgid "Couldn't take a screenshot"
+msgstr "Blimey, couldn't paint the scene"
+
+#. menu
+msgid "Controller disconnected"
+msgstr "Lost contact with yer controller"
+
+#. menu
+msgid "Shut Windows down?"
+msgstr "Shut Windows down?"
+
+#. menu
+msgid "Quit? What isn't saved is lost"
+msgstr "Abandon ship? What ain't saved be lost"
+
+#. menu
+msgid "Windows hasn't shut down. Force quit? What it hasn't saved is lost"
+msgstr "Windows ain't shut down. Force quit? What it ain't saved goes to the deep"
+
+#. menu
+msgid "Typed in as you go"
+msgstr "Typed in as ye go"
+
+#. menu
+msgid "Typed in when you choose Done"
+msgstr "Typed in when ye pick Done, aye"
+
+#. menu
+msgid "Volume: muted"
+msgstr "Volume: silent as the deep"
+
+#. menu
+msgid "Volume: %d%%"
+msgstr "Volume: %d%%"
+
+#. menu
+msgid "%d%%"
+msgstr "%d%%"
+
+#. menu
+msgid "Achievements %d–%d of %d"
+msgstr "Achievements %d–%d o' %d"
+
+#. menu
+msgid "Paused"
+msgstr "Paused at anchor"
+
+#. menu
+msgid "Pausing…"
+msgstr "Droppin' anchor…"
+
+#. menu
+msgid "Still running"
+msgstr "Still under sail"
+
+#. menu
+msgid "Shift"
+msgstr "Shift"
+
+#. menu
+msgid "Done"
+msgstr "Done, aye"
+
+#. menu
+msgid "Space"
+msgstr "Space"
+
+#. menu
+msgid "Del"
+msgstr "Del"
+
+#. menu
+msgid "Enter"
+msgstr "Enter"
+
+#. menu
+msgid "Select"
+msgstr "Pick"
+
+#. menu
+msgid "Move"
+msgstr "Move"
+
+#. menu
+msgid "Key"
+msgstr "Key"
+
+#. menu
+msgid "Delete"
+msgstr "Delete"
+
+#. menu
+msgid "Achievement unlocked"
+msgstr "Achievement plundered"
+
+#. menu
+msgid "Player"
+msgstr "Player"
+
+#. menu
+msgid "Run Windows software from every era"
+msgstr "Run Windows software from every era"
+
+# Web pages in apps: questions, the page menu and small windows (dlls/embeddedbrowserwebview, dlls/uwpweb)
+#. web
+msgid "Permission"
+msgstr "Permission"
+
+#. web
+msgid "%s wants to do something only you can allow."
+msgstr "%s wants to do somethin' only ye can allow."
+
+#. web
+msgid "%s wants to use your microphone."
+msgstr "%s wants to use yer microphone."
+
+#. web
+msgid "%s wants to use your camera."
+msgstr "%s wants to use yer camera."
+
+#. web
+msgid "%s wants to know your location."
+msgstr "%s wants to know where ye be."
+
+#. web
+msgid "%s wants to show notifications."
+msgstr "%s wants to show notices."
+
+#. web
+msgid "%s wants to use your motion or light sensors."
+msgstr "%s wants to use yer motion or light sensors."
+
+#. web
+msgid "%s wants to see text and images you copied."
+msgstr "%s wants to see text and pictures ye copied."
+
+#. web
+msgid "%s wants to download several files."
+msgstr "%s wants to download several files."
+
+#. web
+msgid "%s wants to change files on your computer."
+msgstr "%s wants to change files on yer computer."
+
+#. web
+msgid "%s wants to play sound by itself."
+msgstr "%s wants to play sound by itself."
+
+#. web
+msgid "%s wants to use the fonts on your computer."
+msgstr "%s wants to use the fonts on yer computer."
+
+#. web
+msgid "%s wants to control your MIDI devices."
+msgstr "%s wants to steer yer MIDI devices."
+
+#. web
+msgid "%s wants to manage windows on all your displays."
+msgstr "%s wants to manage windows on all yer displays."
+
+#. web
+msgid "Allow it?"
+msgstr "Allow it?"
+
+#. web
+msgid "Certificate"
+msgstr "Certificate"
+
+#. web
+msgid "%s asks who you are."
+msgstr "%s asks who goes there."
+
+#. web
+msgid "Use this certificate?"
+msgstr "Use this certificate?"
+
+#. web
+msgid "Issued by %s"
+msgstr "Issued by %s"
+
+#. web
+msgid "%s is trying to open another program:"
+msgstr "%s be tryin' to open another program:"
+
+#. web
+msgid "Open it?"
+msgstr "Open it?"
+
+#. web
+msgid "A web page"
+msgstr "A web page"
+
+#. web
+msgid "Open a program"
+msgstr "Open a program"
+
+#. web
+msgid "Downloads"
+msgstr "Downloads"
+
+#. web
+msgid "Nothing was downloaded yet."
+msgstr "Nothin' was hauled aboard yet."
+
+#. web
+msgid "downloading"
+msgstr "haulin' aboard"
+
+#. web
+msgid "stopped"
+msgstr "stopped"
+
+#. web
+msgid "done"
+msgstr "done"
+
+#. web
+msgid "%s KB"
+msgstr "%s KB"
+
+#. web
+msgid "%s of %s KB"
+msgstr "%s o' %s KB"
+
+#. web
+msgid "Forward"
+msgstr "Forward"
+
+#. web
+msgid "Refresh"
+msgstr "Refresh"
+
+#. web
+msgid "Print"
+msgstr "Print"
+
+#. web
+msgid "Open link in new window"
+msgstr "Open link in new window"
+
+#. web
+msgid "Save link as"
+msgstr "Save link as"
+
+#. web
+msgid "Copy link"
+msgstr "Copy link"
+
+#. web
+msgid "Save image as"
+msgstr "Save image as"
+
+#. web
+msgid "Copy image"
+msgstr "Copy image"
+
+#. web
+msgid "Copy image link"
+msgstr "Copy image link"
+
+#. web
+msgid "Save audio as"
+msgstr "Save audio as"
+
+#. web
+msgid "Save video as"
+msgstr "Save video as"
+
+#. web
+msgid "Undo"
+msgstr "Undo"
+
+#. web
+msgid "Redo"
+msgstr "Redo"
+
+#. web
+msgid "Cut"
+msgstr "Cut"
+
+#. web
+msgid "Copy"
+msgstr "Copy"
+
+#. web
+msgid "Paste"
+msgstr "Paste"
+
+#. web
+msgid "Paste as plain text"
+msgstr "Paste as plain text"
+
+#. web
+msgid "Select all"
+msgstr "Select all"
+
+#. web
+msgid "Inspect"
+msgstr "Inspect"
+
+#. web
+msgid "The page could not be printed."
+msgstr "The page couldn't be printed."
+
+#. web
+msgid "Browser Task Manager"
+msgstr "Browser Task Manager"
+
+#. web
+msgid "Task"
+msgstr "Task"
+
+#. web
+msgid "Process ID"
+msgstr "Process ID"
+
+#. web
+msgid "Browser"
+msgstr "Browser"
+
+#. web
+msgid "Page"
+msgstr "Page"
+
+#. web
+msgid "Utility"
+msgstr "Utility"
+
+#. web
+msgid "Sandbox helper"
+msgstr "Sandbox helper"
+
+#. web
+msgid "Graphics"
+msgstr "Graphics"
+
+#. web
+msgid "Process"
+msgstr "Process"
+
+#. web
+msgid "Find"
+msgstr "Find"
+
+#. web
+msgid "Leave this page? Changes you made may not be saved."
+msgstr "Leave this page? Changes ye made may not be saved."
+
+#. web
+msgid "OK"
+msgstr "Aye"
+
+# A page that did not load (webengine/webview2.js)
+#. page
+msgid "This page can’t be reached"
+msgstr "This page can’t be reached"
+
+#. page
+msgid "Its address could not be found."
+msgstr "Its address couldn't be found on any chart."
+
+#. page
+msgid "There is no internet connection."
+msgstr "There be no internet connection."
+
+#. page
+msgid "It refused the connection."
+msgstr "It refused the connection."
+
+#. page
+msgid "It took too long to answer."
+msgstr "It took too long to answer."
+
+#. page
+msgid "Its certificate is not valid, so the connection isn’t private."
+msgstr "Its certificate ain't valid, so the connection ain't private."
+
+#. page
+msgid "Something went wrong while loading it."
+msgstr "Somethin' went wrong while loadin' it."
+
+# Settings, the camera, messages and invitations of the system
+#. system
+msgid "Settings"
+msgstr "Settin's"
+
+#. system
+msgid "Accounts"
+msgstr "Accounts"
+
+#. system
+msgid "Camera"
+msgstr "Camera"
+
+#. system
+msgid "Starting the camera…"
+msgstr "Startin' the camera…"
+
+#. system
+msgid "We can't find your camera.\nCheck that it's connected."
+msgstr "We can't find yer camera.\nCheck that it be connected."
+
+#. system
+msgid "Take photo"
+msgstr "Take photo"
+
+#. system
+msgid "Close"
+msgstr "Close"
+
+#. system
+msgid "Game invitation"
+msgstr "Game invitation"
+
+#. system
+msgid "%s invites you to join their game.\n\nJoin?"
+msgstr "%s invites ye to join their game.\n\nJoin?"
+
+#. system
+msgid "%s — Shutting down…"
+msgstr "%s — Shuttin' down…"
+
+#. system
+msgid "Windows hasn't shut down yet.\n\nForce quit? What Windows hasn't saved is lost, and its disk may need checking the next time it starts."
+msgstr "Windows ain't shut down yet.\n\nForce quit? What Windows ain't saved goes to the deep, and its disk may need checkin' the next time it starts."
+
+#. system
+msgid "select a date"
+msgstr "select a date"
+
+#. system
+msgid "Supported files"
+msgstr "Supported files"
+
+#. system
+msgid "All files"
+msgstr "All files"

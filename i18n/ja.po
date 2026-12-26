@@ -1,0 +1,568 @@
+# wine-pogue: its own texts in Japanese.
+# Licence: LGPL-3.0-or-later.
+msgid ""
+msgstr ""
+"Language: ja\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+# The in-game menu, its keyboard and the achievement popup (programs/pogueoverlay)
+#. menu
+msgid "Resume"
+msgstr "再開"
+
+#. menu
+msgid "Keyboard"
+msgstr "キーボード"
+
+#. menu
+msgid "Pause Game"
+msgstr "ゲームを一時停止"
+
+#. menu, system
+msgid "On"
+msgstr "オン"
+
+#. menu, system
+msgid "Off"
+msgstr "オフ"
+
+#. menu
+msgid "Save State"
+msgstr "ステートセーブ"
+
+#. menu
+msgid "Load State"
+msgstr "ステートロード"
+
+#. menu
+msgid "Muted"
+msgstr "ミュート中"
+
+#. menu
+msgid "Volume"
+msgstr "音量"
+
+#. menu
+msgid "Screenshot"
+msgstr "スクリーンショット"
+
+#. menu
+msgid "%d unlocked"
+msgstr "%d 個解除済み"
+
+#. menu
+msgid "Achievements"
+msgstr "実績"
+
+#. menu
+msgid "Quit Game"
+msgstr "ゲームを終了"
+
+#. menu
+msgid "Shutting down…"
+msgstr "シャットダウン中…"
+
+#. menu
+msgid "Force Quit"
+msgstr "強制終了"
+
+#. menu, web, system
+msgid "Cancel"
+msgstr "キャンセル"
+
+#. menu
+msgid "Louder"
+msgstr "音量を上げる"
+
+#. menu
+msgid "Quieter"
+msgstr "音量を下げる"
+
+#. menu
+msgid "Mute"
+msgstr "ミュート"
+
+#. menu
+msgid "Unmute"
+msgstr "ミュート解除"
+
+#. menu, web
+msgid "Back"
+msgstr "戻る"
+
+#. menu
+msgid "None unlocked yet"
+msgstr "まだ解除されていません"
+
+#. menu
+msgid "Achievement %s"
+msgstr "実績 %s"
+
+#. menu
+msgid "Slot %d"
+msgstr "スロット %d"
+
+#. menu
+msgid "Empty"
+msgstr "空き"
+
+#. menu
+msgid "Couldn't save to slot %d"
+msgstr "スロット %d に保存できませんでした"
+
+#. menu
+msgid "Saving to slot %d…"
+msgstr "スロット %d に保存しています…"
+
+#. menu
+msgid "Saved to slot %d"
+msgstr "スロット %d に保存しました"
+
+#. menu
+msgid "Couldn't load slot %d"
+msgstr "スロット %d を読み込めませんでした"
+
+#. menu
+msgid "Screenshot saved"
+msgstr "スクリーンショットを保存しました"
+
+#. menu
+msgid "Couldn't take a screenshot"
+msgstr "スクリーンショットを撮れませんでした"
+
+#. menu
+msgid "Controller disconnected"
+msgstr "コントローラーが切断されました"
+
+#. menu
+msgid "Shut Windows down?"
+msgstr "Windows をシャットダウンしますか？"
+
+#. menu
+msgid "Quit? What isn't saved is lost"
+msgstr "終了しますか？保存していない内容は失われます"
+
+#. menu
+msgid "Windows hasn't shut down. Force quit? What it hasn't saved is lost"
+msgstr "Windows がまだ終了していません。強制終了しますか？保存されていない内容は失われます"
+
+#. menu
+msgid "Typed in as you go"
+msgstr "入力するとすぐゲームに送られます"
+
+#. menu
+msgid "Typed in when you choose Done"
+msgstr "「完了」を選ぶとゲームに送られます"
+
+#. menu
+msgid "Volume: muted"
+msgstr "音量：ミュート中"
+
+#. menu
+msgid "Volume: %d%%"
+msgstr "音量：%d%%"
+
+#. menu
+msgid "%d%%"
+msgstr "%d%%"
+
+#. menu
+msgid "Achievements %d–%d of %d"
+msgstr "実績 %d～%d（全 %d 個）"
+
+#. menu
+msgid "Paused"
+msgstr "一時停止中"
+
+#. menu
+msgid "Pausing…"
+msgstr "一時停止中…"
+
+#. menu
+msgid "Still running"
+msgstr "実行中"
+
+#. menu
+msgid "Shift"
+msgstr "Shift"
+
+#. menu
+msgid "Done"
+msgstr "完了"
+
+#. menu
+msgid "Space"
+msgstr "Space"
+
+#. menu
+msgid "Del"
+msgstr "削除"
+
+#. menu
+msgid "Enter"
+msgstr "Enter"
+
+#. menu
+msgid "Select"
+msgstr "決定"
+
+#. menu
+msgid "Move"
+msgstr "移動"
+
+#. menu
+msgid "Key"
+msgstr "入力"
+
+#. menu
+msgid "Delete"
+msgstr "削除"
+
+#. menu
+msgid "Achievement unlocked"
+msgstr "実績を解除しました"
+
+#. menu
+msgid "Player"
+msgstr "プレイヤー"
+
+#. menu
+msgid "Run Windows software from every era"
+msgstr "あらゆる時代の Windows ソフトを"
+
+# Web pages in apps: questions, the page menu and small windows (dlls/embeddedbrowserwebview, dlls/uwpweb)
+#. web
+msgid "Permission"
+msgstr "アクセス許可"
+
+#. web
+msgid "%s wants to do something only you can allow."
+msgstr "%s が、あなただけが許可できる操作を求めています。"
+
+#. web
+msgid "%s wants to use your microphone."
+msgstr "%s がマイクの使用を求めています。"
+
+#. web
+msgid "%s wants to use your camera."
+msgstr "%s がカメラの使用を求めています。"
+
+#. web
+msgid "%s wants to know your location."
+msgstr "%s が位置情報を求めています。"
+
+#. web
+msgid "%s wants to show notifications."
+msgstr "%s が通知の表示を求めています。"
+
+#. web
+msgid "%s wants to use your motion or light sensors."
+msgstr "%s がモーションセンサーまたは光センサーの使用を求めています。"
+
+#. web
+msgid "%s wants to see text and images you copied."
+msgstr "%s が、コピーしたテキストと画像の読み取りを求めています。"
+
+#. web
+msgid "%s wants to download several files."
+msgstr "%s が複数のファイルのダウンロードを求めています。"
+
+#. web
+msgid "%s wants to change files on your computer."
+msgstr "%s が、このコンピューターのファイルの変更を求めています。"
+
+#. web
+msgid "%s wants to play sound by itself."
+msgstr "%s が音の自動再生を求めています。"
+
+#. web
+msgid "%s wants to use the fonts on your computer."
+msgstr "%s が、このコンピューターのフォントの使用を求めています。"
+
+#. web
+msgid "%s wants to control your MIDI devices."
+msgstr "%s が MIDI 機器の制御を求めています。"
+
+#. web
+msgid "%s wants to manage windows on all your displays."
+msgstr "%s が、すべてのディスプレイのウィンドウの管理を求めています。"
+
+#. web
+msgid "Allow it?"
+msgstr "許可しますか？"
+
+#. web
+msgid "Certificate"
+msgstr "証明書"
+
+#. web
+msgid "%s asks who you are."
+msgstr "%s が本人確認を求めています。"
+
+#. web
+msgid "Use this certificate?"
+msgstr "この証明書を使いますか？"
+
+#. web
+msgid "Issued by %s"
+msgstr "発行者: %s"
+
+#. web
+msgid "%s is trying to open another program:"
+msgstr "%s が別のプログラムを開こうとしています:"
+
+#. web
+msgid "Open it?"
+msgstr "開きますか？"
+
+#. web
+msgid "A web page"
+msgstr "Web ページ"
+
+#. web
+msgid "Open a program"
+msgstr "プログラムを開く"
+
+#. web
+msgid "Downloads"
+msgstr "ダウンロード"
+
+#. web
+msgid "Nothing was downloaded yet."
+msgstr "まだ何もダウンロードしていません。"
+
+#. web
+msgid "downloading"
+msgstr "ダウンロード中"
+
+#. web
+msgid "stopped"
+msgstr "停止"
+
+#. web
+msgid "done"
+msgstr "完了"
+
+#. web
+msgid "%s KB"
+msgstr "%s KB"
+
+#. web
+msgid "%s of %s KB"
+msgstr "%s / %s KB"
+
+#. web
+msgid "Forward"
+msgstr "進む"
+
+#. web
+msgid "Refresh"
+msgstr "更新"
+
+#. web
+msgid "Print"
+msgstr "印刷"
+
+#. web
+msgid "Open link in new window"
+msgstr "新しいウィンドウでリンクを開く"
+
+#. web
+msgid "Save link as"
+msgstr "名前を付けてリンク先を保存"
+
+#. web
+msgid "Copy link"
+msgstr "リンクをコピー"
+
+#. web
+msgid "Save image as"
+msgstr "名前を付けて画像を保存"
+
+#. web
+msgid "Copy image"
+msgstr "画像をコピー"
+
+#. web
+msgid "Copy image link"
+msgstr "画像のリンクをコピー"
+
+#. web
+msgid "Save audio as"
+msgstr "名前を付けて音声を保存"
+
+#. web
+msgid "Save video as"
+msgstr "名前を付けて動画を保存"
+
+#. web
+msgid "Undo"
+msgstr "元に戻す"
+
+#. web
+msgid "Redo"
+msgstr "やり直し"
+
+#. web
+msgid "Cut"
+msgstr "切り取り"
+
+#. web
+msgid "Copy"
+msgstr "コピー"
+
+#. web
+msgid "Paste"
+msgstr "貼り付け"
+
+#. web
+msgid "Paste as plain text"
+msgstr "プレーンテキストとして貼り付け"
+
+#. web
+msgid "Select all"
+msgstr "すべて選択"
+
+#. web
+msgid "Inspect"
+msgstr "検証"
+
+#. web
+msgid "The page could not be printed."
+msgstr "ページを印刷できませんでした。"
+
+#. web
+msgid "Browser Task Manager"
+msgstr "ブラウザーのタスク マネージャー"
+
+#. web
+msgid "Task"
+msgstr "タスク"
+
+#. web
+msgid "Process ID"
+msgstr "プロセス ID"
+
+#. web
+msgid "Browser"
+msgstr "ブラウザー"
+
+#. web
+msgid "Page"
+msgstr "ページ"
+
+#. web
+msgid "Utility"
+msgstr "ユーティリティ"
+
+#. web
+msgid "Sandbox helper"
+msgstr "サンドボックス ヘルパー"
+
+#. web
+msgid "Graphics"
+msgstr "グラフィックス"
+
+#. web
+msgid "Process"
+msgstr "プロセス"
+
+#. web
+msgid "Find"
+msgstr "検索"
+
+#. web
+msgid "Leave this page? Changes you made may not be saved."
+msgstr "このページを離れますか？変更内容が保存されない可能性があります。"
+
+#. web
+msgid "OK"
+msgstr "OK"
+
+# A page that did not load (webengine/webview2.js)
+#. page
+msgid "This page can’t be reached"
+msgstr "このページにアクセスできません"
+
+#. page
+msgid "Its address could not be found."
+msgstr "アドレスが見つかりませんでした。"
+
+#. page
+msgid "There is no internet connection."
+msgstr "インターネットに接続されていません。"
+
+#. page
+msgid "It refused the connection."
+msgstr "接続が拒否されました。"
+
+#. page
+msgid "It took too long to answer."
+msgstr "応答に時間がかかりすぎました。"
+
+#. page
+msgid "Its certificate is not valid, so the connection isn’t private."
+msgstr "証明書が有効でないため、この接続は保護されていません。"
+
+#. page
+msgid "Something went wrong while loading it."
+msgstr "読み込み中に問題が発生しました。"
+
+# Settings, the camera, messages and invitations of the system
+#. system
+msgid "Settings"
+msgstr "設定"
+
+#. system
+msgid "Accounts"
+msgstr "アカウント"
+
+#. system
+msgid "Camera"
+msgstr "カメラ"
+
+#. system
+msgid "Starting the camera…"
+msgstr "カメラを起動しています…"
+
+#. system
+msgid "We can't find your camera.\nCheck that it's connected."
+msgstr "カメラが見つかりません。\n接続されているか確認してください。"
+
+#. system
+msgid "Take photo"
+msgstr "写真を撮る"
+
+#. system
+msgid "Close"
+msgstr "閉じる"
+
+#. system
+msgid "Game invitation"
+msgstr "ゲームへの招待"
+
+#. system
+msgid "%s invites you to join their game.\n\nJoin?"
+msgstr "%s さんからゲームへの招待です。\n\n参加しますか？"
+
+#. system
+msgid "%s — Shutting down…"
+msgstr "%s — シャットダウン中…"
+
+#. system
+msgid "Windows hasn't shut down yet.\n\nForce quit? What Windows hasn't saved is lost, and its disk may need checking the next time it starts."
+msgstr "Windows がまだ終了していません。\n\n強制終了しますか？Windows が保存していない内容は失われ、次回の起動時にディスクの検査が必要になることがあります。"
+
+#. system
+msgid "select a date"
+msgstr "日付を選択"
+
+#. system
+msgid "Supported files"
+msgstr "対応ファイル"
+
+#. system
+msgid "All files"
+msgstr "すべてのファイル"
