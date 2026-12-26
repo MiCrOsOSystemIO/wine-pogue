@@ -3,7 +3,7 @@
 # Writes the methods of every Steamworks interface version, in vtable order (the order of the "virtual" declarations;
 # overloads get a _2 suffix), for dlls/steamclient.
 import re,glob,os,sys
-L=(sys.argv[2] if len(sys.argv)>2 else os.path.expanduser('~/src/wine-uwp/build/src/proton-ge/lsteamclient'))+'/'
+L=(sys.argv[2] if len(sys.argv)>2 else os.path.join(os.path.dirname(os.path.abspath(__file__)),'../build/src/proton-ge/lsteamclient'))+'/'
 res={}
 
 BIG={'uint64','int64','CSteamID','CGameID','SteamAPICall_t','SteamLeaderboard_t','SteamLeaderboardEntries_t','UGCHandle_t',

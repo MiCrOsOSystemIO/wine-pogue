@@ -39,7 +39,7 @@ diff --git a/programs/win16rt/main.c b/programs/win16rt/main.c
 +    /* built and published by the dosbox-x-pogue repository */
 +    [DOSBOX_X] = { L"https://github.com/geoffwoollams/dosbox-x-pogue/releases/download/dosbox-x-2026.12.01-pogue7/wine-pogue-dosbox-x-x86_64.tar.xz",
 +                   L"wine-pogue-dosbox-x-2026.12.01-pogue7.tar.xz",
-+                   "0000000000000000000000000000000000000000000000000000000000000000", "dosbox-x", DOSBOX_X_RELEASE },
++                   "a67c5da0ba68e995fb52b1b13383d6769d23303ac2d3eecd85646afbae63a020", "dosbox-x", DOSBOX_X_RELEASE },
      /* the same for ARM64 computers: DOSBOX_X_RELEASE's wine-pogue-dosbox-x-aarch64.tar.xz, once it is published */
      [DOSBOX_X_ARM64] = { L"", L"", "", "dosbox-x/arm64", "" },
      /* S3's Windows 3.1 driver for the Vision864 and Trio64 (1.41B5), DOSBox-X's S3 card: Pogue installs it into a

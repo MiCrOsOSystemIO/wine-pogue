@@ -48,7 +48,7 @@ VERSIONS="$DATA/versions"   # <package>/<version slot>/: versions kept apart (Po
 APPLICATIONS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"   # where launchers go
 
 WINE_TAG="wine-12.0-rc3"                                     # the upstream tag the patches apply to
-POGUE_VERSION="19"                                           # wine-pogue's own version, a whole number: raise it by one for each GitHub release
+POGUE_VERSION="20"                                           # wine-pogue's own version, a whole number: raise it by one for each GitHub release
 RELEASE_VERSION="${WINE_TAG#wine-}-pogue$POGUE_VERSION"      # e.g. 12.0-rc1-pogue13: the release tag, and Wine's version as wine-12.0-rc1-pogue13
 WINE_GIT="https://gitlab.winehq.org/wine/wine.git"
 DXVK_COMMIT="83247ae03db742faee609d31619a86dcdbfe0a3e"     # DXVK v3.2.1
@@ -116,8 +116,8 @@ RELEASE_ASSET="wine-pogue-x86_64.tar.xz"
 OLD_RELEASE_ASSET="wine-uwp-x86_64.tar.xz"                   # its name before 12.0-rc1-pogue13; neither is made since pogue15 (runners only)
 # the same Wine as a runner for Pogue, Lutris, Heroic and other launchers (make-runner.sh), one for each kind of computer,
 # with everything in it; each archive has one folder, the name launchers list it under
-RUNNER_ASSET="wine-pogue-runner-x86_64.tar.xz"               # wine-12.0-rc3-pogue19: 64-bit, 32-bit and ARM apps, web pages (Electron)
-RUNNER_ARM64_ASSET="wine-pogue-runner-aarch64.tar.xz"        # wine-12.0-rc3-pogue19-aarch64: the same for ARM64 Linux
+RUNNER_ASSET="wine-pogue-runner-x86_64.tar.xz"               # wine-12.0-rc3-pogue20: 64-bit, 32-bit and ARM apps, web pages (Electron)
+RUNNER_ARM64_ASSET="wine-pogue-runner-aarch64.tar.xz"        # wine-12.0-rc3-pogue20-aarch64: the same for ARM64 Linux
 # Pogue 0.8 and older look for the runner with web pages under this name, which no release has since the -gecko and
 # -64only runners became one. 1 publishes the x86_64 runner under it too (the same archive), with an empty
 # share/wine/gecko, by which those Pogues tell that web pages work. Without it they stay on the wine-pogue they have until
