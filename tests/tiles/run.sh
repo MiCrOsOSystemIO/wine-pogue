@@ -13,6 +13,7 @@ REPO="$(cd "$HERE/../.." && pwd)"
 PREFIX="${TEST_PREFIX:-$PREFIX}"
 PKG="${PKG:-$BUILD/tiles-test/pkg}"
 export WINEPREFIX="$PREFIX" PATH="$WINE_ROOT/bin:$PATH" WINEDEBUG="${WINEDEBUG:--all}"
+export WINEDLLOVERRIDES="winemenubuilder.exe=d${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"   # no file associations on the desktop
 python3 -I "$HERE/make-package.py" "$PKG" "$HERE/tiles.exe" || exit 1
 RUN_DIR="${RUN_DIR:-$PKG}"
 cp "$HERE/tiles.exe" "$RUN_DIR/" 2>/dev/null

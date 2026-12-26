@@ -146,7 +146,7 @@ def dll_classes(system32, dll, planner):
 
 def wine_env(prefix):
     root = os.path.join(BUILD, 'wine-root', 'usr', 'local')
-    env = dict(os.environ, WINEPREFIX=prefix, WINEDEBUG='-all', WINEDLLOVERRIDES='mscoree,mshtml=d')
+    env = dict(os.environ, WINEPREFIX=prefix, WINEDEBUG='-all', WINEDLLOVERRIDES='mscoree,mshtml,winemenubuilder.exe=d')
     env['PATH'] = os.path.join(root, 'bin') + ':' + env['PATH']
     return env
 
@@ -235,7 +235,7 @@ def main():
             os.makedirs(their_cwd, exist_ok=True)
             for h in helpers: copy_over(os.path.join(system32, h), os.path.join(their_cwd, h))
             shutil.copy(os.path.join(drive, exe_name), os.path.join(their_cwd, exe_name))
-            their_env = dict(env, WINEDLLOVERRIDES=';'.join(h[:-4] + '=n' for h in helpers))
+            their_env = dict(env, WINEDLLOVERRIDES=';'.join(['winemenubuilder.exe=d'] + [h[:-4] + '=n' for h in helpers]))
         their_plan = 'C:\\' + plan_name
         cache_file = os.path.join(cache_dir, dll + '.json')
         try:

@@ -1,0 +1,33 @@
+Subject: pogueoverlay, server: Wine ends when a program ended before the in-game menu had started
+
+A program that ends as soon as it has started leaves before the desktop's process is there. The menu is a system process,
+which isn't counted as a user of the desktop, so the desktop's process never closed and Wine went on running. The menu now
+starts the desktop before it becomes a system process, and a thread that the desktop's own process starts later no longer
+keeps the desktop open.
+diff --git a/programs/pogueoverlay/main.c b/programs/pogueoverlay/main.c
+--- a/programs/pogueoverlay/main.c
++++ b/programs/pogueoverlay/main.c
+@@ -3115,6 +3115,10 @@
+         }
+         return 0;
+     }
++    /* start the desktop while this still counts as a user of it: explorer closes it when the last user leaves, but notices
++     * only one that leaves after its window is there, and never a system process. With a game that has already ended,
++     * nobody else would leave, and Wine would go on running */
++    GetDesktopWindow();
+     /* a system process: `wineserver -w` and the game's launcher don't wait for it; it ends with the last program */
+     NtSetInformationProcess( GetCurrentProcess(), ProcessWineMakeProcessSystem, &exit_event, sizeof(HANDLE *) );
+ 
+diff --git a/server/winstation.c b/server/winstation.c
+--- a/server/winstation.c
++++ b/server/winstation.c
+@@ -402,7 +402,8 @@
+     if (!thread->process->is_system)
+     {
+         desktop->users++;
+-        if (desktop->close_timeout)
++        /* a thread the manager of the desktop window starts later is no reason to keep the desktop */
++        if (desktop->close_timeout && thread->process != get_top_window_owner( desktop ))
+         {
+             remove_timeout_user( desktop->close_timeout );
+             desktop->close_timeout = NULL;

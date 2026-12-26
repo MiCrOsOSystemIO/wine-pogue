@@ -12,8 +12,8 @@ mkdir -p "$TMP"
 # a prefix of our own is removed however the test ends (it is 1.8 GB)
 [ -z "${1:-}" ] && trap 'wineserver -k >/dev/null 2>&1; cd / && rm -rf "${TMP:?}"' EXIT
 export WINEPREFIX="$TMP/prefix" WINEARCH=win64 PATH="$WINE_ROOT/bin:$PATH"
-export WINEDLLOVERRIDES="mscoree=d" WINEDEBUG="${WINEDEBUG:-err+all}"
-[ -d "$WINEPREFIX" ] || { info "Creating a test prefix in $WINEPREFIX"; WINEDLLOVERRIDES="mscoree=d" wineboot -i >/dev/null 2>&1; wineserver -w; }
+export WINEDLLOVERRIDES="mscoree,winemenubuilder.exe=d" WINEDEBUG="${WINEDEBUG:-err+all}"
+[ -d "$WINEPREFIX" ] || { info "Creating a test prefix in $WINEPREFIX"; wineboot -i >/dev/null 2>&1; wineserver -w; }
 cp "$BUILD/tests/uwpweb/uwpweb.exe" "$WINEPREFIX/drive_c/"
 cd "$WINEPREFIX/drive_c" || exit 1
 if [ -n "${UWPWEB_PAGE:-}" ]; then   # UWPWEB_PAGE=/path/page.html [UWPWEB_SECONDS=10]: run one page, print its messages and errors

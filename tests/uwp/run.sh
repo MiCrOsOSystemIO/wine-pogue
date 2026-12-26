@@ -6,6 +6,7 @@ source "$(dirname "$0")/../../scripts/common.sh"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PREFIX="${TEST_PREFIX:-$PREFIX}"
 export WINEPREFIX="$PREFIX" PATH="$WINE_ROOT/bin:$PATH" WINEDEBUG="${WINEDEBUG:--all}"
+export WINEDLLOVERRIDES="winemenubuilder.exe=d${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"   # no file associations on the desktop
 exec 3< <(exec python3 -I "$HERE/server.py")
 SERVER=$!
 trap 'kill $SERVER 2>/dev/null' EXIT

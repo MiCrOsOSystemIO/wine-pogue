@@ -54,6 +54,8 @@ export WINEDEBUG="${WINEDEBUG:-err+all,fixme+all,+twinapi}"
 [ -f "$REPO/apps/$PKG_NAME.conf" ] && PREFIX="$WINEPREFIX" && source "$REPO/apps/$PKG_NAME.conf"
 SETTINGS="$(app_settings_file "$PKG_NAME")"
 [ -f "$SETTINGS" ] && source "$SETTINGS"
+# a test adds no menu entries or file associations to the desktop
+export WINEDLLOVERRIDES="winemenubuilder.exe=d${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"
 WRAPPER=()
 [ -n "${UWP_WRAPPER:-}" ] && read -ra WRAPPER <<< "$UWP_WRAPPER"
 
