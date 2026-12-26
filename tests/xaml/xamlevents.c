@@ -3,6 +3,7 @@
  *
  * Usage: xamlevents.exe. Prints each check and exits 0 when all pass. */
 #include <stdarg.h>
+#include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
@@ -202,6 +203,12 @@ static const struct slot ISemanticZoom_add_ViewChangeStarted = {{0x019fff21,0xec
 static const struct slot ISemanticZoom_add_ViewChangeCompleted = {{0x019fff21,0xece6,0x4fbc,{0xbf,0x40,0x89,0x38,0xd4,0x81,0x3e,0x27}}, 16};
 static const struct slot ISemanticZoom_ToggleActiveView = {{0x019fff21,0xece6,0x4fbc,{0xbf,0x40,0x89,0x38,0xd4,0x81,0x3e,0x27}}, 18};
 static const struct slot IFlyoutBase2_add_Closing = {{0xf82b435e,0x65b3,0x41c6,{0xa9,0xe2,0x77,0xb6,0x7b,0xc4,0xc0,0x0c}}, 15};
+static const struct slot IFlyoutBase_add_Opening = {{0x723eea0b,0xd12e,0x430d,{0xa9,0xf0,0x9b,0xb3,0x2b,0xbf,0x99,0x13}}, 12};
+static const struct slot IUIElement_add_KeyDown = {{0x676d0be9,0xb65c,0x41c6,{0xba,0x40,0x58,0xcf,0x87,0xf2,0x01,0xc1}}, 43};
+static const struct slot IKeyRoutedEventArgs_put_Handled = {{0xd4cd3dfe,0x4079,0x42e9,{0xa3,0x9a,0x30,0x95,0xd3,0xf0,0x49,0xc6}}, 9};
+static const struct slot IVisualStateGroup_add_CurrentStateChanged = {{0xe4f9d9a4,0xe028,0x44de,{0x9b,0x15,0x49,0x29,0xae,0x0a,0x26,0xc2}}, 10};
+static const struct slot IMenuFlyout2_ShowAt = {{0x507c7bad,0xd9d1,0x4c05,{0x9d,0x4b,0xcd,0xa8,0xde,0x9a,0xb2,0x42}}, 6};
+static const struct slot ITimeline_put_Duration = {{0x0bc465dc,0xbe4d,0x4d0d,{0x95,0x49,0x22,0x08,0xb7,0x15,0xf4,0x0d}}, 11};
 static const struct slot IFlyoutBase_add_Closed = {{0x723eea0b,0xd12e,0x430d,{0xa9,0xf0,0x9b,0xb3,0x2b,0xbf,0x99,0x13}}, 10};
 static const struct slot IFlyoutBase_Hide = {{0x723eea0b,0xd12e,0x430d,{0xa9,0xf0,0x9b,0xb3,0x2b,0xbf,0x99,0x13}}, 15};
 static const struct slot IFrame_add_NavigationStopped = {{0x68ea500b,0x3fe9,0x4735,{0xb6,0xa0,0xe7,0x60,0x19,0x33,0xb0,0x89}}, 20};
@@ -344,11 +351,37 @@ static HRESULT day_item_changing(IUnknown *handler, IInspectable *args)
     return S_OK;
 }
 
+static IUIElement *show_again_at;       /* where check_menu_opening's handler shows the menu */
+
+static HRESULT show_menu_again(IInspectable *sender)
+{
+    typedef HRESULT (WINAPI *fn)(void *iface, IUIElement *target, Point point);
+    Point point = { 200, 150 };
+    IUnknown *menu;
+
+    if (FAILED(IInspectable_QueryInterface(sender, &IMenuFlyout2_ShowAt.iid, (void **)&menu))) return S_OK;
+    ((fn)(*(void ***)menu)[IMenuFlyout2_ShowAt.index])(menu, show_again_at, point);
+    IUnknown_Release(menu);
+    strcat(events, "ShowAgain");
+    return S_OK;
+}
+
+static IControl *focus_other;           /* what check_state_handler's handler gives the focus */
+static UINT32 focus_other_calls;
+
 static HRESULT WINAPI handler_Invoke(IUnknown *iface, IInspectable *sender, IInspectable *args)
 {
     struct handler *handler = (struct handler *)iface;
 
     if (!strcmp(handler->name, "DayItem")) return day_item_changing(iface, args);
+    if (!strcmp(handler->name, "ShowAgain")) return show_menu_again(sender);
+    if (!strcmp(handler->name, "FocusOther"))
+    {
+        boolean ret;
+        focus_other_calls++;
+        IControl_Focus(focus_other, FocusState_Programmatic, &ret);
+        return S_OK;
+    }
     if (events[0]) strcat(events, " ");
     if (strlen(events) + strlen(handler->name) < sizeof(events) - 2) strcat(events, handler->name);
     if (!sender) strcat(events, "(no sender)");
@@ -1432,6 +1465,275 @@ static void check_cleared_time(void)
     unload(object);
 }
 
+/* TimeSpan.MaxValue, which apps use for "never", stays a time */
+static void check_longest_time(void)
+{
+    struct { INT64 ticks; INT32 type; } duration = { MAXLONGLONG, 1 };
+    IInspectable *object;
+    HRESULT hr;
+
+    if (!(object = xaml_load(L"<Storyboard" NS L"/>", &hr))) { check(0, "loads, hr %#lx", hr); return; }
+    call(object, &ITimeline_put_Duration, &duration);   /* a structure this large goes by its address */
+    duration.ticks = duration.type = 0;
+    call(object, &ITimeline_get_Duration, &duration);
+    check(duration.type == 1 && duration.ticks > MAXLONGLONG - 100000, "the longest Duration, type %ld, %I64d", (long)duration.type, duration.ticks);
+    IInspectable_Release(object);
+    if ((object = xaml_load(L"<Storyboard" NS L" Duration='10675199.02:48:05.4775807'/>", &hr)))
+    {
+        duration.ticks = duration.type = 0;
+        call(object, &ITimeline_get_Duration, &duration);
+        IInspectable_Release(object);
+        check(duration.type == 1 && duration.ticks > MAXLONGLONG - 100000, "and from markup, %I64d", duration.ticks);
+    }
+    else check(0, "the longest Duration loads, hr %#lx", hr);
+    if ((object = xaml_load(L"<Grid" NS L"><Grid.Resources><Duration x:Key='Never'>10675199.02:48:05.4775807</Duration><Duration x:Key='Short'>0:0:0.3</Duration>"
+                            L"<Storyboard x:Name='board' Duration='{StaticResource Never}'/><Storyboard x:Name='short' Duration='{StaticResource Short}'/></Grid.Resources></Grid>", &hr)))
+    {
+        IInspectable *board = find(object, L"board", &IID_IInspectable);
+
+        duration.ticks = duration.type = 0;
+        if (board) { call(board, &ITimeline_get_Duration, &duration); IInspectable_Release(board); }
+        check(duration.type == 1 && duration.ticks > MAXLONGLONG - 100000, "and from a resource, %I64d", duration.ticks);
+        board = find(object, L"short", &IID_IInspectable);
+        duration.ticks = duration.type = 0;
+        if (board) { call(board, &ITimeline_get_Duration, &duration); IInspectable_Release(board); }
+        check(duration.type == 1 && duration.ticks == 3000000, "a short one from a resource, %I64d", duration.ticks);
+        IInspectable_Release(object);
+    }
+    else check(0, "the longest Duration as a resource loads, hr %#lx", hr);
+}
+
+/* numbers in markup have a point, whatever language the app gave the C runtime */
+static void check_language(void)
+{
+    struct { INT64 ticks; INT32 type; } duration = {0};
+    IInspectable *object;
+    IFrameworkElement *fe;
+    double width = 0;
+    HRESULT hr;
+
+    if (!setlocale(LC_ALL, "de-DE") || localeconv()->decimal_point[0] != ',') { check(0, "German is there"); return; }
+    if ((object = xaml_load(L"<Border" NS L" Width='10.5'/>", &hr)))
+    {
+        IInspectable_QueryInterface(object, &IID_IFrameworkElement, (void **)&fe);
+        IFrameworkElement_get_Width(fe, &width);
+        IFrameworkElement_Release(fe);
+        IInspectable_Release(object);
+    }
+    check(width == 10.5, "Width in a German app, %d tenths", (int)(width * 10));
+    if ((object = xaml_load(L"<Storyboard" NS L" Duration='0:0:0.3'/>", &hr)))
+    {
+        call(object, &ITimeline_get_Duration, &duration);
+        check(duration.ticks == 3000000, "and Duration, %d ms", (int)(duration.ticks / 10000));
+        IInspectable_Release(object);
+    }
+    else check(0, "a storyboard loads, hr %#lx", hr);
+    setlocale(LC_ALL, "C");
+}
+
+static void send_key(WORD vk, DWORD flags)
+{
+    INPUT input = { .type = INPUT_KEYBOARD, .ki.wVk = vk, .ki.dwFlags = flags };
+    SendInput(1, &input, sizeof(input));
+    pump(100);
+}
+
+static void focus(IControl *control)
+{
+    boolean ret = FALSE;
+    IControl_Focus(control, FocusState_Keyboard, &ret);
+    pump(50);
+    check(ret, "takes the focus");
+}
+
+/* Space held while the focus goes elsewhere, or used by the app */
+static void check_held_space(void)
+{
+    IControl *button, *picker;
+    IInspectable *object;
+    IButtonBase *base;
+    boolean pressed = 9;
+    HRESULT hr;
+
+    object = xaml_load(L"<StackPanel" NS L" Background='White'><Button x:Name='button' Content='One'/>"
+                       L"<CalendarDatePicker x:Name='picker'/></StackPanel>", &hr);
+    if (!object) { check(0, "loads, hr %#lx", hr); return; }
+    button = find(object, L"button", &IID_IControl);
+    base = find(object, L"button", &IID_IButtonBase);
+    picker = find(object, L"picker", &IID_IControl);
+    show(object);
+    pump(300);
+    hear(picker, "Opened", &ICalendarDatePicker_add_Opened);
+    hear(picker, "KeyDown", &IUIElement_add_KeyDown);
+
+    focus(button);
+    send_key(VK_SPACE, 0);
+    IButtonBase_get_IsPressed(base, &pressed);
+    check(pressed == 1, "Space held presses a button, %d", pressed);
+    focus(picker);
+    IButtonBase_get_IsPressed(base, &pressed);
+    check(!pressed, "until the focus leaves it, %d", pressed);
+    send_key(VK_SPACE, KEYEVENTF_KEYUP);
+
+    send_key(VK_SPACE, 0);
+    focus(button);
+    send_key(VK_SPACE, KEYEVENTF_KEYUP);
+    focus(picker);
+    clear();
+    answer("KeyDown", &IKeyRoutedEventArgs_put_Handled);
+    press_key(VK_SPACE);
+    pump(200);
+    raised("KeyDown", "a press the app used doesn't open a date picker");
+    clear();
+    IControl_put_IsEnabled(picker, FALSE);
+    press_key(VK_SPACE);
+    pump(200);
+    check(!strstr(events, "Opened"), "nor does one while it is disabled: \"%s\"", events);
+    IControl_put_IsEnabled(picker, TRUE);
+    focus(picker);
+    clear();
+    press_key(VK_SPACE);
+    pump(300);
+    raised("KeyDown Opened", "another does");
+    press_key(VK_ESCAPE);
+    pump(200);
+    IControl_put_IsTabStop(picker, FALSE);
+    clear();
+    click(30, 48);
+    pump(300);
+    raised("Opened", "a click opens one that isn't a tab stop");
+    press_key(VK_ESCAPE);
+    pump(200);
+    focus(button);
+    send_key(VK_SPACE, 0);
+    IButtonBase_get_IsPressed(base, &pressed);
+    check(pressed == 1, "Space held again, %d", pressed);
+    IVector_UIElement_Clear(children);
+    pump(100);
+    IButtonBase_get_IsPressed(base, &pressed);
+    check(!pressed, "until the button is taken out, %d", pressed);
+    send_key(VK_SPACE, KEYEVENTF_KEYUP);
+    IButtonBase_Release(base);
+    IControl_Release(button);
+    IControl_Release(picker);
+    unload(object);
+}
+
+/* a button held with Space is taken out, and a handler of its visual states focuses another one that goes with it */
+static void check_state_handler(void)
+{
+    typedef HRESULT (WINAPI *get_at)(void *iface, UINT32 index, IInspectable **out);
+    IVisualStateManagerStatics *states;
+    IVisualTreeHelperStatics *helper;
+    IInspectable *object, *groups = NULL, *group = NULL;
+    IDependencyObject *dobj, *root = NULL;
+    FocusState state = 9;
+    IFrameworkElement *fe;
+    IControl *button;
+    HRESULT hr;
+
+    object = xaml_load(L"<StackPanel" NS L" Background='White'><Button x:Name='button'><Button.Template><ControlTemplate TargetType='Button'>"
+                       L"<Grid Background='Red' Width='50' Height='30'><VisualStateManager.VisualStateGroups><VisualStateGroup x:Name='CommonStates'>"
+                       L"<VisualState x:Name='Normal'/><VisualState x:Name='Pressed'/></VisualStateGroup></VisualStateManager.VisualStateGroups></Grid>"
+                       L"</ControlTemplate></Button.Template></Button><Button x:Name='other' Content='Two'/></StackPanel>", &hr);
+    if (!object) { check(0, "loads, hr %#lx", hr); return; }
+    button = find(object, L"button", &IID_IControl);
+    focus_other = find(object, L"other", &IID_IControl);
+    show(object);
+    pump(300);
+    helper = get_factory(L"Windows.UI.Xaml.Media.VisualTreeHelper", &IID_IVisualTreeHelperStatics);
+    states = get_factory(L"Windows.UI.Xaml.VisualStateManager", &IID_IVisualStateManagerStatics);
+    IControl_QueryInterface(button, &IID_IDependencyObject, (void **)&dobj);
+    IVisualTreeHelperStatics_GetChild(helper, dobj, 0, &root);
+    IDependencyObject_Release(dobj);
+    if (root && SUCCEEDED(IDependencyObject_QueryInterface(root, &IID_IFrameworkElement, (void **)&fe)))
+    {
+        IVisualStateManagerStatics_GetVisualStateGroups(states, fe, (void *)&groups);
+        IFrameworkElement_Release(fe);
+    }
+    if (groups) ((get_at)(*(void ***)groups)[6])(groups, 0, &group);
+    check(!!group, "the template's states");
+    if (group)
+    {
+        focus(button);
+        send_key(VK_SPACE, 0);
+        pump(50);
+        focus_other_calls = 0;
+        hear(group, "FocusOther", &IVisualStateGroup_add_CurrentStateChanged);
+        IVector_UIElement_Clear(children);
+        IControl_get_FocusState(focus_other, &state);
+        check(state == FocusState_Unfocused, "nothing taken out has the focus, %d", state);
+        pump(100);
+        IControl_get_FocusState(focus_other, &state);
+        check(focus_other_calls == 1, "the button's state changes once, %u", focus_other_calls);
+        check(state == FocusState_Unfocused, "still nothing has, %d", state);
+        send_key(VK_SPACE, KEYEVENTF_KEYUP);
+        IInspectable_Release(group);
+    }
+    if (groups) IInspectable_Release(groups);
+    if (root) IDependencyObject_Release(root);
+    IVisualTreeHelperStatics_Release(helper);
+    IVisualStateManagerStatics_Release(states);
+    IControl_Release(button);
+    unload(object);
+    IControl_Release(focus_other);
+}
+
+/* what isn't white, in the picture taken last */
+static RECT drawn(void)
+{
+    RECT rect = { 9999, 9999, -1, -1 };
+    int x, y;
+
+    snapshot();
+    for (y = 60; y < 600; y += 2) for (x = 0; x < 900; x += 2) if (pixel(x, y) != 0xffffff)
+    {
+        rect.left = min(rect.left, x); rect.top = min(rect.top, y);
+        rect.right = max(rect.right, x); rect.bottom = max(rect.bottom, y);
+    }
+    return rect;
+}
+
+/* ShowAt in an Opening handler changes nothing about the menu that is opening */
+static void check_menu_opening(void)
+{
+    IInspectable *object, *flyout;
+    IFlyoutBase *base;
+    IFrameworkElement *fe;
+    RECT plain, again;
+    HRESULT hr;
+
+    object = xaml_load(L"<Grid" NS L" Background='White'><Border x:Name='target' Width='100' Height='50' Background='White'"
+                       L" HorizontalAlignment='Left' VerticalAlignment='Top'/></Grid>", &hr);
+    if (!object) { check(0, "loads, hr %#lx", hr); return; }
+    flyout = xaml_load(L"<MenuFlyout" NS L"><MenuFlyoutItem Text='One'/><MenuFlyoutItem Text='Two'/></MenuFlyout>", &hr);
+    if (!flyout) { check(0, "loads, hr %#lx", hr); IInspectable_Release(object); return; }
+    fe = find(object, L"target", &IID_IFrameworkElement);
+    show_again_at = find(object, L"target", &IID_IUIElement);
+    show(object);
+    pump(300);
+    IInspectable_QueryInterface(flyout, &IID_IFlyoutBase, (void **)&base);
+    IFlyoutBase_ShowAt(base, fe);
+    pump(500);
+    plain = drawn();
+    IFlyoutBase_Hide(base);
+    pump(300);
+    hear(flyout, "ShowAgain", &IFlyoutBase_add_Opening);
+    clear();
+    IFlyoutBase_ShowAt(base, fe);
+    pump(500);
+    again = drawn();
+    raised("ShowAgain", "Opening");
+    check(plain.right > plain.left && EqualRect(&plain, &again), "the menu is where it was asked for, %ld,%ld and %ld,%ld",
+          plain.left, plain.top, again.left, again.top);
+    IFlyoutBase_Hide(base);
+    IFlyoutBase_Release(base);
+    IFrameworkElement_Release(fe);
+    IUIElement_Release(show_again_at);
+    IInspectable_Release(flyout);
+    unload(object);
+}
+
 /* SelectedValue is the property of the selected item that SelectedValuePath names, and selects by it */
 static void check_selected_value(void)
 {
@@ -1662,6 +1964,11 @@ static void CALLBACK verify(HWND window, UINT msg, UINT_PTR id, DWORD time)
     check_selected_value();
     check_cleared_time();
     check_times();
+    check_longest_time();
+    check_language();
+    check_held_space();
+    check_state_handler();
+    check_menu_opening();
     check_drags();
     statics = get_factory(L"Windows.UI.Xaml.Application", &IID_IApplicationStatics);
     IApplicationStatics_get_Current(statics, &app);

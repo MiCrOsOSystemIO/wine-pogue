@@ -71,6 +71,7 @@ class Gen:
             else:
                 self.classes.append(s)
         self.classes = [c for c in self.classes if c not in drop]
+        self.xaml = any(c.startswith('Windows.UI.Xaml.') for c in self.classes)   # in windows.ui.xaml.dll, which has c_locale()
         self.guids = {}
         self.structs = set()
 
@@ -442,6 +443,7 @@ class Gen:
             head.append('\nvoid %s( IInspectable *object );\n#define BAG_RELEASE_HOOK %s\n'
                         % (self.release_hook, self.release_hook))
         head.append('\n' if self.query_hook or self.release_hook else '')
+        if self.xaml: head.append('#include <locale.h>\n_locale_t c_locale(void);   /* box.c: markup\'s numbers have a point in any language */\n')
         head.append('#include "wine/winrt_bag.h"\n\nWINE_DEFAULT_DEBUG_CHANNEL(%s);\n\n' % (self.channel or self.prefix))
         for s in sorted(self.structs):
             hfa = re.match(r'bag_struct([fd])(\d+)$', s)
@@ -515,7 +517,7 @@ class Gen:
                 '    if ((i = bag_slot( cls, name )) < 0) return FALSE;\n'
                 '    for (c = 0; bag_classes[c] && bag_classes[c] != cls; c++);\n'
                 '    if (!bag_classes[c]) return FALSE;\n'
-                '    d = number ? *number : str ? wcstod( str, NULL ) : 0;\n'
+                '    d = number ? *number : str ? %(wcstod)s : 0;\n'
                 '    switch (bag_codes[c][i])\n    {\n'
                 '    case \'s\':\n    {\n        HSTRING h = NULL;\n        if (!str) return FALSE;\n'
                 '        WindowsCreateString( str, wcslen( str ), &h );\n        bag_put_string( object, i, h );\n'
@@ -531,7 +533,7 @@ class Gen:
                 '        argb = wcstoul( str + 1, NULL, 16 );\n        if (wcslen( str ) == 7) argb |= 0xff000000;\n'
                 '        rgba[0] = argb >> 24; rgba[1] = argb >> 16; rgba[2] = argb >> 8; rgba[3] = argb;\n'
                 '        bag_put_value( object, i, rgba, sizeof(rgba) );\n        return TRUE;\n    }\n'
-                '    }\n    return FALSE;\n}\n\n' % {'p': self.prefix})
+                '    }\n    return FALSE;\n}\n\n' % {'p': self.prefix, 'wcstod': '_wcstod_l( str, NULL, c_locale() )' if self.xaml else 'wcstod( str, NULL )'})
         out += '/* classes to register:\n%s */\n' % ''.join(' *   %s\n' % n for n in registered)
         return out
 
