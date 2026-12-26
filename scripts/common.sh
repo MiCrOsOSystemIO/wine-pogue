@@ -72,29 +72,13 @@ ELECTRON_VERSION="45.8.2"
 ELECTRON_URL="https://github.com/electron/electron/releases/download"   # <this>/v<version>/electron-v<version>-linux-<arch>.zip
 ELECTRON_SHA256_x64="fac4e412c83c71d4fe78c098aba46486db84e76e7511bce28dfe914ee2c737a3"
 ELECTRON_SHA256_arm64="95495383472fad0dd0ad369db46ec53b59ec74b47ce44efc3f67011b8b31eecc"
-# DOS games: wine-pogue's own DOSBox-X (scripts/build-dosbox-x.sh), DOSBOX_X_ASSET, published in DOWNLOADS_REPO as
-# release DOSBOX_X_RELEASE (never as a wine-pogue release: it would become the repository's latest, which Pogue,
-# Pogue and the README's links take to be Wine). win16rt downloads it into ~/.local/share/wine-pogue/dosbox-x;
-# the build it knows is in its patch, and downloads.txt's dosbox-x line names the current one. A new build: raise
-# DOSBOX_X_RELEASE's -pogueN, build, publish it there, then change downloads.txt's line (players get it within a day).
+# DOS games: wine-pogue's DOSBox-X, built and published by the dosbox-x-pogue repository as its release DOSBOX_X_RELEASE.
+# win16rt downloads it into ~/.local/share/wine-pogue/dosbox-x; the build it knows is in its patch, and downloads.txt's
+# dosbox-x line names the current one (players get a changed line within a day).
 # DOSBOX_X_ASSET_ARM64 is the same build for ARM64 Linux, in the same release.
-DOWNLOADS_REPO="geoffwoollams/pogue-data"
-DOSBOX_X_TAG="dosbox-x-v2026.12.01"
-DOSBOX_X_COMMIT="9a9f97e98453ffc8fa5f270ad6a30b57c6f0a4fc"
-DOSBOX_X_GIT="https://github.com/joncampbell123/dosbox-x.git"
-DOSBOX_X_RELEASE="dosbox-x-2026.12.01-pogue6"                # the build, and its release tag in DOWNLOADS_REPO
+DOSBOX_X_RELEASE="dosbox-x-2026.12.01-pogue7"
 DOSBOX_X_ASSET="wine-pogue-dosbox-x-x86_64.tar.xz"
 DOSBOX_X_ASSET_ARM64="wine-pogue-dosbox-x-aarch64.tar.xz"   # downloads.txt's dosbox-x/arm64 line
-FLUIDSYNTH_VERSION="2.6.4"
-FLUIDSYNTH_URL="https://github.com/FluidSynth/fluidsynth/archive/refs/tags/v$FLUIDSYNTH_VERSION.tar.gz"
-FLUIDSYNTH_SHA256="ee31ce876b17ab2d0e65f8f53269e99994e9b0621bf870dfdd1d2da750a10f9f"
-# GeneralUser GS: its author asks that his download files are not linked to, so it travels in our own archive
-SOUNDFONT_VERSION="2.0.3"
-SOUNDFONT_FILE="GeneralUser-GS.sf2"
-SOUNDFONT_URL="https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/684543d5e5efaef08d02be50dcda8d552478fa60/GeneralUser-GS.sf2"
-SOUNDFONT_SHA256="9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe"
-SOUNDFONT_LICENSE_URL="https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/684543d5e5efaef08d02be50dcda8d552478fa60/documentation/LICENSE.txt"
-SOUNDFONT_LICENSE_SHA256="7b32efefdf95ce38a043799f0659853ddc00fbaa14d8c50f0aca16b9b8b405be"
 # Audio and video decoding (winedmo): FFmpeg and dav1d (AV1), built by build-ffmpeg.sh as static libraries and linked
 # into winedmo's Unix side, so players need no FFmpeg of their own and its library versions never have to match theirs
 FFMPEG_COMMIT="9047fa1b084f76b1b4d065af2d743df1b40dfb56"     # FFmpeg 8.1

@@ -13,5 +13,6 @@ LGPL 3 and GPL 3 texts.
   libc++, libc++abi, libunwind and compiler-rt built into it by llvm-mingw)
 - ARM64 hosts (the ARM64 runner, scripts/build-wine-arm64.sh): fex.txt (FEX, from GE-Proton's ARM64
   build: x86 and x64 programs)
-- DOS games (downloaded by players, not in the runners; its archive carries its own LICENSES/): dosbox-x.txt,
-  fluidsynth.txt, generaluser-gs.txt
+- DOS games (DOSBox-X, downloaded by players, not in the runners): dosbox-x.txt, fluidsynth.txt, generaluser-gs.txt.
+  Its archive carries its own LICENSES/, and its source is in the releases of
+  https://github.com/geoffwoollams/dosbox-x-pogue

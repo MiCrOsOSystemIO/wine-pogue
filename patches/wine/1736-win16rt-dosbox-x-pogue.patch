@@ -1,0 +1,179 @@
+Subject: win16rt, winevdm: DOSBox-X comes from the dosbox-x-pogue repository
+
+DOSBox-X is now built and published by a repository of its own, dosbox-x-pogue. The built-in source names its build
+dosbox-x-2026.12.01-pogue7, and downloads.txt is read from pogue-data, the new name of wine-pogue-downloads. The
+comments that named DOSBox-X's patches and build script name them where they are now.
+
+For the shaders pixel_perfect and pixel_perfect-scanlines, winevdm also writes doublescan=false: with doubling,
+DOSBox-X makes 640x400 out of 320x200 before the shader, which then has room for 640x400 only at 1280x800, instead of
+960x800.
+diff --git a/programs/win16rt/main.c b/programs/win16rt/main.c
+--- a/programs/win16rt/main.c
++++ b/programs/win16rt/main.c
+@@ -21,7 +21,7 @@
+  * ~/.local/share/wine-pogue/dosbox-x ($UWP_DATA_DIR/dosbox-x), not into each prefix.
+  *
+  * What to download, its SHA-256 and where from are built in, and wine-pogue's downloads.txt (on the main branch of
+- * wine-pogue-downloads, else of wine-pogue itself, which keeps a copy for older releases; fetched at most once a day
++ * pogue-data, else of wine-pogue itself, which keeps a copy for older releases; fetched at most once a day
+  * into ~/.cache/wine-pogue) can add sources, replace a file that moved, or name a newer DOSBox-X build, without a
+  * new wine-pogue release.  Nothing is used unless it matches its SHA-256.
+  *
+@@ -69,7 +69,7 @@
+               SB16_CSPMAN };
+ 
+ /* the DOSBox-X build built in, written into its folder (.release) once it is unpacked */
+-#define DOSBOX_X_RELEASE "dosbox-x-2026.12.01-pogue5"
++#define DOSBOX_X_RELEASE "dosbox-x-2026.12.01-pogue7"
+ 
+ static const struct
+ {
+@@ -87,10 +87,10 @@
+     [BOWEP] = { L"https://archive.org/download/best-of-entertainment-games-disk-1/BestOfEntertainmentPack.zip",
+                 L"BestOfEntertainmentPack.zip",
+                 "757b0c9eb606f95a7874096903d170895bc86e11f4c8c964df3a811a2d324d40", "BestOfEntertainmentPack.zip", "1" },
+-    /* scripts/build-dosbox-x.sh in wine-pogue, published in the wine-pogue-downloads repository */
+-    [DOSBOX_X] = { L"https://github.com/geoffwoollams/wine-pogue-downloads/releases/download/dosbox-x-2026.12.01-pogue5/wine-pogue-dosbox-x-x86_64.tar.xz",
+-                   L"wine-pogue-dosbox-x-2026.12.01-pogue5.tar.xz",
+-                   "87709fd164bc078588c395b54816139f70864e6dedda9ec10b333297c2a3c6b7", "dosbox-x", DOSBOX_X_RELEASE },
++    /* built and published by the dosbox-x-pogue repository */
++    [DOSBOX_X] = { L"https://github.com/geoffwoollams/dosbox-x-pogue/releases/download/dosbox-x-2026.12.01-pogue7/wine-pogue-dosbox-x-x86_64.tar.xz",
++                   L"wine-pogue-dosbox-x-2026.12.01-pogue7.tar.xz",
++                   "0000000000000000000000000000000000000000000000000000000000000000", "dosbox-x", DOSBOX_X_RELEASE },
+     /* the same for ARM64 computers: DOSBOX_X_RELEASE's wine-pogue-dosbox-x-aarch64.tar.xz, once it is published */
+     [DOSBOX_X_ARM64] = { L"", L"", "", "dosbox-x/arm64", "" },
+     /* S3's Windows 3.1 driver for the Vision864 and Trio64 (1.41B5), DOSBox-X's S3 card: Pogue installs it into a
+@@ -332,10 +332,10 @@
+ 
+     if (!no_downloads && (!have || now.QuadPart - then.QuadPart > 24ull * 3600 * 10000000))
+     {
+-        /* wine-pogue-downloads' copy, then wine-pogue's own (kept the same for older releases) */
++        /* pogue-data's copy, then wine-pogue's own (kept the same for older releases) */
+         static const WCHAR *addresses[] =
+         {
+-            L"https://raw.githubusercontent.com/geoffwoollams/wine-pogue-downloads/main/downloads.txt",
++            L"https://raw.githubusercontent.com/geoffwoollams/pogue-data/main/downloads.txt",
+             L"https://raw.githubusercontent.com/geoffwoollams/wine-pogue/main/downloads.txt",
+         };
+         BOOL own = url && !wcsncmp( url, L"https://", 8 ) && wcslen( url ) < 1900;
+diff --git a/programs/winevdm/dosbox_window.c b/programs/winevdm/dosbox_window.c
+--- a/programs/winevdm/dosbox_window.c
++++ b/programs/winevdm/dosbox_window.c
+@@ -35,7 +35,7 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(winevdm);
+ 
+-/* wine-pogue's DOSBox-X (patches/dosbox-x/0001) draws inside another program's window: winevdm makes one with the
++/* wine-pogue's DOSBox-X (dosbox-x-pogue patch 0001) draws inside another program's window: winevdm makes one with the
+  * title bar Windows 3.x programs get (user.exe16's titlebar.c): the game's name, then minimise, full screen and
+  * close, on a light bar, and a thin frame to resize it by.  Full screen fills the screen with the game, and the bar
+  * slides down from the tab that shows when the pointer rests at the top of the screen (wine/edge_handle.h).  DOSBox-X is told where to draw in a file it reads
+@@ -43,7 +43,7 @@
+  * (SDL_POGUE_EMBED_REQUEST), which winevdm takes as a toggle: the bar's button changes it without DOSBox-X knowing.
+  * The same file asks for the in-game menu ("menu": Shift+Esc while DOSBox-X holds the keyboard, which the menu's own
+  * key hook doesn't see then), and DOSBox-X says in a third (SDL_POGUE_EMBED_STATE, "mouse 1" or "mouse 0") whether it
+- * holds the mouse (patches/dosbox-x/0019): its pointer is the guest's then, never where the host's pointer is, so the
++ * holds the mouse (dosbox-x-pogue patch 0019): its pointer is the guest's then, never where the host's pointer is, so the
+  * bar doesn't slide down when the host's reaches the top of the screen; Ctrl+F10 lets the mouse go. */
+ 
+ #define BAR_HEIGHT 32
+@@ -87,7 +87,7 @@
+ static DWORD WINAPI spawn_thread( void *args );
+ static DWORD quit_time;
+ /* A Windows the PC boots (winevdm --boot): quitting shuts it down as its own Shut Down does, with its keys (a "keys"
+- * line in the rect file, which DOSBox-X presses: patches/dosbox-x/0014), never by ending DOSBox-X under it, which
++ * line in the rect file, which DOSBox-X presses: dosbox-x-pogue patch 0014), never by ending DOSBox-X under it, which
+  * would switch the PC off while Windows runs (a Windows 9x disk image is checked by ScanDisk next time, or damaged).
+  * Windows 9x then switches the PC off through the APM BIOS and DOSBox-X ends; Windows 3.x returns to DOS, where
+  * winevdm's autoexec ends it.  Force quit ends DOSBox-X at once, when the player chooses it: offered once Windows
+diff --git a/programs/winevdm/dosbox_window.h b/programs/winevdm/dosbox_window.h
+--- a/programs/winevdm/dosbox_window.h
++++ b/programs/winevdm/dosbox_window.h
+@@ -25,7 +25,7 @@
+ extern void dosbox_window_restart_args( char **args );
+ 
+ /* wine-pogue's DOSBox-X exits with this when the guest PC resets on its dynamic core, which can't reset in place
+- * (patches/dosbox-x/0015) */
++ * (dosbox-x-pogue patch 0015) */
+ #define DOSBOX_EXIT_RESET 82
+ 
+ #endif
+diff --git a/programs/winevdm/winevdm.c b/programs/winevdm/winevdm.c
+--- a/programs/winevdm/winevdm.c
++++ b/programs/winevdm/winevdm.c
+@@ -71,8 +71,8 @@
+ static char embed_env[6][MAX_PATH + 32];
+ 
+ /* whether the DOSBox-X build in this folder (a Unix path) has one of wine-pogue's patches: its FEATURES file
+- * (scripts/build-dosbox-x.sh) names it: "embed", drawing in another window; "keys", pressing the keys winevdm asks
+- * for (a booted Windows' shut down keys) */
++ * (dosbox-x-pogue's scripts/build.sh) names it: "embed", drawing in another window; "keys", pressing the keys
++ * winevdm asks for (a booted Windows' shut down keys) */
+ static BOOL dosbox_has_feature( const char *dir, const char *feature )
+ {
+     WCHAR path[MAX_PATH + 32];
+@@ -371,6 +371,9 @@
+     if (!len || len >= sizeof(shader) || strpbrk( shader, "\r\n" ))
+         strcpy( shader, pogue_dosbox ? "crt-lottes-flat" : "crt-easymode" );
+     p += sprintf( p, "[render]\naspect=true\nscaler=none\nglshader=%s\n", shader );
++    /* pixel_perfect and pixel_perfect-scanlines enlarge by whole numbers: 320x200 doubled to 640x400 first would fit
++     * fewer times into the screen (at 1280x800, 640x400 instead of 960x800) */
++    if (!strncmp( shader, "pixel_perfect", 13 )) p += sprintf( p, "doublescan=false\n" );
+     p += sprintf( p, "[cpu]\ncycles=%s\n", cycles_setting );
+     /* frames are shown in step with the display (its vsync), without tearing: the emulated VGA keeps its own 70 Hz
+      * and the game's speed (WINEDOSBOX_VSYNC=0 shows them as soon as they are drawn, as before) */
+@@ -535,7 +538,7 @@
+     "key_lctrl \"key 224\"\n"
+     "key_rctrl \"key 228\"\n"
+     /* the Windows keys and the menu key, for a Windows the PC boots (its Start menu; DOSBox-X holds the keyboard while
+-     * it holds the mouse, so the desktop doesn't take them: patches/dosbox-x/0019) */
++     * it holds the mouse, so the desktop doesn't take them: dosbox-x-pogue patch 0019) */
+     "key_lwindows \"key 227\"\n"
+     "key_rwindows \"key 231\"\n"
+     "key_rwinmenu \"key 101\"\n"
+@@ -1065,7 +1068,7 @@
+  *    the second IDE channel always (NT 4.0 warns at each start when its ATAPI driver finds none): NT 3.1 on a Pentium
+  *    with 32 MB and a floppy controller (its setup boots from a floppy WINNT writes), 3.51 and 4.0 on a Pentium MMX with
+  *    64 MB. NT never switches the PC off: its shut down keys choose Restart, after "exitonreset", which makes that
+- *    restart end DOSBox-X (patches/dosbox-x/0032): from Program Manager's File menu (3.x: F10 and Down open it, Up is
++ *    restart end DOSBox-X (dosbox-x-pogue patch 0032): from Program Manager's File menu (3.x: F10 and Down open it, Up is
+  *    its last item, Shutdown, in any language), or the Start menu's last item in 4.0. Their dialogs remember the last
+  *    choice: 3.51's two (Down picks the other one) and 3.1's Restart box (Shift+Tab and Space tick or untick it, before
+  *    its OK) toggle between Restart and shutting down; 4.0's three (the third logs off) are left as they are, Shut down
+@@ -1089,7 +1092,7 @@
+     unsigned int memsize, max_memsize;
+     const char *cputype, *core, *sbtype;
+     BOOL fakev86io;          /* [ide] int13fakev86io: for 95 and 98, not ME (DOSBox-X's guide) */
+-    const char *keys;        /* its shut down keys (dosbox_window.c, patches/dosbox-x/0014) */
++    const char *keys;        /* its shut down keys (dosbox_window.c, dosbox-x-pogue patch 0014) */
+     BOOL early;              /* Windows 1.x or 2.x (see above) */
+     int nt;                  /* Windows NT, and how its setup runs (NT_*, see boot_dosbox); 0 for the others */
+ } guest_oses[] =
+@@ -1384,7 +1387,7 @@
+         ExitProcess( 1 );
+     }
+     /* NT shuts down through a restart that ends DOSBox-X ("exitonreset"), and NT 3.1 needs its IDE fix: the "nt"
+-     * feature (patches/dosbox-x/0030-0032) */
++     * feature (dosbox-x-pogue patch 0030-0032) */
+     if (os->nt && !strcmp( embed_program, "pogue" ) && !dosbox_has_feature( pogue_dosbox, "nt" ))
+     {
+         WINE_MESSAGE( "winevdm: booting %s needs a newer wine-pogue DOSBox-X\n", name );
+@@ -1421,7 +1424,8 @@
+     if (os->early) p += sprintf( p, "[vsync]\nvsyncmode=off\n" );
+     /* the mouse: Windows' own drivers read the PS/2 mouse (1.x and 2.x a serial one), which DOSBox-X moves only while
+      * it holds the mouse (they read movements, not where the pointer is): a click in the window holds it, keyboard and
+-     * all (patches/dosbox-x/0019), Ctrl+F10 lets go; the buttons alone went through before, and the pointer never moved */
++     * all (dosbox-x-pogue patch 0019), Ctrl+F10 lets go; the buttons alone went through before, and the pointer never
++     * moved */
+     p += sprintf( p, "[sdl]\nautolock=true\n" );
+     if (os->early) p += sprintf( p, "[serial]\nserial1=serialmouse\n[sdl]\nsensitivity=150,100\n" );
+     p += sprintf( p, "[sblaster]\nsbtype=%s\n", sbtype );
+@@ -1509,7 +1513,7 @@
+      * (DOSBOX_EXIT_RESET) and is started again in the window, with the same config without its IMGMAKE, so that it
+      * boots the disk set up so far, never a new empty one (setup's steps are skipped once WIN.COM is there).
+      * Windows ME's setup goes on with the normal core once its files are copied (DOSBox-X's DOS restarting exits
+-     * the same way, patches/dosbox-x/0015): on the dynamic core its first start stops with "Error loading
++     * the same way, dosbox-x-pogue patch 0015): on the dynamic core its first start stops with "Error loading
+      * Explorer.exe. You must reinstall Windows."; it runs on the dynamic core once installed */
+     restart_config[0] = 0;
+     if (GetTempFileNameW( path, L"cfg", 0, restart_config ))

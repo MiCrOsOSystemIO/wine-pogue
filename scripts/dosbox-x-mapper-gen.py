@@ -3,9 +3,10 @@
 DOSBox-X, ahead of its controller bindings. A DOSBox-X mapper file replaces every default binding, so it has to list
 them all: the keyboard keys, the modifier and host keys, the hotkeys and the emulated joystick.
 
-Usage: python3 -I scripts/dosbox-x-mapper-gen.py DOSBOX_X_SOURCE SDL_SCANCODE_H > mapper.inc
-  DOSBOX_X_SOURCE: a checkout of https://github.com/joncampbell123/dosbox-x at the release tag to match
-  SDL_SCANCODE_H:  include/SDL_scancode.h of SDL 2
+Usage: python3 -I scripts/dosbox-x-mapper-gen.py [DOSBOX_X_SOURCE [SDL_SCANCODE_H]] > mapper.inc
+  DOSBOX_X_SOURCE: DOSBox-X's sources; by default upstream/dosbox-x of the dosbox-x-pogue repository
+                   (https://github.com/geoffwoollams/dosbox-x-pogue) checked out beside wine-pogue
+  SDL_SCANCODE_H:  SDL 2's SDL_scancode.h; by default the one in those sources (vs/sdl2/include)
 Paste the output between the "DOSBox-X default mapper" markers in programs/winevdm/winevdm.c."""
 import os
 import re
@@ -64,7 +65,12 @@ def preprocess(lines):
 
 
 def main():
-    src, header = sys.argv[1], sys.argv[2]
+    args = sys.argv[1:]
+    src = args[0] if args else os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                            "../../dosbox-x-pogue/upstream/dosbox-x")
+    header = args[1] if len(args) > 1 else os.path.join(src, "vs/sdl2/include/SDL_scancode.h")
+    if not os.path.isfile(os.path.join(src, "src/gui/sdl_mapper.cpp")):
+        sys.exit("no DOSBox-X sources in %s: give their folder" % os.path.normpath(src))
     codes = scancodes(header)
     mapper = open(os.path.join(src, "src/gui/sdl_mapper.cpp")).read().splitlines()
     text = "\n".join(preprocess(mapper))
