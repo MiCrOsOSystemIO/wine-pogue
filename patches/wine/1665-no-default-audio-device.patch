@@ -1,0 +1,37 @@
+Subject: windows.media.devices: Without a speaker or microphone the default one's id is empty.
+
+An app that asked for it got an error, which Windows doesn't give and apps don't expect.
+
+diff --git a/dlls/windows.media.devices/main.c b/dlls/windows.media.devices/main.c
+--- a/dlls/windows.media.devices/main.c
++++ b/dlls/windows.media.devices/main.c
+@@ -305,20 +305,26 @@ HRESULT default_audio_capture_id( HSTRING *value )
+     return get_default_device_id( eCapture, AudioDeviceRole_Default, value );
+ }
+ 
++/* Windows gives an empty id, and no error, when there is no such device */
++static HRESULT default_device_id_or_empty( EDataFlow flow, AudioDeviceRole role, HSTRING *value )
++{
++    HRESULT hr = get_default_device_id( flow, role, value );
++    return hr == E_NOTFOUND ? S_OK : hr;
++}
++
+ static HRESULT WINAPI media_device_statics_GetDefaultAudioCaptureId(IMediaDeviceStatics *iface,
+         AudioDeviceRole role, HSTRING *value)
+ {
+     TRACE("iface %p, role 0x%x, value %p\n", iface, role, value);
+-    /* Windows gives an empty id when there is no microphone */
+     if (microphone_hidden()) return WindowsCreateString( NULL, 0, value );
+-    return get_default_device_id(eCapture, role, value);
++    return default_device_id_or_empty(eCapture, role, value);
+ }
+ 
+ static HRESULT WINAPI media_device_statics_GetDefaultAudioRenderId(IMediaDeviceStatics *iface,
+         AudioDeviceRole role, HSTRING *value)
+ {
+     TRACE("iface %p, role 0x%x, value %p\n", iface, role, value);
+-    return get_default_device_id(eRender, role, value);
++    return default_device_id_or_empty(eRender, role, value);
+ }
+ 
+ /* DefaultAudioCaptureDeviceChanged and DefaultAudioRenderDeviceChanged: raised from mmdevapi's

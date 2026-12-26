@@ -337,6 +337,38 @@ static class Program
             return ok && requests > 0;
         });
 
+        // one whose length isn't known (a radio station) plays until its samples end, with or without an audio device,
+        // and asks for them as the time comes, not all at once
+        Check("media player stream source without a duration", () =>
+        {
+            var props = Windows.Media.MediaProperties.AudioEncodingProperties.CreatePcm(48000, 2, 16);
+            var mss = new Windows.Media.Core.MediaStreamSource(new Windows.Media.Core.AudioStreamDescriptor(props));
+            int requests = 0;
+            mss.SampleRequested += (s, e) =>
+            {
+                int n = Interlocked.Increment(ref requests);
+                if (n > 20) return;   // the end, after two seconds
+                var buffer = new Windows.Storage.Streams.Buffer(19200) { Length = 19200 };
+                e.Request.Sample = Windows.Media.Core.MediaStreamSample.CreateFromBuffer(buffer, TimeSpan.FromMilliseconds((n - 1) * 100));
+                e.Request.Sample.Duration = TimeSpan.FromMilliseconds(100);
+            };
+            var player = new Windows.Media.Playback.MediaPlayer();
+            var playing = new ManualResetEventSlim();
+            var ended = new ManualResetEventSlim();
+            player.PlaybackSession.PlaybackStateChanged += (s, e) => { if (s.PlaybackState == Windows.Media.Playback.MediaPlaybackState.Playing) playing.Set(); };
+            player.MediaEnded += (s, e) => ended.Set();
+            player.SetMediaSource(mss);
+            player.Play();
+            bool ok = playing.Wait(5000);
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            Thread.Sleep(500);
+            int early = requests;
+            ok = ok && ended.Wait(8000);
+            Console.WriteLine($"     ended {ok} after {watch.ElapsedMilliseconds} ms, {early} samples asked for in the first half second, {requests} in all");
+            player.Dispose();
+            return ok && watch.ElapsedMilliseconds >= 1500 && early < 20 && requests > 20;
+        });
+
         // MediaTranscoder: a video to MP4 (H.264 + AAC) at VGA, sound to M4A and WAV, trimmed, with progress
         var folder = Windows.Storage.StorageFolder.GetFolderFromPathAsync(Environment.CurrentDirectory).AsTask().Result;
         Func<string, Windows.Media.MediaProperties.MediaEncodingProfile, TimeSpan, Windows.Media.Transcoding.TranscodeFailureReason, bool> transcode =
@@ -691,7 +723,8 @@ static class Program
         });
 
         // speech recognition: no engine, so a recognition hears nothing and ends after the initial silence timeout
-        // (or StopRecognitionAsync) with no text, Rejected; the recognizer's state changes on the way
+        // (or StopRecognitionAsync) with no text, Rejected; the recognizer's state changes on the way. Without a
+        // microphone a recognizer can be made and set up all the same, and a recognition says at once that there is none
         Check("speech recognizer settings", () =>
         {
             using (var recognizer = new Windows.Media.SpeechRecognition.SpeechRecognizer())
@@ -748,6 +781,24 @@ static class Program
                 recognizer.StopRecognitionAsync().AsTask().Wait();
                 var stopped = op.AsTask().GetAwaiter().GetResult();
                 Console.WriteLine($"     stopped: {stopped.Status}, state {recognizer.State}");
+                if (Windows.Media.Devices.MediaDevice.GetDefaultAudioCaptureId(Windows.Media.Devices.AudioDeviceRole.Default) == "")
+                {
+                    bool refused = false;
+                    try { recognizer.ContinuousRecognitionSession.StartAsync().AsTask().Wait(); }
+                    catch (Exception e) { refused = true; Console.WriteLine($"     no microphone, a session: {(e.InnerException ?? e).Message}"); }
+                    return result.Status == Windows.Media.SpeechRecognition.SpeechRecognitionResultStatus.MicrophoneUnavailable &&
+                           result.Text == "" && took < 900 && states.Count == 0 && refused &&
+                           stopped.Status == Windows.Media.SpeechRecognition.SpeechRecognitionResultStatus.MicrophoneUnavailable &&
+                           recognizer.State == Windows.Media.SpeechRecognition.SpeechRecognizerState.Idle;
+                }
+                var session = recognizer.ContinuousRecognitionSession;
+                session.StartAsync().AsTask().Wait();
+                bool capturing = recognizer.State == Windows.Media.SpeechRecognition.SpeechRecognizerState.Capturing;
+                session.StopAsync().AsTask().Wait();
+                session.StartAsync().AsTask().Wait();   // and again, with the microphone that is open
+                session.StopAsync().AsTask().Wait();
+                Console.WriteLine($"     a session: capturing {capturing}, then {recognizer.State}");
+                if (!capturing) return false;
                 return result.Status == Windows.Media.SpeechRecognition.SpeechRecognitionResultStatus.Success && result.Text == "" &&
                        result.Confidence == Windows.Media.SpeechRecognition.SpeechRecognitionConfidence.Rejected && took >= 900 && took < 3000 &&
                        states.Contains(Windows.Media.SpeechRecognition.SpeechRecognizerState.Capturing) &&

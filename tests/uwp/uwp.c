@@ -547,7 +547,7 @@ static void test_websocket( int port )
     SetEnvironmentVariableW( L"WINE_UWP_OFFLINE", NULL );
 }
 
-/* WinHTTP: no WebSocket out of a refused upgrade */
+/* WinHTTP: no WebSocket out of a refused upgrade, or of a request without a connection */
 static void test_winhttp( int port )
 {
     HINTERNET session = WinHttpOpen( NULL, WINHTTP_ACCESS_TYPE_NO_PROXY, NULL, NULL, 0 );
@@ -555,6 +555,7 @@ static void test_winhttp( int port )
     HINTERNET request = WinHttpOpenRequest( connection, L"GET", L"/refuse", NULL, NULL, NULL, 0 );
 
     CHECK( WinHttpSetOption( request, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, NULL, 0 ) );
+    CHECK( !WinHttpWebSocketCompleteUpgrade( request, 0 ) );
     CHECK( WinHttpSendRequest( request, NULL, 0, NULL, 0, 0, 0 ) );
     CHECK( WinHttpReceiveResponse( request, NULL ) );
     CHECK( !WinHttpWebSocketCompleteUpgrade( request, 0 ) );

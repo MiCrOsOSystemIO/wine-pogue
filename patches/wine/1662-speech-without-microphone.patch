@@ -1,0 +1,218 @@
+Subject: windows.media.speech: A recognizer needs a microphone only when it listens.
+
+Making a SpeechRecognizer opened the microphone, so on a computer without one an app got an error where it only wanted to
+set one up. It is opened when a session starts, which fails without one, and a recognition ends at once with
+MicrophoneUnavailable.
+
+diff --git a/dlls/windows.media.speech/recognizer.c b/dlls/windows.media.speech/recognizer.c
+--- a/dlls/windows.media.speech/recognizer.c
++++ b/dlls/windows.media.speech/recognizer.c
+@@ -188,6 +188,66 @@ static inline struct session *impl_from_ISpeechContinuousRecognitionSession( ISp
+     return CONTAINING_RECORD(iface, struct session, ISpeechContinuousRecognitionSession_iface);
+ }
+ 
++/* the default microphone; E_NOTFOUND without one */
++static HRESULT get_microphone(IMMDevice **device)
++{
++    IMMDeviceEnumerator *mm_enum;
++    HRESULT hr;
++
++    if (FAILED(hr = CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_INPROC_SERVER, &IID_IMMDeviceEnumerator, (void **)&mm_enum)))
++        return hr;
++    hr = IMMDeviceEnumerator_GetDefaultAudioEndpoint(mm_enum, eCapture, eMultimedia, device);
++    IMMDeviceEnumerator_Release(mm_enum);
++    return hr;
++}
++
++/* opens the microphone when a session first starts: a recognizer can be made and set up without one */
++static HRESULT session_open_microphone(struct session *session)
++{
++    const REFERENCE_TIME buffer_duration = 5000000; /* 0.5 second */
++    IMMDevice *mm_device = NULL;
++    WAVEFORMATEX wfx = { 0 };
++    HRESULT hr;
++
++    if (session->capture_client) return S_OK;
++
++    if (!session->audio_buf_event && !(session->audio_buf_event = CreateEventW(NULL, FALSE, FALSE, NULL)))
++        return HRESULT_FROM_WIN32(GetLastError());
++
++    if (FAILED(hr = get_microphone(&mm_device))) return hr;
++
++    if (FAILED(hr = IMMDevice_Activate(mm_device, &IID_IAudioClient, CLSCTX_INPROC_SERVER, NULL, (void **)&session->audio_client)))
++        goto cleanup;
++
++    wfx.wFormatTag = WAVE_FORMAT_PCM;
++    wfx.nSamplesPerSec = 16000;
++    wfx.nChannels = 1;
++    wfx.wBitsPerSample = 16;
++    wfx.nBlockAlign = (wfx.wBitsPerSample + 7) / 8 * wfx.nChannels;
++    wfx.nAvgBytesPerSec = wfx.nSamplesPerSec * wfx.nBlockAlign;
++    TRACE("wfx tag %u, channels %u, samples %lu, bits %u, align %u.\n", wfx.wFormatTag, wfx.nChannels, wfx.nSamplesPerSec, wfx.wBitsPerSample, wfx.nBlockAlign);
++
++    if (FAILED(hr = IAudioClient_Initialize(session->audio_client, AUDCLNT_SHAREMODE_SHARED,
++            AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, buffer_duration, 0, &wfx, NULL)))
++        goto cleanup;
++
++    if (FAILED(hr = IAudioClient_SetEventHandle(session->audio_client, session->audio_buf_event)))
++        goto cleanup;
++
++    hr = IAudioClient_GetService(session->audio_client, &IID_IAudioCaptureClient, (void **)&session->capture_client);
++
++    session->capture_wfx = wfx;
++
++cleanup:
++    if (FAILED(hr) && session->audio_client)
++    {
++        IAudioClient_Release(session->audio_client);
++        session->audio_client = NULL;
++    }
++    IMMDevice_Release(mm_device);
++    return hr;
++}
++
+ static DWORD CALLBACK session_worker_thread_cb( void *args )
+ {
+     ISpeechContinuousRecognitionSession *iface = args;
+@@ -340,8 +400,10 @@ static ULONG WINAPI session_Release( ISpeechContinuousRecognitionSession *iface
+         typed_event_handlers_clear(&impl->completed_handlers);
+         typed_event_handlers_clear(&impl->result_handlers);
+ 
+-        IAudioCaptureClient_Release(impl->capture_client);
+-        IAudioClient_Release(impl->audio_client);
++        if (impl->capture_client) IAudioCaptureClient_Release(impl->capture_client);
++        if (impl->audio_client) IAudioClient_Release(impl->audio_client);
++        if (impl->audio_buf_event) CloseHandle(impl->audio_buf_event);
++        CloseHandle(impl->worker_control_event);
+ 
+         impl->cs.DebugInfo->Spare[0] = 0;
+         DeleteCriticalSection(&impl->cs);
+@@ -405,6 +467,10 @@ static HRESULT WINAPI session_StartAsync( ISpeechContinuousRecognitionSession *i
+     {
+         hr = COR_E_INVALIDOPERATION;
+     }
++    else if (FAILED(hr = session_open_microphone(impl)))
++    {
++        WARN("no microphone, hr %#lx.\n", hr);
++    }
+     else if (!(impl->worker_thread = CreateThread(NULL, 0, session_worker_thread_cb, impl, 0, NULL)))
+     {
+         hr = HRESULT_FROM_WIN32(GetLastError());
+@@ -773,26 +839,32 @@ static void recognizer_set_state( struct recognizer *impl, SpeechRecognizerState
+ 
+ /* One recognition: the recognizer listens until the initial silence timeout ends it, or StopRecognitionAsync.
+  * No speech engine is here, so what it hears is never words: a result with no text, its confidence Rejected,
+- * as Windows gives when nothing was understood. */
++ * as Windows gives when nothing was understood. Without a microphone it is over at once, and says so. */
+ static HRESULT recognizer_recognize_async( IUnknown *invoker, IUnknown *param, PROPVARIANT *result, BOOL called_async )
+ {
+     struct recognizer *impl = impl_from_ISpeechRecognizer((ISpeechRecognizer *)invoker);
+     ISpeechRecognitionResult *recognition;
+     SpeechRecognitionResultStatus status = SpeechRecognitionResultStatus_Success;
+     INT64 timeout = speech_timeouts_initial_silence(impl->timeouts);
++    IMMDevice *microphone;
+     FILETIME start;
+     HRESULT hr;
+ 
+     if (!called_async) return STATUS_PENDING;
+ 
+-    InterlockedIncrement(&impl->recognizing);
+     GetSystemTimeAsFileTime(&start);
+-    recognizer_set_state(impl, SpeechRecognizerState_Capturing);
+-    if (WaitForSingleObject(impl->stop_event, timeout > 0 ? max(timeout / 10000, 1) : 5000) == WAIT_OBJECT_0)
+-        status = SpeechRecognitionResultStatus_UserCanceled;
+-    recognizer_set_state(impl, SpeechRecognizerState_Processing);
+-    recognizer_set_state(impl, SpeechRecognizerState_Idle);
+-    InterlockedDecrement(&impl->recognizing);
++    if (FAILED(get_microphone(&microphone))) status = SpeechRecognitionResultStatus_MicrophoneUnavailable;
++    else
++    {
++        IMMDevice_Release(microphone);
++        InterlockedIncrement(&impl->recognizing);
++        recognizer_set_state(impl, SpeechRecognizerState_Capturing);
++        if (WaitForSingleObject(impl->stop_event, timeout > 0 ? max(timeout / 10000, 1) : 5000) == WAIT_OBJECT_0)
++            status = SpeechRecognitionResultStatus_UserCanceled;
++        recognizer_set_state(impl, SpeechRecognizerState_Processing);
++        recognizer_set_state(impl, SpeechRecognizerState_Idle);
++        InterlockedDecrement(&impl->recognizing);
++    }
+ 
+     TRACE("recognizer %p: status %u.\n", impl, status);
+     if (SUCCEEDED(hr = speech_result_create(status, L"", SpeechRecognitionConfidence_Rejected,
+@@ -1140,56 +1212,6 @@ static const struct IActivationFactoryVtbl activation_factory_vtbl =
+ 
+ DEFINE_IINSPECTABLE(recognizer_factory, ISpeechRecognizerFactory, struct recognizer_statics, IActivationFactory_iface)
+ 
+-static HRESULT recognizer_factory_create_audio_capture(struct session *session)
+-{
+-    const REFERENCE_TIME buffer_duration = 5000000; /* 0.5 second */
+-    IMMDeviceEnumerator *mm_enum = NULL;
+-    IMMDevice *mm_device = NULL;
+-    WAVEFORMATEX wfx = { 0 };
+-    WCHAR *str = NULL;
+-    HRESULT hr = S_OK;
+-
+-    if (!(session->audio_buf_event = CreateEventW(NULL, FALSE, FALSE, NULL)))
+-        return HRESULT_FROM_WIN32(GetLastError());
+-
+-    if (FAILED(hr = CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_INPROC_SERVER, &IID_IMMDeviceEnumerator, (void **)&mm_enum)))
+-        goto cleanup;
+-
+-    if (FAILED(hr = IMMDeviceEnumerator_GetDefaultAudioEndpoint(mm_enum, eCapture, eMultimedia, &mm_device)))
+-        goto cleanup;
+-
+-    if (FAILED(hr = IMMDevice_Activate(mm_device, &IID_IAudioClient, CLSCTX_INPROC_SERVER, NULL, (void **)&session->audio_client)))
+-        goto cleanup;
+-
+-    hr = IMMDevice_GetId(mm_device, &str);
+-    TRACE("selected capture device ID: %s, hr %#lx\n", debugstr_w(str), hr);
+-
+-    wfx.wFormatTag = WAVE_FORMAT_PCM;
+-    wfx.nSamplesPerSec = 16000;
+-    wfx.nChannels = 1;
+-    wfx.wBitsPerSample = 16;
+-    wfx.nBlockAlign = (wfx.wBitsPerSample + 7) / 8 * wfx.nChannels;
+-    wfx.nAvgBytesPerSec = wfx.nSamplesPerSec * wfx.nBlockAlign;
+-    TRACE("wfx tag %u, channels %u, samples %lu, bits %u, align %u.\n", wfx.wFormatTag, wfx.nChannels, wfx.nSamplesPerSec, wfx.wBitsPerSample, wfx.nBlockAlign);
+-
+-    if (FAILED(hr = IAudioClient_Initialize(session->audio_client, AUDCLNT_SHAREMODE_SHARED,
+-            AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, buffer_duration, 0, &wfx, NULL)))
+-        goto cleanup;
+-
+-    if (FAILED(hr = IAudioClient_SetEventHandle(session->audio_client, session->audio_buf_event)))
+-        goto cleanup;
+-
+-    hr = IAudioClient_GetService(session->audio_client, &IID_IAudioCaptureClient, (void **)&session->capture_client);
+-
+-    session->capture_wfx = wfx;
+-
+-cleanup:
+-    if (mm_device) IMMDevice_Release(mm_device);
+-    if (mm_enum) IMMDeviceEnumerator_Release(mm_enum);
+-    CoTaskMemFree(str);
+-    return hr;
+-}
+-
+ static HRESULT WINAPI recognizer_factory_Create( ISpeechRecognizerFactory *iface, ILanguage *language, ISpeechRecognizer **speechrecognizer )
+ {
+     struct recognizer *impl;
+@@ -1242,9 +1264,6 @@ static HRESULT WINAPI recognizer_factory_Create( ISpeechRecognizerFactory *iface
+     if (FAILED(hr = vector_inspectable_create(&constraints_iids, (IVector_IInspectable**)&session->constraints)))
+         goto error;
+ 
+-    if (FAILED(hr = recognizer_factory_create_audio_capture(session)))
+-        goto error;
+-
+     InitializeCriticalSectionEx(&session->cs, 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO);
+     session->cs.DebugInfo->Spare[0] = (DWORD_PTR)(__FILE__ ": recognition_session.cs");
+ 
+@@ -1260,9 +1279,6 @@ static HRESULT WINAPI recognizer_factory_Create( ISpeechRecognizerFactory *iface
+     return S_OK;
+ 
+ error:
+-    if (session->capture_client) IAudioCaptureClient_Release(session->capture_client);
+-    if (session->audio_client) IAudioClient_Release(session->audio_client);
+-    if (session->audio_buf_event) CloseHandle(session->audio_buf_event);
+     if (session->constraints) IVector_ISpeechRecognitionConstraint_Release(session->constraints);
+     if (session->worker_control_event) CloseHandle(session->worker_control_event);
+     if (impl->language) ILanguage_Release(impl->language);
