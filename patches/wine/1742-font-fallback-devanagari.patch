@@ -1,0 +1,30 @@
+Subject: win32u: the computer's own Devanagari and Chinese fonts for characters no other font has
+
+They were drawn as boxes, as none of the fonts Windows links is there.
+
+diff --git a/dlls/win32u/font.c b/dlls/win32u/font.c
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -2766,6 +2766,13 @@
+ {
+     struct gdi_font_link *font_link;
+     struct gdi_font_link_entry *entry;
++    /* the computer's own fonts, for what none of Windows' has here: Devanagari, and the rest of the Chinese characters */
++    static const WCHAR hostW[][24] =
++    {
++        u"Nirmala UI", u"Mangal", u"Noto Sans Devanagari", u"Lohit Devanagari",
++        u"Noto Sans CJK TC", u"Noto Sans CJK SC", u"Noto Sans CJK JP", u"Noto Sans CJK KR"
++    };
++    unsigned int i;
+     const WCHAR* font_name = (WCHAR *)font->otm.otmpFaceName;
+ 
+     if ((font_link = find_gdi_font_link( font_name )))
+@@ -2802,6 +2809,8 @@
+                     add_child_font( font, entry->family_name );
+             }
+         }
++        for (i = 0; i < ARRAY_SIZE(hostW); i++)
++            if (facename_compare( font_name, hostW[i], -1 )) add_child_font( font, hostW[i] );
+     }
+ }
+ 

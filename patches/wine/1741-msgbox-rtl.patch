@@ -1,0 +1,32 @@
+Subject: user32: MB_RIGHT and MB_RTLREADING for the text of message boxes
+
+A static control with WS_EX_RTLREADING draws its text in that order too.
+
+diff --git a/dlls/user32/msgbox.c b/dlls/user32/msgbox.c
+--- a/dlls/user32/msgbox.c
++++ b/dlls/user32/msgbox.c
+@@ -118,7 +118,11 @@
+         NtUserSetWindowPos( hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE );
+ 
+     TRACE_(msgbox)("%s\n", debugstr_w(lpszText));
+-    SetWindowTextW(GetDlgItem(hwnd, MSGBOX_IDTEXT), lpszText);
++    hItem = GetDlgItem(hwnd, MSGBOX_IDTEXT);
++    if (lpmb->dwStyle & (MB_RIGHT | MB_RTLREADING))
++        SetWindowLongW(hItem, GWL_EXSTYLE, GetWindowLongW(hItem, GWL_EXSTYLE) |
++                       (lpmb->dwStyle & MB_RIGHT ? WS_EX_RIGHT : 0) | (lpmb->dwStyle & MB_RTLREADING ? WS_EX_RTLREADING : 0));
++    SetWindowTextW(hItem, lpszText);
+ 
+     /* Remove not selected buttons and assign the WS_GROUP style to the first button */
+     hItem = 0;
+diff --git a/dlls/user32/static.c b/dlls/user32/static.c
+--- a/dlls/user32/static.c
++++ b/dlls/user32/static.c
+@@ -638,6 +638,8 @@
+ 
+     if (GetWindowLongW( hwnd, GWL_EXSTYLE ) & WS_EX_RIGHT)
+         format = DT_RIGHT | (format & ~(DT_LEFT | DT_CENTER));
++    if (GetWindowLongW( hwnd, GWL_EXSTYLE ) & WS_EX_RTLREADING)
++        format |= DT_RTLREADING;
+ 
+     if (style & SS_NOPREFIX)
+         format |= DT_NOPREFIX;
