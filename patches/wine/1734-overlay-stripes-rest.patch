@@ -1,0 +1,144 @@
+Subject: pogueoverlay: The menu's stripes come to rest when nobody has done anything for five minutes.
+
+They slow down over two seconds, and come up to speed again in one with the next key, button, stick, touch or movement
+of the mouse. At rest their timer is stopped and nothing is drawn for them.
+
+diff --git a/programs/pogueoverlay/main.c b/programs/pogueoverlay/main.c
+--- a/programs/pogueoverlay/main.c
++++ b/programs/pogueoverlay/main.c
+@@ -184,7 +184,8 @@
+ #define FADE_STEPS 6
+ 
+ /* the panel slides in from the left as the menu opens and out as it closes (the game has its input back at once);
+- * its stripes drift slowly while the game is paused. WINE_OVERLAY_MOTION=0 (Pogue's Reduce motion): neither. */
++ * its stripes drift slowly while the game is paused, and come to rest when nobody has done anything for a while.
++ * WINE_OVERLAY_MOTION=0 (Pogue's Reduce motion): neither. */
+ #define SLIDE_IN_MS  220
+ #define SLIDE_OUT_MS 180
+ static DWORD slide_start;
+@@ -192,6 +193,13 @@
+ static BOOL motion = TRUE;
+ static float drift;
+ static DWORD drift_last;
++#define DRIFT_REST_MS     300000   /* without input for this long they slow down */
++#define DRIFT_SLOWING_MS  2000
++#define DRIFT_STARTING_MS 1000
++static float drift_speed = 1.0f;   /* 0 (still) to 1 */
++static BOOL drift_resting;         /* still, with the timer stopped, until the next input */
++static DWORD input_last;           /* when the player last did something */
++static POINT pointer_last;
+ static BOOL shown_in_place;   /* the window has a whole frame of the menu in its place, fully opaque */
+ 
+ /* the game behind the menu */
+@@ -961,6 +969,33 @@
+         SetTimer( overlay_hwnd, TIMER_DRIFT, 66, NULL );
+     }
+     else KillTimer( overlay_hwnd, TIMER_DRIFT );
++    drift_resting = FALSE;
++}
++
++/* the player did something: resting stripes set off again, from where they stopped */
++static void note_input(void)
++{
++    if (!menu_open) return;
++    input_last = GetTickCount();
++    if (drift_resting) set_drift();
++}
++
++static void move_stripes(void)
++{
++    DWORD now = GetTickCount(), elapsed = now - drift_last;
++    float before = drift_speed;
++
++    if (now - input_last >= DRIFT_REST_MS) drift_speed = max( before - elapsed / (float)DRIFT_SLOWING_MS, 0.0f );
++    else drift_speed = min( before + elapsed / (float)DRIFT_STARTING_MS, 1.0f );
++    /* 8 pixels a second at 720p */
++    drift = fmodf( drift + elapsed * 0.008f * scale * (before + drift_speed) / 2.0f, 22.0f * scale );
++    drift_last = now;
++    if (!drift_speed)
++    {
++        KillTimer( overlay_hwnd, TIMER_DRIFT );
++        drift_resting = TRUE;
++    }
++    redraw_drift();
+ }
+ 
+ /* the menu gone, once slid out */
+@@ -1562,6 +1597,7 @@
+     if (keep_game_active || focus_untold) SetPropW( overlay_hwnd, L"__wine_pogue_keep_game_active", game );
+     if (focus_untold) SetPropW( overlay_hwnd, L"__wine_pogue_focus_untold", game );   /* user32's GetForegroundWindow */
+     menu_cursor_saved = GetCursorPos( &menu_cursor );
++    pointer_last = menu_cursor;
+     menu_clicked = FALSE;
+     SetWindowPos( overlay_hwnd, HWND_TOPMOST, screen_x, screen_y, width, height, SWP_SHOWWINDOW );
+     SetForegroundWindow( overlay_hwnd );
+@@ -1571,6 +1607,8 @@
+     SetTimer( overlay_hwnd, TIMER_CLOCK, 1000, NULL );
+     set_pad_poll( PAD_POLL_MS );
+     if (!keep_game_active) pause_game();
++    drift_speed = 1.0f;
++    input_last = GetTickCount();
+     set_drift();
+ }
+ 
+@@ -2589,6 +2627,7 @@
+     BOOL down = !(info->flags & LLKHF_UP);
+ 
+     if (code != HC_ACTION || (releasing_keys && info->flags & LLKHF_INJECTED)) return CallNextHookEx( 0, code, wparam, lparam );
++    note_input();
+     if (info->vkCode == VK_SHIFT || info->vkCode == VK_LSHIFT || info->vkCode == VK_RSHIFT) shift_held = down;
+     if (info->vkCode == VK_ESCAPE)
+     {
+@@ -2627,6 +2666,9 @@
+ 
+     if (code != HC_ACTION || !menu_open || (releasing_keys && info->flags & LLMHF_INJECTED)) return CallNextHookEx( 0, code, wparam, lparam );
+     if (wparam != WM_MOUSEMOVE) menu_clicked = TRUE;
++    /* a move to where the pointer already is comes from no player */
++    if (wparam != WM_MOUSEMOVE || info->pt.x != pointer_last.x || info->pt.y != pointer_last.y) note_input();
++    pointer_last = info->pt;
+     PostMessageW( overlay_hwnd, WM_OVERLAY_MOUSE, wparam, MAKELPARAM( info->pt.x, info->pt.y ) );
+     /* motion goes on to Wine, so the pointer moves and the menu's window (not the game's) is the one under it, with
+      * the menu's cursor; win32u keeps all mouse input from the game while the menu is open. The rest stops here (and
+@@ -2693,6 +2735,8 @@
+ #define PAD_ACTIONS (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_START)
+ static void poll_pads(void)
+ {
++    static DWORD active_last;
++    DWORD active = 0;   /* buttons, triggers and clear tilts of either stick: a change is the player's */
+     WORD buttons = 0, pressed, released;
+     SHORT stick = 0, stick_x = 0;
+     DWORD i, now = GetTickCount();
+@@ -2706,9 +2750,16 @@
+         if (pXInputGetState( i, &state )) continue;
+         connected++;
+         buttons |= state.Gamepad.wButtons;
++        if (state.Gamepad.bLeftTrigger > 60) active |= 0x10000;
++        if (state.Gamepad.bRightTrigger > 60) active |= 0x20000;
++        if (abs( state.Gamepad.sThumbLX ) > 6000 || abs( state.Gamepad.sThumbLY ) > 6000) active |= 0x40000;
++        if (abs( state.Gamepad.sThumbRX ) > 6000 || abs( state.Gamepad.sThumbRY ) > 6000) active |= 0x80000;
+         if (abs( state.Gamepad.sThumbLY ) > abs( stick )) stick = state.Gamepad.sThumbLY;
+         if (abs( state.Gamepad.sThumbLX ) > abs( stick_x )) stick_x = state.Gamepad.sThumbLX;
+     }
++    active |= buttons;
++    if (active != active_last) note_input();
++    active_last = active;
+     if (stick > 16000) buttons |= XINPUT_GAMEPAD_DPAD_UP;
+     if (stick < -16000) buttons |= XINPUT_GAMEPAD_DPAD_DOWN;
+     if (stick_x > 16000) buttons |= XINPUT_GAMEPAD_DPAD_RIGHT;
+@@ -3019,15 +3070,8 @@
+             redraw();
+             break;
+         case TIMER_DRIFT:
+-        {
+-            DWORD now = GetTickCount();
+-
+-            /* 8 pixels a second at 720p */
+-            drift = fmodf( drift + (now - drift_last) * 0.008f * scale, 22.0f * scale );
+-            drift_last = now;
+-            if (menu_open) redraw_drift();
++            if (menu_open) move_stripes();
+             break;
+-        }
+         case TIMER_PAD:
+             poll_pads();
+             break;
