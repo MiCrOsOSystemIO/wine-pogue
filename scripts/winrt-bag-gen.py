@@ -444,6 +444,7 @@ class Gen:
                         % (self.release_hook, self.release_hook))
         head.append('\n' if self.query_hook or self.release_hook else '')
         if self.xaml: head.append('#include <locale.h>\n_locale_t c_locale(void);   /* box.c: markup\'s numbers have a point in any language */\n')
+        else: head.append('#include "wine/c_locale.h"\n')
         head.append('#include "wine/winrt_bag.h"\n\nWINE_DEFAULT_DEBUG_CHANNEL(%s);\n\n' % (self.channel or self.prefix))
         for s in sorted(self.structs):
             hfa = re.match(r'bag_struct([fd])(\d+)$', s)
@@ -533,7 +534,7 @@ class Gen:
                 '        argb = wcstoul( str + 1, NULL, 16 );\n        if (wcslen( str ) == 7) argb |= 0xff000000;\n'
                 '        rgba[0] = argb >> 24; rgba[1] = argb >> 16; rgba[2] = argb >> 8; rgba[3] = argb;\n'
                 '        bag_put_value( object, i, rgba, sizeof(rgba) );\n        return TRUE;\n    }\n'
-                '    }\n    return FALSE;\n}\n\n' % {'p': self.prefix, 'wcstod': '_wcstod_l( str, NULL, c_locale() )' if self.xaml else 'wcstod( str, NULL )'})
+                '    }\n    return FALSE;\n}\n\n' % {'p': self.prefix, 'wcstod': '_wcstod_l( str, NULL, c_locale() )' if self.xaml else 'c_wcstod( str, NULL )'})
         out += '/* classes to register:\n%s */\n' % ''.join(' *   %s\n' % n for n in registered)
         return out
 
