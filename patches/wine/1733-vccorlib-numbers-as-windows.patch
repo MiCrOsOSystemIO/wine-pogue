@@ -1,0 +1,189 @@
+Subject: vccorlib140, vccorlib110: Numbers as text are what Windows' libraries write
+
+C++/CX's ToString wrote large and small numbers as "1e+06", and infinity as "inf", where Windows has "1E+06" and
+"INF". The null character is an empty string. As on Windows, the decimal mark is the one of the language the app gave
+the C runtime. An app made with Visual C++ 2012 gives it to msvcr110, so vccorlib110 now writes its numbers with that
+one, also in its style ("1E+006", "1.#INF"), instead of always with a point.
+diff --git a/dlls/vccorlib110/Makefile.in b/dlls/vccorlib110/Makefile.in
+--- a/dlls/vccorlib110/Makefile.in
++++ b/dlls/vccorlib110/Makefile.in
+@@ -1,3 +1,4 @@
++EXTRADEFS = -DVCCORLIB_VER=110
+ MODULE    = vccorlib110.dll
+ IMPORTS   = combase oleaut32
+ PARENTSRC = ../vccorlib140
+diff --git a/dlls/vccorlib140/tests/vccorlib.c b/dlls/vccorlib140/tests/vccorlib.c
+--- a/dlls/vccorlib140/tests/vccorlib.c
++++ b/dlls/vccorlib140/tests/vccorlib.c
+@@ -21,6 +21,8 @@
+ 
+ #define COBJMACROS
+ 
++#include <locale.h>
++#include <math.h>
+ #include <stdbool.h>
+ #include <stdint.h>
+ #include <setjmp.h>
+@@ -2243,6 +2245,83 @@
+     test_hstring(str, L"{af86e2e0-b12d-4c6a-9c5a-d7aa65101e90}");
+ }
+ 
++static void test_ToString_locale(void)
++{
++    static const struct
++    {
++        DOUBLE val;
++        const WCHAR *c;
++        const WCHAR *german;
++    }
++    tests[] =
++    {
++        {0.0,         L"0",            L"0"},
++        {-0.0,        L"-0",           L"-0"},
++        {100.0,       L"100",          L"100"},
++        {2.75,        L"2.75",         L"2,75"},
++        {-2.75,       L"-2.75",        L"-2,75"},
++        {0.0001,      L"0.0001",       L"0,0001"},
++        {999999.0,    L"999999",       L"999999"},
++        {1000000.0,   L"1E+06",        L"1E+06"},
++        {1234567.25,  L"1.23457E+06",  L"1,23457E+06"},
++        {1.5e-7,      L"1.5E-07",      L"1,5E-07"},
++        {INFINITY,    L"INF",          L"INF"},
++        {-INFINITY,   L"-INF",         L"-INF"},
++    };
++    static const DOUBLE max_double = 1.7976931348623157e308;
++    static const UINT32 nan32 = 0x7fc00000, ind32 = 0xffc00000;
++    static const UINT64 nan64 = 0x7ff8000000000000, ind64 = 0xfff8000000000000;
++    static const INT32 int32 = -1234567;
++    static const WCHAR nul = 0;
++    char *(__cdecl *p_setlocale)(int, const char *);
++    unsigned int i, german;
++    HSTRING str;
++
++    /* vccorlib140 formats numbers with ucrtbase, in the language set there. */
++    p_setlocale = (void *)GetProcAddress(LoadLibraryA("ucrtbase.dll"), "setlocale");
++    ok(p_setlocale != NULL, "setlocale not available.\n");
++
++    for (german = 0; german < 2; german++)
++    {
++        if (german && !p_setlocale(LC_ALL, "German"))
++        {
++            skip("No German locale.\n");
++            break;
++        }
++
++        for (i = 0; i < ARRAY_SIZE(tests); i++)
++        {
++            const WCHAR *exp = german ? tests[i].german : tests[i].c;
++            FLOAT float32 = tests[i].val;
++
++            winetest_push_context("%s %u", german ? "German" : "C", i);
++            str = p_float64_ToString(&tests[i].val);
++            test_hstring(str, exp);
++            str = p_float32_ToString(&float32);
++            test_hstring(str, exp);
++            winetest_pop_context();
++        }
++
++        str = p_float64_ToString(&max_double);
++        test_hstring(str, german ? L"1,79769E+308" : L"1.79769E+308");
++        str = p_float64_ToString((const DOUBLE *)&nan64);
++        test_hstring(str, L"NAN");
++        str = p_float64_ToString((const DOUBLE *)&ind64);
++        test_hstring(str, L"-NAN(IND)");
++        str = p_float32_ToString((const FLOAT *)&nan32);
++        test_hstring(str, L"NAN");
++        str = p_float32_ToString((const FLOAT *)&ind32);
++        test_hstring(str, L"-NAN(IND)");
++        str = p_int32_ToString(&int32);
++        test_hstring(str, L"-1234567");
++    }
++    p_setlocale(LC_ALL, "C");
++
++    str = p_char16_ToString(&nul);
++    ok(WindowsIsStringEmpty(str), "got str %s\n", debugstr_hstring(str));
++    WindowsDeleteString(str);
++}
++
+ #define test_rtti_names(obj, pretty, mangled) test_rtti_names_(__LINE__, obj, pretty, mangled)
+ static void test_rtti_names_(int line, void *obj, const char *exp_pretty_name, const char *exp_mangled_name)
+ {
+@@ -2677,6 +2756,7 @@
+     test_GetWeakReference();
+     test___abi_ObjectToString();
+     test_ToString();
++    test_ToString_locale();
+     test_Delegate();
+     test_EventSource();
+     test_EventSource_marshaling();
+diff --git a/dlls/vccorlib140/vccorlib.c b/dlls/vccorlib140/vccorlib.c
+--- a/dlls/vccorlib140/vccorlib.c
++++ b/dlls/vccorlib140/vccorlib.c
+@@ -731,6 +731,27 @@
+     return obj;
+ }
+ 
++#if VCCORLIB_VER == 110
++/* Visual C++ 2012's vccorlib110 writes numbers with msvcr110, the C runtime of its apps: in the language they gave that one
++ * with setlocale, and in its style (1E+006, 1.#INF). */
++static int format_string(WCHAR *buf, size_t len, const WCHAR *fmt, va_list args)
++{
++    static int (__cdecl *p_vsnwprintf)(WCHAR *, size_t, const WCHAR *, va_list);
++    HMODULE msvcr110;
++
++    if (!p_vsnwprintf && (msvcr110 = LoadLibraryW(L"msvcr110.dll")))
++        p_vsnwprintf = (void *)GetProcAddress(msvcr110, "_vsnwprintf");
++    if (p_vsnwprintf) return p_vsnwprintf(buf, len, fmt, args);
++    return vswprintf(buf, len, fmt, args);
++}
++#else
++/* As on Windows, vccorlib140 writes numbers in the language the app gave the C runtime with setlocale. */
++static int format_string(WCHAR *buf, size_t len, const WCHAR *fmt, va_list args)
++{
++    return vswprintf(buf, len, fmt, args);
++}
++#endif
++
+ static HRESULT hstring_sprintf(HSTRING *out, const WCHAR *fmt, ...)
+ {
+     WCHAR buf[100];
+@@ -738,7 +759,7 @@
+     int len;
+ 
+     va_start(args, fmt);
+-    len = vswprintf(buf, ARRAY_SIZE(buf), fmt, args);
++    len = format_string(buf, ARRAY_SIZE(buf), fmt, args);
+     va_end(args);
+     return WindowsCreateString(buf, len, out);
+ }
+@@ -777,9 +798,10 @@
+     HSTRING str;
+     HRESULT hr;
+ 
+-    TRACE("(%p): stub!\n", this);
++    TRACE("(%p)\n", this);
+ 
+-    if (FAILED((hr = hstring_sprintf(&str, L"%c", *this))))
++    /* The null character gives an empty string. */
++    if (FAILED((hr = WindowsCreateString(this, *this ? 1 : 0, &str))))
+         __abi_WinRTraiseCOMException(hr);
+     return str;
+ }
+@@ -791,7 +813,7 @@
+ 
+     TRACE("(%p)\n", this);
+ 
+-    if (FAILED((hr = hstring_sprintf(&str, L"%g", *this))))
++    if (FAILED((hr = hstring_sprintf(&str, L"%G", *this))))
+         __abi_WinRTraiseCOMException(hr);
+     return str;
+ }
+@@ -803,7 +825,7 @@
+ 
+     TRACE("(%p)\n", this);
+ 
+-    if (FAILED((hr = hstring_sprintf(&str, L"%g", *this))))
++    if (FAILED((hr = hstring_sprintf(&str, L"%G", *this))))
+         __abi_WinRTraiseCOMException(hr);
+     return str;
+ }
