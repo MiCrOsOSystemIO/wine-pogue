@@ -13,7 +13,7 @@ source "$(dirname "$0")/../../scripts/common.sh"
 TMP="${1:-$BUILD/clr/test-run}"
 export WINEPREFIX="$TMP/prefix" WINEARCH=win64 PATH="$WINE_ROOT/bin:$PATH"
 # mscoree stays on: it is what starts CoreCLR for these apps
-export WINEDLLOVERRIDES="mshtml=d" WINE_CORE_WINDOWED=1 WINEDEBUG="${WINEDEBUG:-err+all,fixme-all}"
+export WINEDLLOVERRIDES="mshtml,winemenubuilder.exe=d" WINE_CORE_WINDOWED=1 WINEDEBUG="${WINEDEBUG:-err+all,fixme-all}"
 [ -d "$WINEPREFIX" ] || { info "Creating a test prefix in $WINEPREFIX"; wineboot -i >/dev/null 2>&1; wineserver -w; }
 python3 -I "$REPO/scripts/uwptool.py" install-clr "$WINEPREFIX/drive_c" "$BUILD/clr/store" x64 x86 | sed 's/^/  /' ||
     die "could not install the .NET Core runtime"

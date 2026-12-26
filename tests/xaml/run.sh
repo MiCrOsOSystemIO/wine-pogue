@@ -11,7 +11,7 @@ source "$(dirname "$0")/../../scripts/common.sh"
 TMP="${1:-$(mktemp -d)}"
 mkdir -p "$TMP"
 export WINEPREFIX="$TMP/prefix" WINEARCH=win64 PATH="$WINE_ROOT/bin:$PATH"
-export WINEDLLOVERRIDES="mscoree,mshtml=d" WINE_CORE_WINDOWED=1 WINEDEBUG="${WINEDEBUG:-err+all,fixme+xaml}"
+export WINEDLLOVERRIDES="mscoree,mshtml,winemenubuilder.exe=d" WINE_CORE_WINDOWED=1 WINEDEBUG="${WINEDEBUG:-err+all,fixme+xaml}"
 [ -d "$WINEPREFIX" ] || { info "Creating a test prefix in $WINEPREFIX"; wineboot -i >/dev/null 2>&1; wineserver -w; }
 cd "$WINEPREFIX/drive_c" || exit 1
 RC=0

@@ -10,7 +10,7 @@ source "$(dirname "$0")/../../scripts/common.sh"
 TMP="${1:-$(mktemp -d)}"
 mkdir -p "$TMP"
 export WINEPREFIX="$TMP/prefix" WINEARCH=win64 PATH="$WINE_ROOT/bin:$PATH"
-export WINEDLLOVERRIDES="mscoree,mshtml=d" WINEDEBUG="${WINEDEBUG:-err+all}"
+export WINEDLLOVERRIDES="mscoree,mshtml,winemenubuilder.exe=d" WINEDEBUG="${WINEDEBUG:-err+all}"
 [ -d "$WINEPREFIX" ] || { info "Creating a test prefix in $WINEPREFIX"; wineboot -i >/dev/null 2>&1; wineserver -w; }
 cp "$BUILD/tests/coreinput/coreinput.exe" "$WINEPREFIX/drive_c/"
 cd "$WINEPREFIX/drive_c" || exit 1

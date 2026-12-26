@@ -13,7 +13,7 @@ rm -rf "$TMP/root" && mkdir -p "$TMP"
 dir="$(LANGUAGE= LC_ALL= LANG=de_DE.UTF-8 python3 -I "$REPO/scripts/uwptool.py" extract-package "$BUNDLE" "$TMP/root" | tail -1)"
 ls "$dir/.wine-pogue-resources" >/dev/null 2>&1 || die "no resource package was unpacked"
 cp "$BUILD/tests/resources/resprobe.exe" "$dir/"
-export PATH="$WINE_ROOT/bin:$PATH" WINEPREFIX="$TMP/prefix" WINEDEBUG="${WINEDEBUG:-err+all,fixme-all}" WINEDLLOVERRIDES="mshtml=d"
+export PATH="$WINE_ROOT/bin:$PATH" WINEPREFIX="$TMP/prefix" WINEDEBUG="${WINEDEBUG:-err+all,fixme-all}" WINEDLLOVERRIDES="mshtml,winemenubuilder.exe=d"
 rc=0
 for locale in de_DE.UTF-8 en_US.UTF-8; do
     echo "== $locale"
