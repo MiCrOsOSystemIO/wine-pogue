@@ -29,7 +29,7 @@ if command -v ffmpeg >/dev/null && [ ! -f media/clip.mp4 ]; then
     ffmpeg -nostdin -loglevel error -y -f lavfi -i sine=frequency=660:sample_rate=44100:duration=2 \
         -c:a flac media/test.flac || info "could not make the media clips"
 fi
-if command -v gamescope >/dev/null; then HEADLESS=(gamescope --backend headless -W 1280 -H 720 -w 1280 -h 720 --)
+if command -v gamescope >/dev/null; then HEADLESS=(env -u WAYLAND_DISPLAY gamescope --backend headless -W 1280 -H 720 -w 1280 -h 720 --)
 else HEADLESS=(xvfb-run -a -s "-screen 0 1280x720x24"); fi
 RC=0
 # xamlphone: the XAML app in phone mode (a portrait window the app turns sideways)
