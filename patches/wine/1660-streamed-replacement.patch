@@ -1,0 +1,154 @@
+Subject: windows.storage.applicationdata: A file is replaced by streamed data once that is complete.
+
+ReplaceWithStreamedFileAsync and ReplaceWithStreamedFileFromUriAsync emptied the file first, and a download or an app that
+failed left it empty or cut short. The data goes to a temporary file, which takes the file's place at the end.
+
+diff --git a/dlls/windows.storage.applicationdata/streamed.c b/dlls/windows.storage.applicationdata/streamed.c
+index feb37388..59acb904 100644
+--- a/dlls/windows.storage.applicationdata/streamed.c
++++ b/dlls/windows.storage.applicationdata/streamed.c
+@@ -34,6 +34,8 @@ struct request
+     IStreamedFileDataRequest IStreamedFileDataRequest_iface;
+     LONG ref;
+     IOutputStream *stream;   /* NULL once closed */
++    BOOL failed;             /* the handler gave up: a file to replace stays as it was */
++    WCHAR *work, *target;    /* the file written to and the one it replaces, or NULL */
+     CRITICAL_SECTION cs;
+ };
+ 
+@@ -67,6 +69,26 @@ static ULONG WINAPI request_AddRef( IOutputStream *iface )
+     return InterlockedIncrement( &request_from_IOutputStream( iface )->ref );
+ }
+ 
++/* work, now complete, takes the place of target; or it goes, with the folder streamed_path made for it */
++static HRESULT finish_replace( const WCHAR *work, const WCHAR *target, BOOL failed )
++{
++    HRESULT hr = S_OK;
++    WCHAR *dir, *name;
++
++    if (!failed && !MoveFileExW( work, target, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH ) &&
++        !CopyFileW( work, target, FALSE ))  /* open somewhere without FILE_SHARE_DELETE */
++        hr = HRESULT_FROM_WIN32( GetLastError() );
++    if (FAILED(hr)) WARN( "%s was not replaced: %#lx.\n", debugstr_w(target), hr );
++    DeleteFileW( work );
++    if ((dir = wcsdup( work )))
++    {
++        if ((name = wcsrchr( dir, '\\' ))) *name = 0;
++        RemoveDirectoryW( dir );
++        free( dir );
++    }
++    return hr;
++}
++
+ static void request_close( struct request *impl )
+ {
+     IOutputStream *stream;
+@@ -83,6 +105,7 @@ static void request_close( struct request *impl )
+         IClosable_Release( closable );
+     }
+     IOutputStream_Release( stream );
++    if (impl->target) finish_replace( impl->work, impl->target, impl->failed );
+ }
+ 
+ static ULONG WINAPI request_Release( IOutputStream *iface )
+@@ -94,6 +117,8 @@ static ULONG WINAPI request_Release( IOutputStream *iface )
+     {
+         request_close( impl );
+         DeleteCriticalSection( &impl->cs );
++        free( impl->work );
++        free( impl->target );
+         free( impl );
+     }
+     return ref;
+@@ -195,6 +220,7 @@ REQUEST_IINSPECTABLE( request_data, IStreamedFileDataRequest, IStreamedFileDataR
+ static HRESULT WINAPI request_data_FailAndClose( IStreamedFileDataRequest *iface, StreamedFileFailureMode mode )
+ {
+     TRACE( "iface %p, mode %d.\n", iface, mode );
++    request_data_impl( iface )->failed = TRUE;
+     request_close( request_data_impl( iface ) );
+     return S_OK;
+ }
+@@ -213,6 +239,7 @@ static const IStreamedFileDataRequestVtbl request_data_vtbl =
+ struct fill
+ {
+     WCHAR *path;
++    WCHAR *target;   /* the file path replaces once it is complete, or NULL */
+     IStreamedFileDataRequestedHandler *handler;
+     WCHAR *url;
+ };
+@@ -227,6 +254,7 @@ static DWORD WINAPI fill_thread( void *arg )
+     {
+         hr = URLDownloadToFileW( NULL, fill->url, fill->path, 0, NULL );
+         TRACE( "downloaded %s to %s: %#lx.\n", debugstr_w(fill->url), debugstr_w(fill->path), hr );
++        if (fill->target) finish_replace( fill->path, fill->target, FAILED(hr) );
+         free( fill->url );
+     }
+     else if ((request = calloc( 1, sizeof(*request) )))
+@@ -237,12 +265,23 @@ static DWORD WINAPI fill_thread( void *arg )
+         request->ref = 1;
+         InitializeCriticalSection( &request->cs );
+         if (SUCCEEDED(hr = file_output_stream_open( fill->path, &request->stream )))
++        {
++            if (fill->target)
++            {
++                request->work = fill->path;
++                request->target = fill->target;
++                fill->path = fill->target = NULL;
++            }
+             hr = IStreamedFileDataRequestedHandler_Invoke( fill->handler, &request->IOutputStream_iface );
+-        TRACE( "handler %p for %s: %#lx.\n", fill->handler, debugstr_w(fill->path), hr );
++            if (FAILED(hr)) request->failed = TRUE;
++        }
++        else if (fill->target) finish_replace( fill->path, fill->target, TRUE );
++        TRACE( "handler %p for %s: %#lx.\n", fill->handler, debugstr_w(request->work ? request->work : fill->path), hr );
+         IOutputStream_Release( &request->IOutputStream_iface );
+     }
+     if (fill->handler) IStreamedFileDataRequestedHandler_Release( fill->handler );
+     free( fill->path );
++    free( fill->target );
+     free( fill );
+     return 0;
+ }
+@@ -323,7 +362,7 @@ static void uri_file_name( const WCHAR *url, WCHAR *name, size_t size )
+ }
+ 
+ /* the file, made empty, completes the operation at once (as on Windows); the handler (or the download) fills it on a
+- * thread of its own */
++ * thread of its own. A file to replace keeps what is in it until all of the new data is there */
+ HRESULT streamed_file_create( const WCHAR *name, IStorageFile *replace, IStreamedFileDataRequestedHandler *handler,
+                               IUriRuntimeClass *uri, IAsyncOperation_StorageFile **operation )
+ {
+@@ -352,8 +391,15 @@ HRESULT streamed_file_create( const WCHAR *name, IStorageFile *replace, IStreame
+         hr = IStorageItem_get_Path( item, &str );
+         IStorageItem_Release( item );
+         if (FAILED(hr)) goto failed;
+-        fill->path = wcsdup( WindowsGetStringRawBuffer( str, NULL ) );
++        fill->target = wcsdup( WindowsGetStringRawBuffer( str, NULL ) );
+         WindowsDeleteString( str );
++        if (!fill->target) { hr = E_OUTOFMEMORY; goto failed; }
++        /* it must be one that can be written to */
++        handle = CreateFileW( fill->target, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
++                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL );
++        if (handle == INVALID_HANDLE_VALUE) { hr = HRESULT_FROM_WIN32( GetLastError() ); goto failed; }
++        CloseHandle( handle );
++        fill->path = streamed_path( L"replacement" );
+     }
+     else
+     {
+@@ -372,7 +418,7 @@ HRESULT streamed_file_create( const WCHAR *name, IStorageFile *replace, IStreame
+                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL );
+     if (handle == INVALID_HANDLE_VALUE) { hr = HRESULT_FROM_WIN32( GetLastError() ); goto failed; }
+     CloseHandle( handle );
+-    if (FAILED(hr = storage_file_create( fill->path, &file ))) goto failed;
++    if (FAILED(hr = storage_file_create( fill->target ? fill->target : fill->path, &file ))) goto failed;
+ 
+     if ((fill->handler = handler)) IStreamedFileDataRequestedHandler_AddRef( handler );
+     if (!(thread = CreateThread( NULL, 0, fill_thread, fill, 0, NULL )))
+@@ -388,6 +434,7 @@ HRESULT streamed_file_create( const WCHAR *name, IStorageFile *replace, IStreame
+ failed:
+     free( fill->url );
+     free( fill->path );
++    free( fill->target );
+     free( fill );
+     return hr;
+ }
