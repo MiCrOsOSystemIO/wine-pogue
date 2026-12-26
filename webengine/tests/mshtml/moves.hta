@@ -1,0 +1,11 @@
+<html><head><title>moves</title><style id="sheet">#hold { position: absolute; left: 20px; top: 300px; } #late { height: 0; } #tall { height: 3000px; }
+@keyframes away { from { margin-left: 0; } to { margin-left: 90px; } } .away { animation: away 0.5s linear forwards; }</style><script>
+// a control moves with its element: by scrolling, a style, a style sheet and an animation; each stands still for a while after it
+var steps = [
+  function () { window.scrollTo(0, 40); },
+  function () { document.getElementById("hold").style.top = "400px"; },
+  function () { document.styleSheets[0].addRule("#hold", "left: 50px"); },
+  function () { document.getElementById("hold").className = "away"; },
+  function () { window.close(); }];
+window.onload = function () { var n = 0; setInterval(function () { if (n < steps.length) steps[n++](); }, 1500); };
+</script></head><body style="margin:0"><div id="hold"><object id="c" classid="clsid:8856F961-340A-11D0-A96B-00C04FD705A2" width="200" height="100"></object></div><div id="tall"></div></body></html>
