@@ -1,0 +1,423 @@
+Subject: Numbers in JSON, HTTP headers and saved settings have a point in any language.
+
+An app that gives the C runtime a language with a decimal comma (setlocale) has
+these DLLs use it too. JSON with a decimal number wasn't read, and one was
+written with a comma; a header's "q=0.5" was 0; formatted numbers lost their
+decimals and "2.75" wasn't parsed; Single and Double settings were saved with a
+comma, for another language not to read. Ones saved so are still read.
+diff --git a/dlls/twinapi.appcore/calls_gen.c b/dlls/twinapi.appcore/calls_gen.c
+index c567516..7ee85b9 100644
+--- a/dlls/twinapi.appcore/calls_gen.c
++++ b/dlls/twinapi.appcore/calls_gen.c
+@@ -11,6 +11,7 @@
+ #define WIDL_using_Windows_Foundation
+ #include "windows.foundation.h"
+ #include "wine/debug.h"
++#include "wine/c_locale.h"
+ #include "wine/winrt_bag.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(twinapi);
+@@ -2299,7 +2300,7 @@ BOOL calls_set_markup( IInspectable *object, const WCHAR *name, const WCHAR *str
+     if ((i = bag_slot( cls, name )) < 0) return FALSE;
+     for (c = 0; bag_classes[c] && bag_classes[c] != cls; c++);
+     if (!bag_classes[c]) return FALSE;
+-    d = number ? *number : str ? wcstod( str, NULL ) : 0;
++    d = number ? *number : str ? c_wcstod( str, NULL ) : 0;
+     switch (bag_codes[c][i])
+     {
+     case 's':
+diff --git a/dlls/twinapi.appcore/core_gen.c b/dlls/twinapi.appcore/core_gen.c
+index a0a313a..d5c928e 100644
+--- a/dlls/twinapi.appcore/core_gen.c
++++ b/dlls/twinapi.appcore/core_gen.c
+@@ -14,6 +14,7 @@ static HRESULT core_app_private_query( IUnknown *outer, void **out );
+ #include "windows.applicationmodel.activation.h"
+ #include "roapi.h"
+ #include "windows.foundation.h"
++#include "wine/c_locale.h"
+ #include "wine/iid_once.h"
+ #include "wine/edge_handle.h"
+ 
+@@ -3942,7 +3943,7 @@ float core_view_scale(void)
+     WCHAR buf[32];
+ 
+     if (scale) return scale;
+-    if (GetEnvironmentVariableW(L"WINE_CORE_SCALE", buf, ARRAY_SIZE(buf)) && wcstod(buf, NULL) >= 1.0) scale = wcstod(buf, NULL);
++    if (GetEnvironmentVariableW(L"WINE_CORE_SCALE", buf, ARRAY_SIZE(buf)) && c_wcstod(buf, NULL) >= 1.0) scale = c_wcstod(buf, NULL);
+     else scale = 1.0f;
+     FIXME("view scale %f.\n", scale);
+     return scale;
+diff --git a/dlls/twinapi.appcore/core_input_gen.c b/dlls/twinapi.appcore/core_input_gen.c
+index b99effb..32c18a6 100644
+--- a/dlls/twinapi.appcore/core_input_gen.c
++++ b/dlls/twinapi.appcore/core_input_gen.c
+@@ -6,6 +6,7 @@
+ #include "windows.system.h"
+ #include "windows.ui.input.h"
+ #include "wine/debug.h"
++#include "wine/c_locale.h"
+ #include "wine/iid_once.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(twinapi);
+@@ -2172,7 +2173,15 @@ static BOOL sticks_enabled(void)
+         if (setting && wcschr( buffer, ',' ))
+         {
+             float v[5];
+-            if (swscanf( buffer, L"%f,%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3], &v[4] ) == 5)
++            WCHAR *p = buffer, *end;
++            int i;
++
++            for (i = 0; i < 5; i++, p = end + 1)
++            {
++                v[i] = c_wcstod( p, &end );
++                if (end == p || (i < 4 && *end != ',')) break;
++            }
++            if (i == 5)
+             {
+                 sticks.x[0] = v[0]; sticks.y[0] = v[1]; sticks.x[1] = v[2]; sticks.y[1] = v[3]; sticks.reach = v[4];
+             }
+diff --git a/dlls/twinapi.appcore/diagnostics_gen.c b/dlls/twinapi.appcore/diagnostics_gen.c
+index 871f9b6..0e28b0b 100644
+--- a/dlls/twinapi.appcore/diagnostics_gen.c
++++ b/dlls/twinapi.appcore/diagnostics_gen.c
+@@ -11,6 +11,7 @@
+ #define WIDL_using_Windows_Foundation
+ #include "windows.foundation.h"
+ #include "wine/debug.h"
++#include "wine/c_locale.h"
+ #include "wine/winrt_bag.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(diag);
+@@ -1745,7 +1746,7 @@ BOOL diag_set_markup( IInspectable *object, const WCHAR *name, const WCHAR *str,
+     if ((i = bag_slot( cls, name )) < 0) return FALSE;
+     for (c = 0; bag_classes[c] && bag_classes[c] != cls; c++);
+     if (!bag_classes[c]) return FALSE;
+-    d = number ? *number : str ? wcstod( str, NULL ) : 0;
++    d = number ? *number : str ? c_wcstod( str, NULL ) : 0;
+     switch (bag_codes[c][i])
+     {
+     case 's':
+diff --git a/dlls/windows.globalization/numberformatting.c b/dlls/windows.globalization/numberformatting.c
+index df1f9d7..1d70dd2 100644
+--- a/dlls/windows.globalization/numberformatting.c
++++ b/dlls/windows.globalization/numberformatting.c
+@@ -27,6 +27,7 @@
+ #define WIDL_using_Windows_Globalization_NumberFormatting
+ #include "windows.globalization.numberformatting.h"
+ #include "numberformatting2.h"
++#include "wine/c_locale.h"
+ #include "wine/iid_once.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(locale);
+@@ -282,7 +283,7 @@ static HRESULT format_double( struct formatter *impl, double value, HSTRING *res
+     negative = signbit( value );
+     magnitude = fabs( value );
+     /* the digits it naturally has: 15 significant ones, without trailing zeros */
+-    snprintf( natural, sizeof(natural), "%.15g", magnitude );
++    c_snprintf( natural, sizeof(natural), "%.15g", magnitude );
+     if ((e = strchr( natural, 'e' )))
+     {
+         int exponent = atoi( e + 1 );
+@@ -291,12 +292,12 @@ static HRESULT format_double( struct formatter *impl, double value, HSTRING *res
+     }
+     else if ((dot = strchr( natural, '.' ))) natural_fraction = strlen( dot + 1 );
+ 
+-    snprintf( digits, sizeof(digits), "%.0f", floor( magnitude ) );
++    c_snprintf( digits, sizeof(digits), "%.0f", floor( magnitude ) );
+     fraction = max( impl->fraction_digits, natural_fraction );
+     fraction = max( fraction, significant_fraction( impl, magnitude, magnitude >= 1.0 ? strlen( digits ) : 0 ) );
+     fraction = min( fraction, MAX_FRACTION );
+     if (magnitude >= 1e300) fraction = 0;   /* no room for more */
+-    snprintf( digits, sizeof(digits), "%.*f", fraction, magnitude );
++    c_snprintf( digits, sizeof(digits), "%.*f", fraction, magnitude );
+     layout( impl, digits, negative, magnitude == 0, result );
+     return S_OK;
+ }
+@@ -536,7 +537,7 @@ static HRESULT parse_double( struct formatter *impl, HSTRING text, IReference_DO
+     if (!value) return E_POINTER;
+     *value = NULL;
+     if (!normalize( impl, text, buf, sizeof(buf), &fraction )) return S_OK;
+-    number = strtod( buf, &end );
++    number = c_strtod( buf, &end );
+     if (*end) return S_OK;
+     number /= kind_scale( impl );
+     if (FAILED(hr = property_value_statics( &statics ))) return hr;
+diff --git a/dlls/windows.phone/phone_gen.c b/dlls/windows.phone/phone_gen.c
+index 65471c8..05990f4 100644
+--- a/dlls/windows.phone/phone_gen.c
++++ b/dlls/windows.phone/phone_gen.c
+@@ -11,6 +11,7 @@
+ #define WIDL_using_Windows_Foundation
+ #include "windows.foundation.h"
+ #include "wine/debug.h"
++#include "wine/c_locale.h"
+ #include "wine/winrt_bag.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(phone);
+@@ -6962,7 +6963,7 @@ BOOL phone_set_markup( IInspectable *object, const WCHAR *name, const WCHAR *str
+     if ((i = bag_slot( cls, name )) < 0) return FALSE;
+     for (c = 0; bag_classes[c] && bag_classes[c] != cls; c++);
+     if (!bag_classes[c]) return FALSE;
+-    d = number ? *number : str ? wcstod( str, NULL ) : 0;
++    d = number ? *number : str ? c_wcstod( str, NULL ) : 0;
+     switch (bag_codes[c][i])
+     {
+     case 's':
+diff --git a/dlls/windows.storage.applicationdata/propertyset.c b/dlls/windows.storage.applicationdata/propertyset.c
+index 65eca51..f465033 100644
+--- a/dlls/windows.storage.applicationdata/propertyset.c
++++ b/dlls/windows.storage.applicationdata/propertyset.c
+@@ -18,6 +18,7 @@
+ #include "private.h"
+ #include "roapi.h"
+ #include "wine/debug.h"
++#include "wine/c_locale.h"
+ #include "wine/iid_once.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(data);
+@@ -460,6 +461,15 @@ static WCHAR *hex_decode( const char *hex, size_t *count )
+     return out;
+ }
+ 
++/* a Single or Double of the file; one saved while the app's language had a decimal comma may have that */
++static double saved_number( char *str )
++{
++    char *comma = strchr( str, ',' );
++
++    if (comma) *comma = '.';
++    return c_strtod( str, NULL );
++}
++
+ /* whether the file at path is still the one this object wrote */
+ static BOOL is_saved_file( const struct property_set *impl )
+ {
+@@ -518,8 +528,8 @@ static void property_set_save( struct property_set *impl )
+         case PropertyType_UInt32: { UINT32 v = 0; IPropertyValue_GetUInt32( pv, &v ); snprintf( value, sizeof(value), "%u", v ); break; }
+         case PropertyType_Int64: { INT64 v = 0; IPropertyValue_GetInt64( pv, &v ); snprintf( value, sizeof(value), "%I64d", v ); break; }
+         case PropertyType_UInt64: { UINT64 v = 0; IPropertyValue_GetUInt64( pv, &v ); snprintf( value, sizeof(value), "%I64u", v ); break; }
+-        case PropertyType_Single: { float v = 0; IPropertyValue_GetSingle( pv, &v ); snprintf( value, sizeof(value), "%.9g", v ); break; }
+-        case PropertyType_Double: { double v = 0; IPropertyValue_GetDouble( pv, &v ); snprintf( value, sizeof(value), "%.17g", v ); break; }
++        case PropertyType_Single: { float v = 0; IPropertyValue_GetSingle( pv, &v ); c_snprintf( value, sizeof(value), "%.9g", v ); break; }
++        case PropertyType_Double: { double v = 0; IPropertyValue_GetDouble( pv, &v ); c_snprintf( value, sizeof(value), "%.17g", v ); break; }
+         case PropertyType_Boolean: { boolean v = 0; IPropertyValue_GetBoolean( pv, &v ); snprintf( value, sizeof(value), "%d", v ? 1 : 0 ); break; }
+         case PropertyType_Char16: { WCHAR v = 0; IPropertyValue_GetChar16( pv, &v ); snprintf( value, sizeof(value), "%u", v ); break; }
+         /* a DateTime's UniversalTime and a TimeSpan's Duration, in 100 ns units */
+@@ -660,8 +670,8 @@ static void property_set_load( struct property_set *impl )
+         case PropertyType_UInt32: IPropertyValueStatics_CreateUInt32( statics, (UINT32)strtoul( val_s, NULL, 10 ), &value ); break;
+         case PropertyType_Int64: IPropertyValueStatics_CreateInt64( statics, _strtoi64( val_s, NULL, 10 ), &value ); break;
+         case PropertyType_UInt64: IPropertyValueStatics_CreateUInt64( statics, _strtoui64( val_s, NULL, 10 ), &value ); break;
+-        case PropertyType_Single: IPropertyValueStatics_CreateSingle( statics, (float)strtod( val_s, NULL ), &value ); break;
+-        case PropertyType_Double: IPropertyValueStatics_CreateDouble( statics, strtod( val_s, NULL ), &value ); break;
++        case PropertyType_Single: IPropertyValueStatics_CreateSingle( statics, (float)saved_number( val_s ), &value ); break;
++        case PropertyType_Double: IPropertyValueStatics_CreateDouble( statics, saved_number( val_s ), &value ); break;
+         case PropertyType_Boolean: IPropertyValueStatics_CreateBoolean( statics, atoi( val_s ) != 0, &value ); break;
+         case PropertyType_Char16: IPropertyValueStatics_CreateChar16( statics, (WCHAR)strtoul( val_s, NULL, 10 ), &value ); break;
+         case PropertyType_DateTime:
+diff --git a/dlls/windows.web/http.c b/dlls/windows.web/http.c
+index 15207ce..6b4e0ec 100644
+--- a/dlls/windows.web/http.c
++++ b/dlls/windows.web/http.c
+@@ -33,6 +33,7 @@
+ #include "robuffer.h"
+ 
+ #include "wine/debug.h"
++#include "wine/c_locale.h"
+ #include "wine/iid_once.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(web);
+@@ -1187,7 +1188,7 @@ static HRESULT media_type_parse( const WCHAR *text, UINT32 len, IHttpMediaTypeWi
+             {
+                 WCHAR buf[16] = {0};
+                 memcpy( buf, value, min( vend - value, 15 ) * sizeof(WCHAR) );
+-                impl->quality = wcstod( buf, NULL );
++                impl->quality = c_wcstod( buf, NULL );
+                 impl->has_quality = impl->quality >= 0 && impl->quality <= 1;
+             }
+         }
+diff --git a/dlls/windows.web/http_headers.c b/dlls/windows.web/http_headers.c
+index bceeedc..7744e35 100644
+--- a/dlls/windows.web/http_headers.c
++++ b/dlls/windows.web/http_headers.c
+@@ -20,6 +20,7 @@
+ #include "windows.web.http.h"
+ 
+ #include "wine/debug.h"
++#include "wine/c_locale.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(web);
+ 
+@@ -800,7 +801,7 @@ static BOOL parse_quality( const WCHAR *value, UINT32 len, DOUBLE *quality )
+     if (!len || len >= ARRAY_SIZE(buf)) return FALSE;
+     memcpy( buf, value, len * sizeof(WCHAR) );
+     buf[len] = 0;
+-    *quality = wcstod( buf, &stop );
++    *quality = c_wcstod( buf, &stop );
+     return !*stop && *quality >= 0 && *quality <= 1;
+ }
+ 
+diff --git a/dlls/windows.web/json_gen.c b/dlls/windows.web/json_gen.c
+index 63ca1c2..aeb0a62 100644
+--- a/dlls/windows.web/json_gen.c
++++ b/dlls/windows.web/json_gen.c
+@@ -1,6 +1,7 @@
+ /* in-memory Windows.Data.Json implementation. */
+ #include "private.h"
+ #include "wine/debug.h"
++#include "wine/c_locale.h"
+ #include "wine/iid_once.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(web);
+@@ -1556,7 +1557,7 @@ static void jnode_write(struct jnode *n, struct sbuf *sb)
+     case JsonValueType_Null: sb_append(sb, L"null", 4); break;
+     case JsonValueType_Boolean: if (n->boolean_value) sb_append(sb, L"true", 4); else sb_append(sb, L"false", 5); break;
+     case JsonValueType_Number:
+-        swprintf(tmp, ARRAY_SIZE(tmp), L"%.17g", n->num);
++        c_swprintf(tmp, ARRAY_SIZE(tmp), L"%.17g", n->num);
+         sb_append(sb, tmp, wcslen(tmp));
+         break;
+     case JsonValueType_String: sb_string(sb, WindowsGetStringRawBuffer(n->str, NULL)); break;
+@@ -1708,7 +1709,7 @@ static struct jnode *parse_value(const WCHAR **pp, int depth)
+     else if (*p == '-' || (*p >= '0' && *p <= '9'))
+     {
+         WCHAR *end;
+-        double d = wcstod(p, &end);
++        double d = c_wcstod(p, &end);
+         if (end == p) return NULL;
+         n = jnode_create(JsonValueType_Number);
+         n->num = d;
+diff --git a/dlls/windows.web/json_value.c b/dlls/windows.web/json_value.c
+index 93e135d..39e60db 100644
+--- a/dlls/windows.web/json_value.c
++++ b/dlls/windows.web/json_value.c
+@@ -20,6 +20,7 @@
+ 
+ #include "private.h"
+ #include "wine/debug.h"
++#include "wine/c_locale.h"
+ #include "wine/iid_once.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(web);
+@@ -557,7 +558,7 @@ static HRESULT parse_json_value( struct json_buffer *json, IJsonValue **value )
+         WCHAR *end;
+ 
+         errno = 0;
+-        result = wcstold( json->str, &end );
++        result = c_wcstod( json->str, &end );
+ 
+         json->len -= end - json->str;
+         json->str = end;
+diff --git a/dlls/wpnapps/badge_gen.c b/dlls/wpnapps/badge_gen.c
+index 0b19e7d..ab4e177 100644
+--- a/dlls/wpnapps/badge_gen.c
++++ b/dlls/wpnapps/badge_gen.c
+@@ -11,6 +11,7 @@
+ #define WIDL_using_Windows_Foundation
+ #include "windows.foundation.h"
+ #include "wine/debug.h"
++#include "wine/c_locale.h"
+ #include "wine/winrt_bag.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(badge);
+@@ -304,7 +305,7 @@ BOOL badge_set_markup( IInspectable *object, const WCHAR *name, const WCHAR *str
+     if ((i = bag_slot( cls, name )) < 0) return FALSE;
+     for (c = 0; bag_classes[c] && bag_classes[c] != cls; c++);
+     if (!bag_classes[c]) return FALSE;
+-    d = number ? *number : str ? wcstod( str, NULL ) : 0;
++    d = number ? *number : str ? c_wcstod( str, NULL ) : 0;
+     switch (bag_codes[c][i])
+     {
+     case 's':
+diff --git a/include/Makefile.in b/include/Makefile.in
+index e3ed806..8db61d4 100644
+--- a/include/Makefile.in
++++ b/include/Makefile.in
+@@ -1139,6 +1139,7 @@ SOURCES = \
+ 	wine/afd.h \
+ 	wine/asm.h \
+ 	wine/atsvc.idl \
++	wine/c_locale.h \
+ 	wine/condrv.h \
+ 	wine/dcetypes.idl \
+ 	wine/debug.h \
+diff --git a/include/wine/c_locale.h b/include/wine/c_locale.h
+new file mode 100644
+index 0000000..82b568d
+--- /dev/null
++++ b/include/wine/c_locale.h
+@@ -0,0 +1,76 @@
++/*
++ * Numbers in texts that aren't the user's (JSON, HTTP headers, saved settings, markup) have a point, whatever language
++ * the app gave the C runtime with setlocale, which it shares with these DLLs.
++ *
++ * Copyright 2026 wine-uwp contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 3 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * An attribution must be kept, under section 7(b) of the GNU General
++ * Public License 3 (see NOTICE in wine-pogue): "Based on wine-pogue by
++ * Geoff Woollams, https://github.com/geoffwoollams/wine-pogue"
++ */
++
++#ifndef __WINE_WINE_C_LOCALE_H
++#define __WINE_WINE_C_LOCALE_H
++
++#include <locale.h>
++#include <stdarg.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <wchar.h>
++
++static inline _locale_t c_locale(void)
++{
++    static _locale_t locale;
++
++    if (!locale)
++    {
++        _locale_t created = _create_locale( LC_ALL, "C" );
++        if (InterlockedCompareExchangePointer( (void **)&locale, created, NULL )) _free_locale( created );
++    }
++    return locale;
++}
++
++static inline double c_wcstod( const WCHAR *str, WCHAR **end )
++{
++    return _wcstod_l( str, end, c_locale() );
++}
++
++static inline double c_strtod( const char *str, char **end )
++{
++    return _strtod_l( str, end, c_locale() );
++}
++
++static inline int c_snprintf( char *buf, size_t size, const char *format, ... )
++{
++    va_list args;
++    int ret;
++
++    va_start( args, format );
++    ret = __stdio_common_vsprintf( _CRT_INTERNAL_LOCAL_PRINTF_OPTIONS | _CRT_INTERNAL_PRINTF_STANDARD_SNPRINTF_BEHAVIOR,
++                                   buf, size, format, c_locale(), args );
++    va_end( args );
++    return ret;
++}
++
++static inline int c_swprintf( WCHAR *buf, size_t len, const WCHAR *format, ... )
++{
++    va_list args;
++    int ret;
++
++    va_start( args, format );
++    ret = __stdio_common_vswprintf( _CRT_INTERNAL_LOCAL_PRINTF_OPTIONS, buf, len, format, c_locale(), args );
++    va_end( args );
++    return ret;
++}
++
++#endif /* __WINE_WINE_C_LOCALE_H */

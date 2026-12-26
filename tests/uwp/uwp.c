@@ -10,6 +10,7 @@
 #define WIDL_using_Windows_Globalization_NumberFormatting
 #define WIDL_using_Windows_UI_ViewManagement
 #include <stdio.h>
+#include <locale.h>
 #include <math.h>
 #include <windows.h>
 #include <initguid.h>
@@ -775,7 +776,7 @@ static void test_package_links(void)
 
 /* LocalSettings: a value set to what it was doesn't write the file again, but whatever another process has done to the
  * file in between, setting a value writes this process's settings, as ever */
-static HRESULT set_local_setting( const WCHAR *name, INT32 number )
+static HRESULT local_setting( const WCHAR *name, INT32 number, double *real, BOOL get )
 {
     __FIMap_2_HSTRING_IInspectable *map = NULL;
     IApplicationDataContainer *container = NULL;
@@ -798,9 +799,19 @@ static HRESULT set_local_setting( const WCHAR *name, INT32 number )
     if (SUCCEEDED(hr)) hr = IApplicationData_get_LocalSettings( data, &container );
     if (SUCCEEDED(hr)) hr = IApplicationDataContainer_get_Values( container, &set );
     if (SUCCEEDED(hr)) hr = IPropertySet_QueryInterface( set, &IID___FIMap_2_HSTRING_IInspectable, (void **)&map );
-    if (SUCCEEDED(hr)) hr = IPropertyValueStatics_CreateInt32( values, number, &value );
+    if (SUCCEEDED(hr) && !get) hr = real ? IPropertyValueStatics_CreateDouble( values, *real, &value )
+                                         : IPropertyValueStatics_CreateInt32( values, number, &value );
     WindowsCreateString( name, wcslen( name ), &str );
-    if (SUCCEEDED(hr)) hr = __FIMap_2_HSTRING_IInspectable_Insert( map, str, value, &replaced );
+    if (SUCCEEDED(hr) && !get) hr = __FIMap_2_HSTRING_IInspectable_Insert( map, str, value, &replaced );
+    if (SUCCEEDED(hr) && get && SUCCEEDED(hr = __FIMap_2_HSTRING_IInspectable_Lookup( map, str, &value )))
+    {
+        IPropertyValue *pv = NULL;
+        if (SUCCEEDED(hr = IInspectable_QueryInterface( value, &IID_IPropertyValue, (void **)&pv )))
+        {
+            hr = IPropertyValue_GetDouble( pv, real );
+            IPropertyValue_Release( pv );
+        }
+    }
     WindowsDeleteString( str );
     if (value) IInspectable_Release( value );
     if (map) __FIMap_2_HSTRING_IInspectable_Release( map );
@@ -810,6 +821,11 @@ static HRESULT set_local_setting( const WCHAR *name, INT32 number )
     if (values) IPropertyValueStatics_Release( values );
     if (statics) IApplicationDataStatics_Release( statics );
     return hr;
+}
+
+static HRESULT set_local_setting( const WCHAR *name, INT32 number )
+{
+    return local_setting( name, number, NULL, FALSE );
 }
 
 static DWORD read_settings( const WCHAR *path, char *text, DWORD size, ULONGLONG *id )
@@ -881,6 +897,55 @@ static void test_settings_saved(void)
     OK( set_local_setting( L"a", 1 ) );
     CHECK( read_settings( path, text, sizeof(text), &now ) && !strcmp( first, text ) );
     DeleteFileW( keep );
+}
+
+/* "package read": test_saved_numbers' other process, which has the file to read: 0 for a "real" of 0.25 */
+static int read_saved_number(void)
+{
+    double real = 0;
+    return FAILED(local_setting( L"real", 0, &real, TRUE )) ? 2 : real != 0.25;
+}
+
+/* a Double is saved with a point whatever the app's language, and one saved with a comma is still read */
+static void test_saved_numbers(void)
+{
+    WCHAR data[MAX_PATH], family[128], path[MAX_PATH], exe[MAX_PATH], cmd[MAX_PATH + 32];
+    UINT32 i, family_len = ARRAY_SIZE(family);
+    char text[1024], *number;
+    double real = 0.25;
+    ULONGLONG id;
+
+    GetCurrentPackageFamilyName( &family_len, family );
+    GetEnvironmentVariableW( L"LOCALAPPDATA", data, MAX_PATH );
+    swprintf( path, MAX_PATH, L"%s\\Packages\\%s\\Settings\\local.dat", data, family );
+    GetModuleFileNameW( NULL, exe, MAX_PATH );
+    swprintf( cmd, ARRAY_SIZE(cmd), L"\"%s\" package read", exe );
+
+    CHECK( setlocale( LC_ALL, "de-DE" ) && localeconv()->decimal_point[0] == ',' );
+    OK( local_setting( L"real", 0, &real, FALSE ) );
+    setlocale( LC_ALL, "C" );
+    CHECK( read_settings( path, text, sizeof(text), &id ) );
+    CHECK( strstr( text, "0.25" ) && !strstr( text, "0,25" ) );
+    for (i = 0; i < 2; i++)
+    {
+        STARTUPINFOW si = {sizeof(si)};
+        PROCESS_INFORMATION pi = {0};
+        DWORD code = 9, written;
+
+        if (i && (number = strstr( text, "0.25" )))
+        {
+            HANDLE file = CreateFileW( path, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL );
+            number[1] = ',';
+            CHECK( WriteFile( file, text, strlen( text ), &written, NULL ) );
+            CloseHandle( file );
+        }
+        CHECK( CreateProcessW( exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi ) );
+        CHECK( !WaitForSingleObject( pi.hProcess, 30000 ) );
+        GetExitCodeProcess( pi.hProcess, &code );
+        CHECK( !code );
+        CloseHandle( pi.hThread );
+        CloseHandle( pi.hProcess );
+    }
 }
 
 static void test_endpoint_pair(void)
@@ -3599,6 +3664,80 @@ static void check_format( INumberFormatter *formatter, double value, const WCHAR
     }
 }
 
+/* numbers in JSON and HTTP headers have a point, and formatted ones their own language's mark, whatever language the app
+ * gave the C runtime */
+static void test_numbers_in_a_german_app(void)
+{
+    static const GUID IID_IJsonValueStatics_ = {0x5f6b544a,0x2f53,0x48e1,{0x91,0xa3,0xf7,0x8b,0x50,0xa6,0x34,0x5c}};
+    static const GUID IID_IQualityStatics_ = {0x5b070cd9,0xb560,0x4fc8,{0x98,0x35,0x7e,0x6c,0x0a,0x65,0x7b,0x24}};
+    static const GUID IID_IRangeStatics_ = {0x2541e146,0xf308,0x46f5,{0xb6,0x95,0x42,0xf5,0x40,0x24,0xec,0x68}};
+    typedef HRESULT (WINAPI *parse)( void *iface, HSTRING text, IInspectable **value );
+    typedef HRESULT (WINAPI *get_text)( void *iface, HSTRING *text );
+    typedef HRESULT (WINAPI *get_number)( void *iface, double *number );
+    typedef HRESULT (WINAPI *get_reference)( void *iface, IReference_DOUBLE **value );
+    typedef HRESULT (WINAPI *create_number)( void *iface, double number, IInspectable **value );
+#define METHOD( type, iface, n ) ((type)(*(void ***)(iface))[n])
+    IDecimalFormatterFactory *formatters = factory( L"Windows.Globalization.NumberFormatting.DecimalFormatter", &IID_IDecimalFormatterFactory );
+    IInspectable *json = factory( L"Windows.Data.Json.JsonValue", &IID_IJsonValueStatics_ );
+    IInspectable *types = factory( L"Windows.Web.Http.Headers.HttpMediaTypeWithQualityHeaderValue", &IID_IQualityStatics_ );
+    IInspectable *ranges = factory( L"Windows.Web.Http.Headers.HttpLanguageRangeWithQualityHeaderValue", &IID_IRangeStatics_ );
+    IInspectable *value = NULL;
+    INumberFormatter *us = NULL;
+    INumberParser *parser = NULL;
+    IReference_DOUBLE *number = NULL;
+    IReference_DOUBLE *quality = NULL;
+    HSTRING s = NULL;
+    double d = 0;
+
+    CHECK( setlocale( LC_ALL, "de-DE" ) && localeconv()->decimal_point[0] == ',' );
+    OK( METHOD( parse, json, 6 )( json, hs( L"0.25" ), &value ) );
+    if (value) { OK( METHOD( get_number, value, 9 )( value, &d ) ); IInspectable_Release( value ); }
+    CHECK( d == 0.25 );
+    value = NULL;
+    OK( METHOD( parse, json, 6 )( json, hs( L"[1,5,-2.5e1]" ), &value ) );
+    if (value) { OK( METHOD( get_text, value, 7 )( value, &s ) ); CHECK( !wcscmp( raw( s ), L"[1,5,-25]" ) ); IInspectable_Release( value ); }
+    value = NULL;
+    OK( METHOD( create_number, json, 9 )( json, 0.25, &value ) );
+    if (value) { OK( METHOD( get_text, value, 7 )( value, &s ) ); CHECK( !wcscmp( raw( s ), L"0.25" ) ); IInspectable_Release( value ); }
+
+    value = NULL;
+    OK( METHOD( parse, types, 6 )( types, hs( L"text/html; q=0.5" ), &value ) );
+    if (value)
+    {
+        OK( METHOD( get_reference, value, 11 )( value, &quality ) );
+        CHECK( quality != NULL );
+        d = 0;
+        if (quality) OK( IReference_DOUBLE_get_Value( quality, &d ) );
+        CHECK( d == 0.5 );
+        IInspectable_Release( value );
+    }
+
+    value = NULL;
+    quality = NULL;
+    OK( METHOD( parse, ranges, 6 )( ranges, hs( L"de; q=0.5" ), &value ) );
+    if (value)
+    {
+        OK( METHOD( get_reference, value, 7 )( value, &quality ) );
+        CHECK( quality != NULL );
+        d = 0;
+        if (quality) OK( IReference_DOUBLE_get_Value( quality, &d ) );
+        CHECK( d == 0.5 );
+        IInspectable_Release( value );
+    }
+
+    OK( IDecimalFormatterFactory_CreateDecimalFormatter( formatters, languages( L"en-US" ), hs( L"US" ), &us ) );
+    check_format( us, 1234567.25, L"1234567.25", __LINE__ );
+    check_format( us, 0.5, L"0.5", __LINE__ );
+    OK( INumberFormatter_QueryInterface( us, &IID_INumberParser, (void **)&parser ) );
+    d = 0;
+    OK( INumberParser_ParseDouble( parser, hs( L"2.75" ), &number ) );
+    CHECK( number != NULL );
+    if (number) OK( IReference_DOUBLE_get_Value( number, &d ) );
+    CHECK( d == 2.75 );
+    setlocale( LC_ALL, "C" );
+#undef METHOD
+}
+
 static void test_decimal_formatter(void)
 {
     IDecimalFormatterFactory *formatters = factory( L"Windows.Globalization.NumberFormatting.DecimalFormatter", &IID_IDecimalFormatterFactory );
@@ -5058,9 +5197,12 @@ int main( int argc, char **argv )
     }
     if (argc > 1 && !strcmp( argv[1], "package" ))
     {
+        if (argc > 2 && !strcmp( argv[2], "read" )) return read_saved_number();
         if (argc > 2) return FAILED(set_local_setting( L"b", 2 ));   /* test_settings_saved's other process */
         printf( "package links\n" ); test_package_links();
         printf( "settings saved\n" ); test_settings_saved();
+        printf( "saved numbers\n" ); test_saved_numbers();
+        printf( "numbers in a German app\n" ); test_numbers_in_a_german_app();
         printf( "%d checks, %d failures\n", checks, failures );
         return failures != 0;
     }
