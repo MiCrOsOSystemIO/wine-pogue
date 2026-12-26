@@ -1,0 +1,71 @@
+Subject: winevdm: Keys and the mouse are looked at only in front and with Steam's controller.
+
+Every program with a window had a keyboard and a mouse hook as long as Steam's virtual controller was there, and each key
+and movement of the mouse waited for all of them in turn. Only the program in front has them now. Shift+Esc goes on to the
+in-game menu at once.
+
+diff --git a/programs/winevdm/pad.c b/programs/winevdm/pad.c
+--- a/programs/winevdm/pad.c
++++ b/programs/winevdm/pad.c
+@@ -493,6 +493,13 @@ static LRESULT CALLBACK pad_keyboard_proc( int code, WPARAM wparam, LPARAM lpara
+         pad_key_down[vk] = !up;
+         return CallNextHookEx( 0, code, wparam, lparam );
+     }
++    /* Shift+Esc is the in-game menu's: its hook may be called after this one */
++    if (!pad_waiting_count && vk == VK_ESCAPE && !up &&
++        (pad_key_down[VK_SHIFT] || pad_key_down[VK_LSHIFT] || pad_key_down[VK_RSHIFT]))
++    {
++        pad_key_down[vk] = TRUE;
++        return CallNextHookEx( 0, code, wparam, lparam );
++    }
+     /* now as well as at the last poll: Steam's key may come before the poll sees the press or release */
+     live = pad_keys_on && read_pads( &pad ) ? pressed_inputs( &pad ) : 0;
+     now = GetTickCount();
+@@ -561,6 +568,30 @@ static LRESULT CALLBACK pad_mouse_proc( int code, WPARAM wparam, LPARAM lparam )
+     return 1;
+ }
+ 
++/* Every key and movement of the mouse, for whatever program, waits for each hook's thread in turn.  So the hooks are there
++ * only while they may have something to drop: Steam's controller is there and this program is in front. */
++static void hook_input( BOOL on )
++{
++    static HHOOK keyboard_hook, mouse_hook;
++    int i;
++
++    if (on && !keyboard_hook)
++    {
++        /* the keys that went down before, whose release passes */
++        for (i = 0; i < 256; i++) pad_key_down[i] = GetAsyncKeyState( i ) < 0;
++        keyboard_hook = SetWindowsHookExW( WH_KEYBOARD_LL, pad_keyboard_proc, 0, 0 );
++        mouse_hook = SetWindowsHookExW( WH_MOUSE_LL, pad_mouse_proc, 0, 0 );
++        WINE_TRACE( "keyboard %p, mouse %p\n", keyboard_hook, mouse_hook );
++    }
++    else if (!on && keyboard_hook && !pad_waiting_count && !mouse_dropped[0] && !mouse_dropped[1])
++    {
++        UnhookWindowsHookEx( keyboard_hook );
++        UnhookWindowsHookEx( mouse_hook );
++        keyboard_hook = mouse_hook = 0;
++        WINE_TRACE( "gone\n" );
++    }
++}
++
+ /* the stick's travel past its dead zone, 0 to 1 */
+ static float stick_travel( SHORT value, SHORT dead_zone )
+ {
+@@ -923,8 +954,6 @@ DWORD WINAPI controller_thread( void *arg )
+         pXInputGetState = (void *)GetProcAddress( xinput, "XInputGetState" );
+     if (!pXInputGetState) return 0;
+     get_pad_map( &map, FALSE );
+-    SetWindowsHookExW( WH_KEYBOARD_LL, pad_keyboard_proc, 0, 0 );
+-    SetWindowsHookExW( WH_MOUSE_LL, pad_mouse_proc, 0, 0 );
+     /* WINE_PAD_CURSOR=0: no cursor of our own */
+     GetEnvironmentVariableA( "WINE_PAD_CURSOR", cursor_setting, sizeof(cursor_setting) );
+     /* WINE_PAD_CURSOR=window: in a window of its own instead (no transparency in gamescope) */
+@@ -963,6 +992,7 @@ DWORD WINAPI controller_thread( void *arg )
+             steam_checked = now | 1;
+         }
+         check_waiting_keys( now );
++        hook_input( steam_pad && in_front );
+ 
+         for (i = 0; i < PAD_INPUTS; i++) pressed[i] = !!(mask & (1 << i));
+         if (map.lstick != STICK_KEYS) pressed[PAD_LS_UP] = pressed[PAD_LS_DOWN] = pressed[PAD_LS_LEFT] = pressed[PAD_LS_RIGHT] = FALSE;
