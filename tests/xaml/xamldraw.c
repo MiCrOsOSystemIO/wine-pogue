@@ -63,7 +63,8 @@ static void pump(DWORD ms)
 
     while ((INT32)(end - GetTickCount()) > 0)
     {
-        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+        /* frames can take longer than the animation timer: a full queue must not run past the end */
+        while ((INT32)(end - GetTickCount()) > 0 && PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
         MsgWaitForMultipleObjects(0, NULL, FALSE, 5, QS_ALLINPUT);
     }
 }
