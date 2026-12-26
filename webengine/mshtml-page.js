@@ -924,20 +924,35 @@ function startPlugins(all) {
       e.animate({ width: ['auto', 'auto'], height: ['auto', 'auto'] }, { fill: 'both', duration: 0 });
     } else {
       e.animate({ contentVisibility: ['hidden', 'hidden'] }, { fill: 'both', duration: 0 });
-      watchPlugins();
+      watchPlugins(e);
     }
   }
 }
 
 function stopPlugin(e) {
-  if (plugins.delete(e)) callApp(PAGE.PLUGIN_GONE, w => w.obj(e));
+  if (!plugins.delete(e)) return;
+  if (!plugins.size) { clearInterval(pluginTimer); pluginTimer = 0; pluginChanges.disconnect(); }
+  callApp(PAGE.PLUGIN_GONE, w => w.obj(e));
 }
 
-let watching = false;
-function watchPlugins() {
-  if (watching) return;
-  watching = true;
-  window.requestAnimationFrame(() => { watching = false; if (plugins.size) { placePlugins(); watchPlugins(); } });
+/* looks where they are in the next frame, and in those after it for as long as one moves */
+let looking = false, pluginTimer = 0;
+function lookSoon() {
+  if (looking || !plugins.size) return;
+  looking = true;
+  window.requestAnimationFrame(() => { looking = false; if (placePlugins()) lookSoon(); });
+}
+const pluginChanges = new MutationObserver(lookSoon);
+const PLUGIN_MOVES = ['scroll', 'resize', 'load', 'toggle', 'transitionrun', 'animationstart'];
+function watchPlugins(e) {
+  for (let doc = e.ownerDocument; doc; ) {
+    pluginChanges.observe(doc, { subtree: true, childList: true, attributes: true, characterData: true });
+    const frame = docInfo(doc).frame;
+    doc = frame && frame.parent ? frame.element.ownerDocument : null;
+  }
+  /* what moves without any of these: a changed style sheet, a picture's size */
+  if (!pluginTimer) pluginTimer = setInterval(() => { if (placePlugins()) lookSoon(); }, 200);
+  lookSoon();
 }
 
 /* a box of an element in its view, and what can be seen of it; null without one */
@@ -969,14 +984,18 @@ function placeOf(e) {
   return [list({ left, top, right, bottom }), list(clip)];
 }
 
+/* true when one of them moved */
 function placePlugins() {
+  let moved = false;
   for (const [e, was] of [...plugins]) {
     if (!e.isConnected || !e.ownerDocument.defaultView) { stopPlugin(e); continue; }
     const place = placeOf(e) || [[0, 0, 0, 0], [0, 0, 0, 0]], now = place.join();
     if (now === was || !was && !place[0].some(v => v) || !plugins.has(e)) continue;
     plugins.set(e, now);
+    moved = true;
     callApp(PAGE.PLUGIN_RECT, w => { w.obj(e); for (const v of place.flat()) w.u32(v); });
   }
+  return moved;
 }
 
 /* ---- the caret, menus, tooltips, the clipboard and controllers ---- */
@@ -1013,6 +1032,7 @@ const point = (frame, e) => { let x = e.clientX, y = e.clientY; for (; frame.par
 function watchInput(frame, win, doc) {
   const later = () => { if (!caretTimer) caretTimer = setTimeout(() => { caretTimer = 0; const root = rootOf(frame); if (root.win && !root.gone) tellCaret(root); }, 30); };
   for (const type of ['focusin', 'focusout', 'selectionchange']) doc.addEventListener(type, later, true);
+  for (const type of PLUGIN_MOVES) win.addEventListener(type, lookSoon, { capture: true, passive: true });
   /* Electron leaves something of a list's first, wider picture beside it */
   win.addEventListener('mousedown', e => { if (e.target.closest && e.target.closest('select,input[list]')) for (const t of [100, 300]) setTimeout(() => ipcRenderer.send('redraw'), t); }, true);
   for (const type of ['copy', 'cut']) win.addEventListener(type, () => ipcRenderer.send('copied', rootOf(frame).viewId), true);

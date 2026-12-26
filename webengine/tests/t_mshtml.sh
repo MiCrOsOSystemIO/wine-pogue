@@ -54,6 +54,17 @@ for ie in "Program Files" "Program Files (x86)"; do
 done
 kill $site
 
+# an ActiveX control goes where its element goes
+if bash "$H/programs.sh" moves; then
+    for dir in "${dirs[@]}"; do
+        exe=moves-x86_64.exe; [ $dir = syswow64 ] && exe=moves-i686.exe; echo "== a control that moves, $dir"
+        timeout -k 3 60 "$WEB_TEST_WINE/bin/wine" $exe "C:\\windows\\$dir\\mshta.exe" 'C:\web\moves.hta' 2>/dev/null | tr -d '\r' > moves.txt || fail "the control didn't show"
+        tr '\n' ';' < moves.txt; echo
+        [ "$(grep -xE '0 0|0 -40|0 60|30 60|120 60' moves.txt | tr '\n' ';')" = "0 0;0 -40;0 60;30 60;120 60;" ] || fail "the control isn't where its element is"
+        [ "$(wc -l < moves.txt)" -gt 8 ] || fail "the control jumped where its element moved slowly"
+    done
+else echo "note: the moving control isn't tested"; fi
+
 # a double click on an HTML application, and one started with arguments
 mkdir -p "$C/a b"; cp "$H/mshtml/args.hta" "$C/a b/x y.hta"
 run 60 start /wait 'C:\a b\x y.hta' one "two three"

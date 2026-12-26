@@ -610,6 +610,128 @@ static void test_storage_file( const WCHAR *dir )
 }
 
 /* run from a package folder (run.sh makes one): ms-appx: and ms-appdata: links */
+/* ReplaceWithStreamedFileAsync: the file keeps what is in it until the new data is complete, and when it never is */
+static struct streamed_handler
+{
+    const void *const *vtbl;
+    LONG ref;
+    HANDLE started, go;
+    BOOL fail;
+    HRESULT ret;
+} streamed;
+
+static HRESULT WINAPI streamed_Invoke( struct streamed_handler *h, IOutputStream *stream )
+{
+    IAsyncOperationWithProgress_UINT32_UINT32 *op = NULL;
+    IBufferFactory *buffers = factory( L"Windows.Storage.Streams.Buffer", &IID_IBufferFactory );
+    IBufferByteAccess *access = NULL;
+    IStreamedFileDataRequest *request = NULL;
+    IClosable *closable = NULL;
+    IBuffer *buffer = NULL;
+    BYTE *bytes = NULL;
+
+    OK( IBufferFactory_Create( buffers, 3, &buffer ) );
+    OK( IBuffer_QueryInterface( buffer, &IID_IBufferByteAccess, (void **)&access ) );
+    OK( IBufferByteAccess_Buffer( access, &bytes ) );
+    memcpy( bytes, "new", 3 );
+    OK( IBuffer_put_Length( buffer, 3 ) );
+    OK( IOutputStream_WriteAsync( stream, buffer, &op ) );
+    OK( wait_async( op ) );
+    SetEvent( h->started );
+    WaitForSingleObject( h->go, 10000 );
+    if (h->fail)
+    {
+        OK( IOutputStream_QueryInterface( stream, &IID_IStreamedFileDataRequest, (void **)&request ) );
+        OK( IStreamedFileDataRequest_FailAndClose( request, StreamedFileFailureMode_Incomplete ) );
+        IStreamedFileDataRequest_Release( request );
+    }
+    else if (SUCCEEDED(h->ret))
+    {
+        OK( IOutputStream_QueryInterface( stream, &IID_IClosable, (void **)&closable ) );
+        OK( IClosable_Close( closable ) );
+        IClosable_Release( closable );
+    }
+    IBufferByteAccess_Release( access );
+    IBuffer_Release( buffer );
+    IBufferFactory_Release( buffers );
+    return h->ret;
+}
+
+static const void *const streamed_vtbl[] = { h_qi, h_addref, h_release, streamed_Invoke };
+
+static const char *file_text( const WCHAR *path )
+{
+    static char text[32];
+    DWORD read = 0;
+    HANDLE file = CreateFileW( path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL );
+
+    if (file == INVALID_HANDLE_VALUE) return "(none)";
+    ReadFile( file, text, sizeof(text) - 1, &read, NULL );
+    text[read] = 0;
+    CloseHandle( file );
+    return text;
+}
+
+static void test_streamed_replace( const WCHAR *dir )
+{
+    /* shared: whether a program that has the file open lets it be deleted */
+    static const struct { BOOL fail; HRESULT ret; BOOL open, shared; const char *text; } tests[] =
+    {
+        { TRUE,  S_OK,   FALSE, FALSE, "old text" },
+        { FALSE, E_FAIL, FALSE, FALSE, "old text" },
+        { FALSE, S_OK,   FALSE, FALSE, "new" },
+        { FALSE, S_OK,   TRUE,  TRUE,  "new" },
+        { FALSE, S_OK,   TRUE,  FALSE, "new" },
+    };
+    IStorageFileStatics *statics = factory( L"Windows.Storage.StorageFile", &IID_IStorageFileStatics );
+    WCHAR path[MAX_PATH];
+    DWORD written;
+    int i, j;
+
+    swprintf( path, MAX_PATH, L"%s\\streamed.txt", dir );
+    for (i = 0; i < ARRAYSIZE(tests); i++)
+    {
+        IAsyncOperation_StorageFile *op = NULL;
+        IStorageFile *item = NULL, *made = NULL;
+        HANDLE file = CreateFileW( path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL );
+
+        WriteFile( file, "old text", 8, &written, NULL );
+        CloseHandle( file );
+        file = NULL;
+        if (tests[i].open)
+            file = CreateFileW( path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | (tests[i].shared ? FILE_SHARE_DELETE : 0),
+                                NULL, OPEN_EXISTING, 0, NULL );
+        streamed.vtbl = streamed_vtbl;
+        streamed.ref = 1;
+        streamed.fail = tests[i].fail;
+        streamed.ret = tests[i].ret;
+        streamed.started = CreateEventW( NULL, FALSE, FALSE, NULL );
+        streamed.go = CreateEventW( NULL, FALSE, FALSE, NULL );
+        OK( IStorageFileStatics_GetFileFromPathAsync( statics, hs( path ), &op ) );
+        OK( wait_async( op ) );
+        OK( IAsyncOperation_StorageFile_GetResults( op, &item ) );
+        IAsyncOperation_StorageFile_Release( op );
+        OK( IStorageFileStatics_ReplaceWithStreamedFileAsync( statics, item, (IStreamedFileDataRequestedHandler *)&streamed, NULL, &op ) );
+        OK( wait_async( op ) );
+        OK( IAsyncOperation_StorageFile_GetResults( op, &made ) );
+        CHECK( !wcsicmp( item_path( made ), path ) );
+        CHECK( WaitForSingleObject( streamed.started, 5000 ) == WAIT_OBJECT_0 );
+        CHECK( !strcmp( file_text( path ), "old text" ) );
+        SetEvent( streamed.go );
+        /* the handler is let go once all is done */
+        for (j = 0; j < 500 && InterlockedCompareExchange( &streamed.ref, 0, 0 ) > 1; j++) Sleep( 10 );
+        CHECK( streamed.ref == 1 );
+        CHECK( !strcmp( file_text( path ), tests[i].text ) );
+        if (file) CloseHandle( file );
+        IStorageFile_Release( item );
+        IStorageFile_Release( made );
+        IAsyncOperation_StorageFile_Release( op );
+        CloseHandle( streamed.started );
+        CloseHandle( streamed.go );
+    }
+    IStorageFileStatics_Release( statics );
+}
+
 static void test_package_links(void)
 {
     IRandomAccessStreamReferenceStatics *references = factory( L"Windows.Storage.Streams.RandomAccessStreamReference",
@@ -4943,6 +5065,7 @@ int main( int argc, char **argv )
         return failures != 0;
     }
     printf( "storage file\n" ); test_storage_file( dir );
+    printf( "streamed replacement\n" ); test_streamed_replace( dir );
     printf( "endpoint pair\n" ); test_endpoint_pair();
     printf( "system classes\n" ); test_system_classes();
     printf( "scaler\n" ); test_scaler();

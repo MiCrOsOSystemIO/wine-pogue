@@ -1,0 +1,45 @@
+Subject: winevdm: One program looks for Steam's controller for all of them.
+
+Every program with a window read the list of input devices every two seconds. One of them does now, and the others take its
+answer.
+
+diff --git a/programs/winevdm/pad.c b/programs/winevdm/pad.c
+index b5096a49..e9279fbd 100644
+--- a/programs/winevdm/pad.c
++++ b/programs/winevdm/pad.c
+@@ -381,7 +381,7 @@ static DWORD pressed_inputs( const XINPUT_GAMEPAD *pad )
+ }
+ 
+ /* whether Steam's virtual controller (vendor 28de, product 11ff) is among the input devices */
+-static BOOL find_steam_pad(void)
++static BOOL look_for_steam_pad(void)
+ {
+     char buffer[65536];
+     DWORD len = 0, read;
+@@ -397,6 +397,26 @@ static BOOL find_steam_pad(void)
+     return strstr( buffer, "Vendor=28de Product=11ff" ) != NULL;
+ }
+ 
++/* the same, looked for once every two seconds by one of the programs that ask, for all of them */
++static BOOL find_steam_pad(void)
++{
++    static struct { LONG checked, found; } *shared, own;
++    LONG checked, now = GetTickCount() | 1;
++
++    if (!shared)
++    {
++        HANDLE mapping = CreateFileMappingW( INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(*shared),
++                                             L"__wine_pogue_steam_pad" );
++        /* kept until the program ends */
++        if (!mapping || !(shared = MapViewOfFile( mapping, FILE_MAP_WRITE, 0, 0, sizeof(*shared) ))) shared = (void *)&own;
++    }
++    checked = InterlockedCompareExchange( &shared->checked, 0, 0 );
++    if ((!checked || (DWORD)(now - checked) >= 1900) &&
++        InterlockedCompareExchange( &shared->checked, now, checked ) == checked)
++        InterlockedExchange( &shared->found, look_for_steam_pad() );
++    return InterlockedCompareExchange( &shared->found, 0, 0 );
++}
++
+ /* the keys Steam's desktop layouts type for controller inputs a program sees too (its default layouts for the Steam
+  * Deck, Xbox and PlayStation controllers): the D-pad and left stick arrows, A Enter, B Escape (Deck) or Space, Y Space
+  * (Deck) or Page Down, X Page Up, Menu Escape, View Tab, the bumpers Ctrl and Alt, the right stick's click Shift.  The

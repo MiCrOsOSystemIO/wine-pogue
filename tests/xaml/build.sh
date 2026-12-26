@@ -11,7 +11,7 @@ mkdir -p "$BUILD/tests/xaml"
 for t in xamlhello xamllayout xamlmarkup xamlink xamlinput xamlkeys xamllife xamlprops xamldraw xamlclasses xamlscroll xamlevents; do cp "$REPO/tests/xaml/$t.c" "$BUILD/tests/xaml/"; done
 # the markup test's XAML, compiled to XBF the way Visual Studio would
 for x in "$REPO"/tests/xaml/markup/*.xaml; do
-    python3 -I "$REPO/scripts/xbf.py" compile "$x" "$BUILD/tests/xaml/$(basename "${x%.xaml}").xbf" >/dev/null
+    XBF_STABLE_H="$BUILD/src/wine/dlls/windows.ui.xaml/xbf_stable.h" python3 -I "$REPO/scripts/xbf.py" compile "$x" "$BUILD/tests/xaml/$(basename "${x%.xaml}").xbf" >/dev/null
 done
 cp "$REPO"/tests/xaml/loose/*.xaml "$BUILD/tests/xaml/"   # loose markup, loaded as text
 # a 40x20 test picture for Image and ImageBrush: the left half red, the right half blue (made here, not committed)
