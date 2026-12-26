@@ -1,0 +1,86 @@
+Subject: twinapi.appcore: ProcessEvents waits when it is asked to, and minimised windows aren't visible.
+
+ProcessEvents(ProcessOneAndAllPending) returned at once when there was nothing to do. It waits for a message or for work
+now. A minimised window raises VisibilityChanged, again when it is restored, and Visible says so: a game then stops
+drawing until it is seen again.
+
+diff --git a/dlls/twinapi.appcore/core_gen.c b/dlls/twinapi.appcore/core_gen.c
+index 89d76627..25b88a7b 100644
+--- a/dlls/twinapi.appcore/core_gen.c
++++ b/dlls/twinapi.appcore/core_gen.c
+@@ -950,7 +950,17 @@ static HRESULT WINAPI core_dispatcher_ProcessEvents(ICoreDispatcher *iface, __x_
+         dispatcher_drain_queue(impl);
+         return S_OK;
+     }
+-    /* TODO: honour ProcessOneAndAllPending / ProcessOneIfPresent */
++    if (options == CoreProcessEventsOption_ProcessOneAndAllPending)
++    {
++        /* waits for something to do: a hidden game's loop rests here. RunAsync posts a message for its work */
++        BOOL queued;
++
++        EnterCriticalSection(&impl->cs);
++        queued = impl->queue_head != NULL;
++        LeaveCriticalSection(&impl->cs);
++        if (!queued) MsgWaitForMultipleObjectsEx(0, NULL, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
++    }
++    /* TODO: ProcessOneIfPresent handles all that is there */
+     while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+     {
+         if (msg.message == WM_QUIT) { PostQuitMessage(msg.wParam); break; }
+@@ -1314,8 +1324,8 @@ static HRESULT WINAPI core_window_get_PointerPosition(ICoreWindow *iface, __x_AB
+ 
+ static HRESULT WINAPI core_window_get_Visible(ICoreWindow *iface, boolean *value)
+ {
+-    struct core_window *impl __attribute__((unused)) = impl_from_core_window(iface);
+-    *value = TRUE;
++    struct core_window *impl = impl_from_core_window(iface);
++    *value = !impl->hwnd || !IsIconic(GetAncestor(impl->hwnd, GA_ROOT));
+     return S_OK;
+ }
+ 
+diff --git a/dlls/twinapi.appcore/core_input_gen.c b/dlls/twinapi.appcore/core_input_gen.c
+index a7a33495..b99effb7 100644
+--- a/dlls/twinapi.appcore/core_input_gen.c
++++ b/dlls/twinapi.appcore/core_input_gen.c
+@@ -1384,10 +1384,13 @@ void core_input_raise_activated(ICoreWindow *sender, CoreWindowActivationState s
+     handler_list_free(list, count);
+ }
+ 
++static BOOL minimized;   /* the handlers were told that the window is minimised */
++
+ void core_input_raise_visibility(ICoreWindow *sender, BOOL visible)
+ {
+     IUnknown **list;
+     UINT32 i, count;
++    if (visible) minimized = FALSE;
+     TRACE("sender %p, visible %d, %u handlers.\n", sender, visible, handlers[EV_VISIBILITY].n);
+     count = handler_list(EV_VISIBILITY, &list);
+     for (i = 0; i < count; i++)
+@@ -2288,7 +2291,16 @@ BOOL core_input_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, ICore
+                                    (LOWORD(wparam) == WA_CLICKACTIVE ? CoreWindowActivationState_PointerActivated : CoreWindowActivationState_CodeActivated));
+         return TRUE;
+     case WM_SIZE:
+-        if (wparam != SIZE_MINIMIZED) core_input_raise_size(sender, (float)LOWORD(lparam), (float)HIWORD(lparam));
++        if (wparam == SIZE_MINIMIZED)
++        {
++            if (minimized) return TRUE;
++            minimized = TRUE;
++            core_input_raise_visibility(sender, FALSE);
++            return TRUE;
++        }
++        core_input_raise_size(sender, (float)LOWORD(lparam), (float)HIWORD(lparam));
++        /* from the queue: a XAML window raises it by itself as it is restored */
++        if (minimized) PostMessageW( hwnd, WM_CORE_RAISE_VISIBLE, 1, 0 );
+         return TRUE;
+     case WM_SHOWWINDOW:
+         /* on Windows a shown window raises VisibilityChanged later, from the queue (after the first layout and the
+@@ -2299,7 +2311,8 @@ BOOL core_input_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, ICore
+         /* a XAML window raises it with its own VisibilityChanged, once it has been laid out */
+         return TRUE;
+     case WM_CORE_RAISE_VISIBLE:
+-        if (IsWindowVisible( hwnd )) core_input_raise_visibility(sender, TRUE);
++        if (wparam && !minimized) return TRUE;
++        if (IsWindowVisible( hwnd ) && !IsIconic( hwnd )) core_input_raise_visibility(sender, TRUE);
+         return TRUE;
+     case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_KEYUP: case WM_SYSKEYUP:
+     {

@@ -3,7 +3,8 @@
  * window key messages and checks that only the handlers still added are called. Games' intro videos listen for a key
  * to skip with a handler added after many others came and went. Then ApplicationView.TryResizeView and
  * SetPreferredMinSize resize the window (not in full screen), and leaving full screen gives back the size the app
- * asked for. Built with build.sh, run with run.sh. */
+ * asked for. A minimised window is told that it can't be seen, and ProcessEvents(ProcessOneAndAllPending) rests until
+ * there is something to do. Built with build.sh, run with run.sh. */
 #define COBJMACROS
 #define WIDL_using_Windows_Foundation
 #define WIDL_using_Windows_ApplicationModel_Core
@@ -42,9 +43,12 @@ struct handler
         ITypedEventHandler_CoreWindow_KeyEventArgs key;
         ITypedEventHandler_CoreWindow_CharacterReceivedEventArgs chr;
         ITypedEventHandler_CoreDispatcher_AcceleratorKeyEventArgs accel;
+        ITypedEventHandler_CoreWindow_VisibilityChangedEventArgs visibility;
+        IDispatchedHandler work;
     } iface;
     LONG ref;
     int calls;
+    boolean visible;               /* VisibilityChanged: what it said last */
     ICoreWindow *remove_from;      /* KeyDown: removes itself when called */
     EventRegistrationToken token;
 };
@@ -79,6 +83,22 @@ static HRESULT WINAPI accel_Invoke( ITypedEventHandler_CoreDispatcher_Accelerato
     return S_OK;
 }
 
+static HRESULT WINAPI visibility_Invoke( ITypedEventHandler_CoreWindow_VisibilityChangedEventArgs *iface, ICoreWindow *sender,
+                                         IVisibilityChangedEventArgs *args )
+{
+    ((struct handler *)iface)->calls++;
+    return IVisibilityChangedEventArgs_get_Visible( args, &((struct handler *)iface)->visible );
+}
+static HRESULT WINAPI work_Invoke( IDispatchedHandler *iface )
+{
+    ((struct handler *)iface)->calls++;
+    return S_OK;
+}
+
+static ITypedEventHandler_CoreWindow_VisibilityChangedEventArgsVtbl visibility_vtbl =
+    { (void *)handler_QueryInterface, (void *)handler_AddRef, (void *)handler_Release, visibility_Invoke };
+static IDispatchedHandlerVtbl work_vtbl =
+    { (void *)handler_QueryInterface, (void *)handler_AddRef, (void *)handler_Release, work_Invoke };
 static ITypedEventHandler_CoreWindow_KeyEventArgsVtbl key_vtbl =
     { (void *)handler_QueryInterface, (void *)handler_AddRef, (void *)handler_Release, key_Invoke };
 static ITypedEventHandler_CoreWindow_CharacterReceivedEventArgsVtbl chr_vtbl =
@@ -298,6 +318,94 @@ static void test_resize( ICoreWindow *window )
     IApplicationView3_Release( view3 );
 }
 
+static DWORD WINAPI queue_work( void *arg )
+{
+    void **args = arg;
+    IAsyncAction *action;
+
+    Sleep( 400 );
+    if (SUCCEEDED(ICoreDispatcher_RunAsync( (ICoreDispatcher *)args[0], CoreDispatcherPriority_Normal, args[1], &action ))) IAsyncAction_Release( action );
+    return 0;
+}
+
+/* a game's loop: it draws while its window is visible, else it waits in ProcessEvents */
+static void test_minimize( ICoreWindow *window )
+{
+    struct handler visibility, work;
+    core_window_interop *interop;
+    ICoreDispatcher *dispatcher;
+    FILETIME created, ended, kernel, user, kernel2, user2;
+    DWORD start, waited, used;
+    boolean visible = FALSE;
+    void *args[2];
+    HANDLE thread;
+    HWND hwnd = NULL;
+    HRESULT hr;
+    int i;
+
+    if (SUCCEEDED(ICoreWindow_QueryInterface( window, &IID_ICoreWindowInterop_test, (void **)&interop )))
+    {
+        interop->lpVtbl->get_WindowHandle( interop, &hwnd );
+        interop->lpVtbl->Release( interop );
+    }
+    hr = ICoreWindow_get_Dispatcher( window, &dispatcher );
+    ok( hr == S_OK && hwnd, "get_Dispatcher: %#lx, window %p\n", hr, hwnd );
+    if (FAILED(hr) || !hwnd) return;
+    ICoreWindow_Activate( window );
+    pump( 500 );
+    ICoreWindow_get_Visible( window, &visible );
+    ok( visible, "a shown window isn't visible\n" );
+
+    memset( &visibility, 0, sizeof(visibility) );
+    visibility.iface.visibility.lpVtbl = &visibility_vtbl;
+    visibility.ref = 1;
+    visibility.visible = 2;
+    hr = ICoreWindow_add_VisibilityChanged( window, &visibility.iface.visibility, &visibility.token );
+    ok( hr == S_OK, "add_VisibilityChanged: %#lx\n", hr );
+
+    ShowWindow( hwnd, SW_MINIMIZE );
+    pump( 500 );
+    ok( visibility.calls == 1 && !visibility.visible, "minimised: %d calls, visible %d\n", visibility.calls, visibility.visible );
+    ICoreWindow_get_Visible( window, &visible );
+    ok( !visible, "a minimised window is visible\n" );
+
+    /* it waits for the work another thread queues, and runs it. Messages of the system may end a wait early */
+    memset( &work, 0, sizeof(work) );
+    work.iface.work.lpVtbl = &work_vtbl;
+    work.ref = 1;
+    args[0] = dispatcher;
+    args[1] = &work;
+    GetThreadTimes( GetCurrentThread(), &created, &ended, &kernel, &user );
+    thread = CreateThread( NULL, 0, queue_work, args, 0, NULL );
+    start = GetTickCount();
+    for (i = 0; !work.calls && GetTickCount() - start < 5000; i++)
+        ICoreDispatcher_ProcessEvents( dispatcher, CoreProcessEventsOption_ProcessOneAndAllPending );
+    waited = GetTickCount() - start;
+    GetThreadTimes( GetCurrentThread(), &created, &ended, &kernel2, &user2 );
+    used = (kernel2.dwLowDateTime - kernel.dwLowDateTime + user2.dwLowDateTime - user.dwLowDateTime) / 10000;
+    WaitForSingleObject( thread, INFINITE );
+    CloseHandle( thread );
+    ok( work.calls == 1, "the work ran %d times\n", work.calls );
+    ok( waited >= 300 && waited < 3000, "the work came after %lu ms\n", waited );
+    ok( i < 100, "ProcessEvents returned %d times in %lu ms (%lu ms of processor time)\n", i, waited, used );
+
+    /* work that is queued already isn't waited for */
+    queue_work( args );
+    start = GetTickCount();
+    ICoreDispatcher_ProcessEvents( dispatcher, CoreProcessEventsOption_ProcessOneAndAllPending );
+    ok( work.calls == 2 && GetTickCount() - start < 1000, "queued work: %d calls after %lu ms\n", work.calls, GetTickCount() - start );
+
+    ShowWindow( hwnd, SW_RESTORE );
+    pump( 500 );
+    ok( visibility.calls == 2 && visibility.visible == 1, "restored: %d calls, visible %d\n", visibility.calls, visibility.visible );
+    ICoreWindow_get_Visible( window, &visible );
+    ok( visible, "a restored window isn't visible\n" );
+
+    ICoreWindow_remove_VisibilityChanged( window, visibility.token );
+    ok( visibility.ref == 1, "handler still referenced: %ld\n", visibility.ref );
+    ICoreDispatcher_Release( dispatcher );
+}
+
 static HRESULT WINAPI view_QueryInterface( IFrameworkView *iface, REFIID iid, void **out ) { *out = iface; return S_OK; }
 static ULONG WINAPI view_AddRef( IFrameworkView *iface ) { return 2; }
 static ULONG WINAPI view_Release( IFrameworkView *iface ) { return 1; }
@@ -316,6 +424,7 @@ static HRESULT WINAPI view_Run( IFrameworkView *iface )
 {
     test_handlers( app_window );
     test_resize( app_window );
+    test_minimize( app_window );
     return S_OK;
 }
 static HRESULT WINAPI view_Uninitialize( IFrameworkView *iface ) { return S_OK; }
