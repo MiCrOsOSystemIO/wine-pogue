@@ -1,0 +1,603 @@
+Subject: windows.ui.xaml: Numbers in any language, and keys whose press went elsewhere.
+
+An app that gives the C runtime a language with a decimal comma changed how
+markup was read: Width='10.5' was 10. Numbers in markup have a point.
+
+A date picker opens with Enter, Space or A only when the press was its own, not
+while it is disabled, and with a click when it isn't a tab stop too. A button
+held down with Space is let go when it loses the focus. The gamepad's A reaches
+content that hasn't the focus again.
+ShowAt with a point in a menu's Opening handler leaves the menu where it was
+asked for. Times are rounded, not cut, ones no TimeSpan can have are refused,
+and the longest one stays that. A Duration or TimeSpan among the resources of
+markup loaded from text is made.
+diff --git a/dlls/windows.ui.xaml/anim.c b/dlls/windows.ui.xaml/anim.c
+index c1d8da1..7e4e3bf 100644
+--- a/dlls/windows.ui.xaml/anim.c
++++ b/dlls/windows.ui.xaml/anim.c
+@@ -167,7 +167,7 @@ static BOOL get_time( IInspectable *bag, const WCHAR *name, INT64 *time )
+     double ms;
+ 
+     if (!bag_get_time( bag, name, &ms )) return FALSE;
+-    *time = (INT64)(ms * 10000);
++    *time = time_ticks( ms * 10000.0 );
+     return TRUE;
+ }
+ 
+diff --git a/dlls/windows.ui.xaml/animation.c b/dlls/windows.ui.xaml/animation.c
+index eae1b90..bf1435a 100644
+--- a/dlls/windows.ui.xaml/animation.c
++++ b/dlls/windows.ui.xaml/animation.c
+@@ -79,12 +79,22 @@ static BOOL parse_number( const WCHAR **p, UINT32 *value )
+     return digits && !(**p >= '0' && **p <= '9');
+ }
+ 
++/* whether a TimeSpan can have a time: up to MaxValue, which stays one that fits as 100 ns; not the NaN of damaged markup */
++BOOL animation_time_in_range( double time, double *ms )
++{
++    static const double most = 922337203685477.5;
++
++    if (!(fabs( time ) < most * 1.000001)) return FALSE;   /* MaxValue may have been a float on its way */
++    *ms = min( max( time, -most ), most );
++    return TRUE;
++}
++
+ /* a TimeSpan as markup has it: days, or [days.]hours:minutes[:seconds[.fraction]], with an optional minus. "0:3" is three
+  * minutes and "5" five days; hours from 24 and minutes and seconds from 60 are refused. Our own code writes seconds, "1.5s". */
+ BOOL animation_parse_time( const WCHAR *str, double *ms )
+ {
+     UINT32 days = 0, hours = 0, minutes = 0, seconds = 0;
+-    double fraction = 0, unit = 0.1;
++    double fraction = 0, unit = 0.1, time;
+     const WCHAR *p = str;
+     BOOL negative;
+ 
+@@ -94,8 +104,7 @@ BOOL animation_parse_time( const WCHAR *str, double *ms )
+         WCHAR *end;
+         double value = wcstod( p, &end );
+         if (end == p || wcscmp( end, L"s" )) return FALSE;
+-        *ms = value * 1000;
+-        return TRUE;
++        return animation_time_in_range( value * 1000, ms );
+     }
+     while (iswspace( *p )) p++;
+     if ((negative = *p == '-')) p++;
+@@ -124,9 +133,8 @@ BOOL animation_parse_time( const WCHAR *str, double *ms )
+     }
+     while (iswspace( *p )) p++;
+     if (*p || hours > 23 || minutes > 59 || seconds > 59) return FALSE;
+-    *ms = (((days * 24.0 + hours) * 60 + minutes) * 60 + seconds + fraction) * 1000;
+-    if (negative) *ms = -*ms;
+-    return TRUE;
++    time = (((days * 24.0 + hours) * 60 + minutes) * 60 + seconds + fraction) * 1000;
++    return animation_time_in_range( negative ? -time : time, ms );
+ }
+ 
+ IInspectable *box_double( double d )
+diff --git a/dlls/windows.ui.xaml/binding.c b/dlls/windows.ui.xaml/binding.c
+index 2ec1003..c45c15e 100644
+--- a/dlls/windows.ui.xaml/binding.c
++++ b/dlls/windows.ui.xaml/binding.c
+@@ -391,7 +391,7 @@ static IInspectable *convert_number( IXamlMember *member, IPropertyValue *pv, Pr
+         if (!wcscmp( of, L"TimeSpan" ) || (of != type && !wcscmp( of, L"TimeSpan>" )))
+         {
+             TimeSpan span;
+-            INT64 ticks = (INT64)(d * 10000000.0 + (d < 0 ? -0.5 : 0.5));
++            INT64 ticks = time_ticks( d * 10000000.0 );
+ 
+             WindowsDeleteString( full );
+             memcpy( &span, &ticks, sizeof(span) );   /* "Duration", its member, is Windows.UI.Xaml's type here */
+@@ -634,7 +634,7 @@ static IInspectable *convert_text( IXamlMember *member, IInspectable *value )
+         double ms;
+         if (animation_parse_time( str, &ms ))
+         {
+-            INT64 ticks = (INT64)(ms * 10000.0 + (ms < 0 ? -0.5 : 0.5));
++            INT64 ticks = time_ticks( ms * 10000.0 );
+             memcpy( &span, &ticks, sizeof(span) );   /* its one member: "Duration" is Windows.UI.Xaml's type here */
+             IPropertyValueStatics_CreateTimeSpan( statics, span, &result );
+         }
+diff --git a/dlls/windows.ui.xaml/box.c b/dlls/windows.ui.xaml/box.c
+index 167ab6e..a063456 100644
+--- a/dlls/windows.ui.xaml/box.c
++++ b/dlls/windows.ui.xaml/box.c
+@@ -28,6 +28,18 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(xaml);
+ 
++_locale_t c_locale(void)
++{
++    static _locale_t locale;
++
++    if (!locale)
++    {
++        _locale_t created = _create_locale( LC_ALL, "C" );
++        if (InterlockedCompareExchangePointer( (void **)&locale, created, NULL )) _free_locale( created );
++    }
++    return locale;
++}
++
+ static const BYTE pinterface_namespace[16] =
+     { 0x11, 0xf4, 0x7a, 0xd5, 0x7b, 0x73, 0x42, 0xc0, 0xab, 0xae, 0x87, 0x8b, 0x1e, 0x16, 0xad, 0xee };
+ 
+@@ -830,7 +842,7 @@ HRESULT box_duration_seconds( double seconds, IInspectable **out )
+     struct { INT64 ticks; INT32 type; INT32 pad; } duration = {0};
+ 
+     duration.type = 1;   /* DurationType_TimeSpan */
+-    duration.ticks = (INT64)(seconds * 10000000.0 + (seconds < 0 ? -0.5 : 0.5));
++    duration.ticks = time_ticks( seconds * 10000000.0 );
+     return box_create( DURATION_SIGNATURE, L"Windows.UI.Xaml.Duration", &duration, sizeof(duration), out );
+ }
+ 
+@@ -847,7 +859,7 @@ HRESULT box_duration_text( const WCHAR *text, IInspectable **out )
+     else if (animation_parse_time( text, &ms ))
+     {
+         duration.type = 1;   /* DurationType_TimeSpan */
+-        duration.ticks = (INT64)(ms * 10000.0 + (ms < 0 ? -0.5 : 0.5));
++        duration.ticks = time_ticks( ms * 10000.0 );
+     }
+     else return E_INVALIDARG;
+     return box_create( DURATION_SIGNATURE, L"Windows.UI.Xaml.Duration", &duration, sizeof(duration), out );
+diff --git a/dlls/windows.ui.xaml/button.c b/dlls/windows.ui.xaml/button.c
+index 03be2a8..ea07342 100644
+--- a/dlls/windows.ui.xaml/button.c
++++ b/dlls/windows.ui.xaml/button.c
+@@ -1356,6 +1356,34 @@ static BOOL button_key( struct xaml_element *element, BOOL down, WPARAM vk )
+     return FALSE;
+ }
+ 
++/* Space held while the focus goes elsewhere: the button is let go without a click */
++static void button_focus_changed( struct xaml_element *element )
++{
++    struct button *impl = impl_from_element( element );
++
++    if (!impl->pressed || impl->captured || element_focus_state( element ) != FocusState_Unfocused) return;
++    impl->pressed = FALSE;
++    button_update_state( impl );
++    window_invalidate();
++}
++
++/* focus.c: nothing has the focus any more, perhaps in the middle of a removal. The look follows once that is done, as the
++ * app's CurrentStateChanged handlers run with it. */
++BOOL button_focus_cleared( struct xaml_element *element )
++{
++    struct button *impl = impl_from_element( element );
++
++    if (element->ops != &button_ops || !impl->pressed || impl->captured) return FALSE;
++    impl->pressed = FALSE;
++    return TRUE;
++}
++
++void button_show_state( struct xaml_element *element )
++{
++    button_update_state( impl_from_element( element ) );
++    window_invalidate();
++}
++
+ static BOOL button_character( struct xaml_element *element, WCHAR ch )
+ {
+     struct button *impl = impl_from_element( element );
+@@ -1387,6 +1415,7 @@ static const struct element_ops button_ops =
+ {
+     .focusable = button_focusable,
+     .key = button_key,
++    .focus_changed = button_focus_changed,
+     .wheel = button_wheel,
+     .character = button_character,
+     .child_clip = button_child_clip,
+diff --git a/dlls/windows.ui.xaml/calendar.c b/dlls/windows.ui.xaml/calendar.c
+index 34aeb99..5a930b8 100644
+--- a/dlls/windows.ui.xaml/calendar.c
++++ b/dlls/windows.ui.xaml/calendar.c
+@@ -1821,7 +1821,8 @@ struct date_picker
+     struct calendar_view *view;            /* in the flyout, which keeps it */
+     struct closed_handler *closed;
+     EventRegistrationToken closed_token;
+-    BOOL open, setting, pressed, key_down;
++    BOOL open, setting, pressed;
++    UINT32 key_press;                      /* focus_key_presses() of the Enter or Space that is down, or 0 */
+     INT64 display;                         /* SetDisplayDate's day, or -1 */
+     INT32 columns, rows;                   /* SetYearDecadeDisplayDimensions, or 0 */
+ };
+@@ -2087,12 +2088,23 @@ static void picker_property_changed( struct xaml_element *element, const WCHAR *
+     else if (!wcscmp( name, L"DateFormat" ) || !wcscmp( name, L"PlaceholderText" )) picker_update_text( picker );
+ }
+ 
++static BOOL picker_enabled( struct xaml_element *element )
++{
++    IControl *control;
++    boolean enabled = TRUE;
++
++    if (FAILED(IInspectable_QueryInterface( element->outer, &IID_IControl, (void **)&control ))) return TRUE;
++    IControl_get_IsEnabled( control, &enabled );
++    IControl_Release( control );
++    return enabled;
++}
++
+ static void picker_pointer( struct xaml_element *element, UINT msg, float x, float y )
+ {
+     struct date_picker *picker = picker_from_element( element );
+     BOOL clicked = msg == WM_LBUTTONUP && picker->pressed && element_contains_window_point( element, x, y );
+ 
+-    if (msg == WM_LBUTTONDOWN) picker->pressed = !element->ops->focusable || element->ops->focusable( element );
++    if (msg == WM_LBUTTONDOWN) picker->pressed = picker_enabled( element );
+     else if (msg == WM_LBUTTONUP) picker->pressed = FALSE;
+     IInspectable_AddRef( element->outer );
+     if (picker->base->pointer) picker->base->pointer( element, msg, x, y );
+@@ -2105,12 +2117,31 @@ static BOOL picker_key( struct xaml_element *element, BOOL down, WPARAM vk )
+     struct date_picker *picker = picker_from_element( element );
+ 
+     if (vk != VK_RETURN && vk != VK_SPACE) return picker->base->key ? picker->base->key( element, down, vk ) : FALSE;
+-    /* not when the app used the press */
+-    if (!down && picker->key_down) picker_open( picker );
+-    picker->key_down = down;
++    if (!picker_enabled( element ))
++    {
++        picker->key_press = 0;
++        return FALSE;
++    }
++    if (down) picker->key_press = focus_key_presses();
++    else
++    {
++        /* not when the app used the press, or that one ended elsewhere */
++        BOOL pressed = picker->key_press == focus_key_presses();
++
++        picker->key_press = 0;
++        if (pressed) picker_open( picker );
++    }
+     return TRUE;
+ }
+ 
++static void picker_focus_changed( struct xaml_element *element )
++{
++    struct date_picker *picker = picker_from_element( element );
++
++    if (picker->base->focus_changed) picker->base->focus_changed( element );
++    picker->key_press = 0;
++}
++
+ static void picker_destroy( struct xaml_element *element )
+ {
+     struct date_picker *picker = picker_from_element( element );
+@@ -2147,6 +2178,7 @@ void date_picker_attach( struct xaml_element *element )
+     picker->ops.pointer = picker_pointer;
+     picker->ops.takes_pointer = NULL;
+     picker->ops.key = picker_key;
++    picker->ops.focus_changed = picker_focus_changed;
+     picker->ops.property_changed = picker_property_changed;
+     picker->ops.destroy = picker_destroy;
+     picker->setting = TRUE;
+diff --git a/dlls/windows.ui.xaml/documents_gen.c b/dlls/windows.ui.xaml/documents_gen.c
+index abd8eec..c37e376 100644
+--- a/dlls/windows.ui.xaml/documents_gen.c
++++ b/dlls/windows.ui.xaml/documents_gen.c
+@@ -18,6 +18,8 @@ HRESULT documents_query_hook( IInspectable *object, REFIID iid, void **out );
+ void documents_release_hook( IInspectable *object );
+ #define BAG_RELEASE_HOOK documents_release_hook
+ 
++#include <locale.h>
++_locale_t c_locale(void);   /* box.c: markup's numbers have a point in any language */
+ #include "wine/winrt_bag.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(documents);
+@@ -4600,7 +4602,7 @@ BOOL documents_set_markup( IInspectable *object, const WCHAR *name, const WCHAR
+     if ((i = bag_slot( cls, name )) < 0) return FALSE;
+     for (c = 0; bag_classes[c] && bag_classes[c] != cls; c++);
+     if (!bag_classes[c]) return FALSE;
+-    d = number ? *number : str ? wcstod( str, NULL ) : 0;
++    d = number ? *number : str ? _wcstod_l( str, NULL, c_locale() ) : 0;
+     switch (bag_codes[c][i])
+     {
+     case 's':
+diff --git a/dlls/windows.ui.xaml/flyout.c b/dlls/windows.ui.xaml/flyout.c
+index ae40f1d..4f4737c 100644
+--- a/dlls/windows.ui.xaml/flyout.c
++++ b/dlls/windows.ui.xaml/flyout.c
+@@ -437,7 +437,7 @@ static BOOL app_presenter( struct flyout *impl )
+     return ret;
+ }
+ 
+-static HRESULT flyout_show( struct flyout *impl, IInspectable *target )
++static HRESULT show_flyout( struct flyout *impl, IInspectable *target )
+ {
+     struct xaml_element *content;
+     struct flyout_layer *layer;
+@@ -535,6 +535,17 @@ static HRESULT flyout_show( struct flyout *impl, IInspectable *target )
+     return S_OK;
+ }
+ 
++static HRESULT flyout_show( struct flyout *impl, IInspectable *target )
++{
++    IInspectable *outer = impl->outer;
++    HRESULT hr;
++
++    IInspectable_AddRef( outer );   /* a handler of Opening may let go of the last reference */
++    hr = show_flyout( impl, target );
++    IInspectable_Release( outer );
++    return hr;
++}
++
+ static void flyout_hide( struct flyout *impl )
+ {
+     struct flyout_layer *layer = impl->layer;
+@@ -1194,10 +1205,14 @@ HRESULT flyout_show_at_point( IInspectable *object, IInspectable *target, float
+         return E_INVALIDARG;
+     }
+     impl = CONTAINING_RECORD( base, struct flyout, IFlyoutBase_iface );
+-    impl->at_point = TRUE;
+-    impl->point_x = x;
+-    impl->point_y = y;
+-    hr = flyout_show( impl, target );
++    if (impl->in_opening) hr = S_OK;
++    else
++    {
++        impl->at_point = TRUE;
++        impl->point_x = x;
++        impl->point_y = y;
++        hr = flyout_show( impl, target );
++    }
+     IFlyoutBase_Release( base );
+     return hr;
+ }
+diff --git a/dlls/windows.ui.xaml/focus.c b/dlls/windows.ui.xaml/focus.c
+index 55d5a82..6e81262 100644
+--- a/dlls/windows.ui.xaml/focus.c
++++ b/dlls/windows.ui.xaml/focus.c
+@@ -104,18 +104,20 @@ struct pending_focus_event
+ {
+     struct xaml_element *element;
+     BOOL got;
++    BOOL let_go;   /* no event: a button to show as no longer pressed */
+ };
+ static struct pending_focus_event *pending_events;
+ static UINT32 pending_count, pending_size;
+ 
+ static void raise_manager_event( struct event_list *list );
+ 
+-static void queue_routed( struct xaml_element *element, BOOL got )
++static void queue_event( struct xaml_element *element, BOOL got, BOOL let_go )
+ {
+     HWND hwnd = window_current_hwnd();
+ 
+     if (!hwnd)
+     {
++        if (let_go) return;
+         raise_routed( element, got, element );
+         raise_manager_event( got ? &manager_got_focus : &manager_lost_focus );
+         return;
+@@ -130,10 +132,16 @@ static void queue_routed( struct xaml_element *element, BOOL got )
+     }
+     IUIElement_AddRef( &element->IUIElement_iface );
+     pending_events[pending_count].element = element;
++    pending_events[pending_count].let_go = let_go;
+     pending_events[pending_count++].got = got;
+     if (pending_count == 1) PostMessageW( hwnd, WM_XAML_FOCUS_EVENTS, 0, 0 );
+ }
+ 
++static void queue_routed( struct xaml_element *element, BOOL got )
++{
++    queue_event( element, got, FALSE );
++}
++
+ void focus_raise_pending(void)
+ {
+     struct pending_focus_event *events = pending_events;
+@@ -144,8 +152,12 @@ void focus_raise_pending(void)
+     pending_count = pending_size = 0;
+     for (i = 0; i < count; i++)
+     {
+-        raise_routed( events[i].element, events[i].got, events[i].element );
+-        raise_manager_event( events[i].got ? &manager_got_focus : &manager_lost_focus );
++        if (events[i].let_go) button_show_state( events[i].element );
++        else
++        {
++            raise_routed( events[i].element, events[i].got, events[i].element );
++            raise_manager_event( events[i].got ? &manager_got_focus : &manager_lost_focus );
++        }
+         IUIElement_Release( &events[i].element->IUIElement_iface );
+     }
+     free( events );
+@@ -290,6 +302,7 @@ void focus_clear(void)
+     if (!old) return;
+     focused = NULL;
+     focused_state = FocusState_Unfocused;
++    if (button_focus_cleared( old )) queue_event( old, FALSE, TRUE );
+     IUIElement_Release( &old->IUIElement_iface );
+ }
+ 
+@@ -1196,10 +1209,14 @@ static BOOL access_keys( BOOL down, WPARAM vk )
+     return FALSE;
+ }
+ 
++static UINT32 key_presses = 1;
++
++UINT32 focus_key_presses(void) { return key_presses; }
++
+ /* WM_KEYDOWN / WM_KEYUP for the XAML window; TRUE if XAML used the key */
+ BOOL focus_key( BOOL down, WPARAM vk, LPARAM lparam )
+ {
+-    struct xaml_element *start = focused ? focused : window_input_root(), *element;
++    struct xaml_element *before = focused, *start = before ? before : window_input_root(), *element;
+     static const FocusNavigationDirection xy_dirs[] = { FocusNavigationDirection_Left, FocusNavigationDirection_Up,
+                                                         FocusNavigationDirection_Right, FocusNavigationDirection_Down };
+     static const struct xaml_element *pressed_on;   /* compared only */
+@@ -1211,7 +1228,11 @@ BOOL focus_key( BOOL down, WPARAM vk, LPARAM lparam )
+     {
+         /* one that moved the focus as it was pressed (closing a flyout) does nothing where the focus is now, neither
+          * while it is held nor as it comes up */
+-        if (down && !(lparam & 0x40000000)) pressed_on = start;
++        if (down && !(lparam & 0x40000000))
++        {
++            pressed_on = start;
++            if (!++key_presses) key_presses = 1;
++        }
+         else ignored = start != pressed_on;
+     }
+     handled = (down && raise_accelerators( start, vk )) || raise_key_event( start, down, vk, lparam ) ||
+@@ -1222,7 +1243,7 @@ BOOL focus_key( BOOL down, WPARAM vk, LPARAM lparam )
+     /* the context menu key, Shift+F10 and the gamepad's Menu button: ContextRequested with no position */
+     if (!handled && down && (vk == VK_APPS || vk == VK_GAMEPAD_MENU || (vk == VK_F10 && GetKeyState( VK_SHIFT ) < 0)))
+         handled = gestures_context_requested( start, FALSE, 0, 0 );
+-    if (vk == VK_GAMEPAD_A && focused != start) ignored = TRUE;   /* a handler moved the focus */
++    if (vk == VK_GAMEPAD_A && focused != before) ignored = TRUE;   /* a handler moved the focus */
+     if (!handled && !ignored && vk >= 0xc3 && vk <= 0xda) handled = gamepad_default( focused, down, vk );   /* VirtualKey.Gamepad* */
+     xy = down && vk >= VK_LEFT && vk <= VK_DOWN && element_xy_keyboard_navigation( start ) == 1;
+     for (element = start; !handled && !ignored && element; element = element->parent)
+diff --git a/dlls/windows.ui.xaml/private.h b/dlls/windows.ui.xaml/private.h
+index 11f16ab..32a67c1 100644
+--- a/dlls/windows.ui.xaml/private.h
++++ b/dlls/windows.ui.xaml/private.h
+@@ -21,6 +21,10 @@
+ #define __WINE_WINDOWS_UI_XAML_PRIVATE_H
+ 
+ #include <stdarg.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <locale.h>
++#include <wchar.h>
+ 
+ #define COBJMACROS
+ #include "windef.h"
+@@ -68,6 +72,36 @@
+ #define WIDL_using_Windows_UI_Xaml_Shapes
+ #include "windows.ui.xaml.h"
+ 
++/* box.c: numbers in markup, and in the texts we make of them, have a point, whatever language the app gave the C runtime
++ * (setlocale), which it shares with us */
++_locale_t c_locale(void);
++
++static inline double c_wcstod( const WCHAR *str, WCHAR **end )
++{
++    return _wcstod_l( str, end, c_locale() );
++}
++
++static inline int c_vswprintf( WCHAR *buf, size_t len, const WCHAR *format, va_list args )
++{
++    return _vsnwprintf_l( buf, len, format, c_locale(), args );
++}
++
++static inline int c_swprintf( WCHAR *buf, size_t len, const WCHAR *format, ... )
++{
++    va_list args;
++    int ret;
++
++    va_start( args, format );
++    ret = __stdio_common_vswprintf( _CRT_INTERNAL_LOCAL_PRINTF_OPTIONS, buf, len, format, c_locale(), args );
++    va_end( args );
++    return ret;
++}
++
++#define wcstod c_wcstod
++#define wcstof( str, end ) ((float)c_wcstod( str, end ))
++#define swprintf c_swprintf
++#define vswprintf c_vswprintf
++
+ extern IActivationFactory *color_helper_factory;
+ extern IActivationFactory *navigation_transition_factory( const WCHAR *name );
+ extern IActivationFactory *common_transition_factory, *continuum_transition_factory, *drill_in_transition_factory,
+@@ -616,6 +650,14 @@ void animation_request_frame(void);
+ HRESULT storyboard_query_interface( IInspectable *bag, void **extension, REFIID iid, void **out );
+ void storyboard_free( void *extension );
+ BOOL animation_parse_time( const WCHAR *str, double *ms );   /* "[d.]h:m[:s.fff]", days, or our own "1.5s"; FALSE for Automatic */
++BOOL animation_time_in_range( double time, double *ms );   /* FALSE, and *ms kept, for one no TimeSpan can have */
++/* a time as a TimeSpan has it: rounded, the longest ones as MaxValue and MinValue */
++static inline INT64 time_ticks( double ticks )
++{
++    if (ticks >= 9223372036854775807.0) return MAXLONGLONG;
++    if (!(ticks > -9223372036854775808.0)) return MINLONGLONG;
++    return (INT64)(ticks + (ticks < 0 ? -0.5 : 0.5));
++}
+ BOOL bag_get_time( IInspectable *bag, const WCHAR *name, double *ms );   /* xbf.c */
+ 
+ /* anim.c, anim_gen.c: the interfaces of the animation bags (storyboards, animations, key frames, easing functions) */
+@@ -880,6 +922,9 @@ void focus_raise_pending(void);   /* the GotFocus and LostFocus events queued (W
+ #define WM_XAML_FOCUS_EVENTS (WM_APP + 0x5eb)
+ void focus_element_removed( struct xaml_element *element );
+ BOOL focus_key( BOOL down, WPARAM vk, LPARAM lparam );
++BOOL button_focus_cleared( struct xaml_element *element );   /* button.c: TRUE when button_show_state is wanted later */
++void button_show_state( struct xaml_element *element );
++UINT32 focus_key_presses(void);   /* how many of Enter, Space and the gamepad's A there were: from 1, not counting repeats */
+ BOOL focus_char( WCHAR ch );
+ 
+ /* textbox.c */
+diff --git a/dlls/windows.ui.xaml/transitions_gen.c b/dlls/windows.ui.xaml/transitions_gen.c
+index fcb0e9a..3f7ace2 100644
+--- a/dlls/windows.ui.xaml/transitions_gen.c
++++ b/dlls/windows.ui.xaml/transitions_gen.c
+@@ -11,6 +11,8 @@
+ #define WIDL_using_Windows_Foundation
+ #include "windows.foundation.h"
+ #include "wine/debug.h"
++#include <locale.h>
++_locale_t c_locale(void);   /* box.c: markup's numbers have a point in any language */
+ #include "wine/winrt_bag.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(xaml);
+@@ -494,7 +496,7 @@ BOOL theme_transition_set_markup( IInspectable *object, const WCHAR *name, const
+     if ((i = bag_slot( cls, name )) < 0) return FALSE;
+     for (c = 0; bag_classes[c] && bag_classes[c] != cls; c++);
+     if (!bag_classes[c]) return FALSE;
+-    d = number ? *number : str ? wcstod( str, NULL ) : 0;
++    d = number ? *number : str ? _wcstod_l( str, NULL, c_locale() ) : 0;
+     switch (bag_codes[c][i])
+     {
+     case 's':
+diff --git a/dlls/windows.ui.xaml/xbf.c b/dlls/windows.ui.xaml/xbf.c
+index f648303..bc9258e 100644
+--- a/dlls/windows.ui.xaml/xbf.c
++++ b/dlls/windows.ui.xaml/xbf.c
+@@ -368,7 +368,7 @@ static BOOL v1_translate( struct xbf *xbf, const BYTE *nodes, SIZE_T size )
+                 case 11:   /* a Duration or KeyTime, in seconds as a float */
+                 {
+                     float seconds = read_float( &r );
+-                    if ((text = malloc( 32 * sizeof(WCHAR) ))) swprintf( text, 32, L"%.9gs", seconds );
++                    if ((text = malloc( 32 * sizeof(WCHAR) ))) swprintf( text, 32, L"%.7gs", seconds );
+                     str = text;
+                     ckind = CONST_UNIQUE_STRING;
+                     break;
+@@ -2479,8 +2479,7 @@ BOOL bag_get_time( IInspectable *object, const WCHAR *name, double *ms )
+ 
+     if (v && (v->kind == XV_FLOAT || v->kind == XV_SIGNED))
+     {
+-        *ms = (v->kind == XV_FLOAT ? v->f : v->i) * 1000.0;
+-        return TRUE;
++        return animation_time_in_range( (v->kind == XV_FLOAT ? v->f : v->i) * 1000.0, ms );
+     }
+     return bag_get_string( object, name, buf, ARRAY_SIZE(buf) ) && animation_parse_time( buf, ms );
+ }
+@@ -3500,7 +3499,7 @@ static void convert_to_type( const struct xtype *type, struct xvalue *v )
+         if (!animation_parse_time( v->s, &ms )) return;
+         WindowsCreateStringReference( L"Windows.Foundation.PropertyValue", 32, &header, &class_name );
+         if (FAILED(RoGetActivationFactory( class_name, &IID_IPropertyValueStatics, (void **)&statics ))) return;
+-        ticks = (INT64)(ms * 10000.0 + (ms < 0 ? -0.5 : 0.5));
++        ticks = time_ticks( ms * 10000.0 );
+         memcpy( &span, &ticks, sizeof(span) );   /* its one member: "Duration" is Windows.UI.Xaml's type here */
+         hr = IPropertyValueStatics_CreateTimeSpan( statics, span, &object );
+         IPropertyValueStatics_Release( statics );
+@@ -3767,7 +3766,7 @@ static BOOL to_ticks( const struct xvalue *v, BOOL span, INT64 *ticks )
+     if (v->kind == XV_STRING)
+     {
+         if (!span || !animation_parse_time( v->s, &ms )) return FALSE;
+-        *ticks = (INT64)(ms * 10000.0 + (ms < 0 ? -0.5 : 0.5));
++        *ticks = time_ticks( ms * 10000.0 );
+         return TRUE;
+     }
+     if (v->kind != XV_OBJECT || !v->object || FAILED(IInspectable_QueryInterface( v->object, &IID_IPropertyValue, (void **)&value )))
+@@ -8778,6 +8777,18 @@ static BOOL text_value_element( struct xml_node *node, struct xvalue *out )
+         out->object = (IInspectable *)family;
+         return TRUE;
+     }
++    if (!wcscmp( node->name, L"Duration" ) || !wcscmp( node->name, L"TimeSpan" ))
++    {
++        /* as compiled markup makes them */
++        struct xtype type = { .builtin = TRUE };
++
++        lstrcpynW( type.name, node->name, ARRAY_SIZE(type.name) );
++        out->kind = XV_STRING;
++        out->s = wcsdup( text );
++        convert_to_type( &type, out );
++        if (out->kind != XV_OBJECT) xvalue_clear( out );   /* not a time */
++        return TRUE;
++    }
+     return FALSE;
+ }
+ 
