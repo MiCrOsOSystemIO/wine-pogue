@@ -3739,6 +3739,65 @@ static void test_numbers_in_a_german_app(void)
 #undef METHOD
 }
 
+/* C++/CX's ToString writes a number as the C runtime does, in the language the app gave it: ucrtbase for vccorlib140, and
+ * msvcr110 for vccorlib110, whose exponents have three digits */
+static void check_to_string( const WCHAR *dll, const WCHAR *crt, const char *language, double value, const WCHAR *expect, int line )
+{
+    typedef HSTRING (__cdecl *to_string)( const void *value );
+    HMODULE lib = LoadLibraryW( dll ), runtime = LoadLibraryW( crt );
+    char *(__cdecl *set)( int category, const char *name ) = (void *)GetProcAddress( runtime, "setlocale" );
+    to_string from_double = (to_string)GetProcAddress( lib, "?ToString@float64@default@@QEAAPE$AAVString@Platform@@XZ" );
+    to_string from_float = (to_string)GetProcAddress( lib, "?ToString@float32@default@@QEAAPE$AAVString@Platform@@XZ" );
+    float single = value;
+    HSTRING s;
+    int i;
+
+    CHECK( from_double && from_float && set && set( LC_ALL, language ) );
+    if (!from_double || !from_float || !set) return;
+    for (i = 0; i < 2; i++)
+    {
+        s = i ? from_float( &single ) : from_double( &value );
+        checks++;
+        if (wcscmp( raw( s ), expect ))
+        {
+            printf( "FAIL line %d: %ls %s %s: \"%ls\", not \"%ls\"\n", line, dll, language, i ? "float32" : "float64", raw( s ), expect );
+            failures++;
+        }
+        WindowsDeleteString( s );
+    }
+    set( LC_ALL, "C" );
+}
+
+static void test_cx_numbers(void)
+{
+    static const WCHAR *cx140 = L"vccorlib140.dll", *cx110 = L"vccorlib110.dll", *ucrt = L"ucrtbase.dll", *msvcr = L"msvcr110.dll";
+    static const WCHAR none = 0;
+    HSTRING s;
+    int i;
+
+    check_to_string( cx140, ucrt, "C", 2.75, L"2.75", __LINE__ );
+    check_to_string( cx140, ucrt, "German", 2.75, L"2,75", __LINE__ );
+    check_to_string( cx140, ucrt, "French", 1234567.25, L"1,23457E+06", __LINE__ );
+    check_to_string( cx140, ucrt, "C", 1e-10, L"1E-10", __LINE__ );
+    check_to_string( cx140, ucrt, "C", -INFINITY, L"-INF", __LINE__ );
+    check_to_string( cx140, ucrt, "C", -0.0, L"-0", __LINE__ );
+    check_to_string( cx110, msvcr, "C", 2.75, L"2.75", __LINE__ );
+    check_to_string( cx110, msvcr, "German", 2.75, L"2,75", __LINE__ );
+    check_to_string( cx110, msvcr, "French", 1234567.25, L"1,23457E+006", __LINE__ );
+    check_to_string( cx110, msvcr, "C", 1e-10, L"1E-010", __LINE__ );
+    check_to_string( cx110, msvcr, "C", -INFINITY, L"-1.#INF", __LINE__ );
+    for (i = 0; i < 2; i++)
+    {
+        HSTRING (__cdecl *from_char)( const WCHAR *value ) = (void *)GetProcAddress( LoadLibraryW( i ? cx110 : cx140 ),
+                                                                           "?ToString@char16@default@@QEAAPE$AAVString@Platform@@XZ" );
+        CHECK( from_char != NULL );
+        if (!from_char) continue;
+        s = from_char( &none );
+        CHECK( WindowsIsStringEmpty( s ) );
+        WindowsDeleteString( s );
+    }
+}
+
 static void test_decimal_formatter(void)
 {
     IDecimalFormatterFactory *formatters = factory( L"Windows.Globalization.NumberFormatting.DecimalFormatter", &IID_IDecimalFormatterFactory );
@@ -5204,6 +5263,7 @@ int main( int argc, char **argv )
         printf( "settings saved\n" ); test_settings_saved();
         printf( "saved numbers\n" ); test_saved_numbers();
         printf( "numbers in a German app\n" ); test_numbers_in_a_german_app();
+        printf( "C++/CX numbers\n" ); test_cx_numbers();
         printf( "%d checks, %d failures\n", checks, failures );
         return failures != 0;
     }
