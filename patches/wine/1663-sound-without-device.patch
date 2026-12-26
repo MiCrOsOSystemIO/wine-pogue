@@ -1,0 +1,111 @@
+Subject: windows.media.playback.mediaplayer: Sound is read without an audio device too.
+
+Media played silently by the system's clock, but an app that makes the sound itself was never asked for any, and media
+whose length isn't known ended as it began. The sound is read as the time comes, and dropped.
+
+diff --git a/dlls/windows.media.playback.mediaplayer/playback.c b/dlls/windows.media.playback.mediaplayer/playback.c
+--- a/dlls/windows.media.playback.mediaplayer/playback.c
++++ b/dlls/windows.media.playback.mediaplayer/playback.c
+@@ -94,6 +94,7 @@ struct playback
+     IAudioStreamVolume *volume;
+     IAudioClock *clock;
+     UINT32 buffer_frames, block_align, channels;
++    INT64 silent_time;                      /* without an audio device: the time what was read of the audio goes up to */
+ 
+     BYTE *data;
+     UINT32 data_size, data_offset, data_capacity;
+@@ -996,6 +997,7 @@ static BOOL open_media( struct playback *pb, struct playback_item *item, struct
+     raise( pb, EV_SESSION_DURATION, NULL );
+     pb->played_from = pb->start_time;
+     pb->marker_from = pb->start_time;
++    pb->silent_time = pb->start_time;
+     pb->marker_from_included = TRUE;
+     raise( pb, EV_SESSION_BUFFERED_RANGES, NULL );
+     raise( pb, EV_SESSION_SEEKABLE_RANGES, NULL );
+@@ -1197,7 +1199,7 @@ static BOOL read_audio( struct playback *pb )
+             pb->data_size = length;
+             pb->data_offset = 0;
+             IMFMediaBuffer_Unlock( buffer );
+-            if (pb->stretching && pb->channels && length)
++            if (pb->stretching && pb->client && pb->channels && length)
+             {
+                 float *stretched;
+                 UINT32 frames;
+@@ -1220,12 +1222,29 @@ static BOOL read_audio( struct playback *pb )
+     return TRUE;
+ }
+ 
+-/* fills the device's buffer */
+-static void pump_audio( struct playback *pb )
++/* there is sound and no device to play it */
++static BOOL is_silent( const struct playback *pb )
++{
++    return pb->has_audio && !pb->client && pb->block_align && pb->sample_rate;
++}
++
++/* fills the device's buffer. Without a device the sound is read as the time comes and dropped: an app that makes it (a
++ * MediaStreamSource) is asked for it all the same, and media whose length isn't known ends where its sound does */
++static void pump_audio( struct playback *pb, INT64 position )
+ {
+     UINT32 padding, frames, count;
+     BYTE *dst;
+ 
++    if (is_silent( pb ))
++    {
++        while (!pb->eos && pb->silent_time < position + 2000000 /* 200 ms */ && read_audio( pb ))
++        {
++            pb->silent_time += (INT64)(pb->data_size / pb->block_align * 10000000.0 / pb->sample_rate *
++                                       (pb->stretching ? 1.0 : pb->rate));
++            pb->data_size = pb->data_offset = 0;
++        }
++        return;
++    }
+     if (!pb->client || FAILED(IAudioClient_GetCurrentPadding( pb->client, &padding ))) return;
+     frames = pb->buffer_frames - min( padding, pb->buffer_frames );
+     while (frames)
+@@ -1284,7 +1303,7 @@ static void start_playing( struct playback *pb )
+ {
+     if (pb->client)
+     {
+-        pump_audio( pb );
++        pump_audio( pb, 0 );
+         IAudioClient_Start( pb->client );
+     }
+     start_clock( pb );
+@@ -1325,13 +1344,14 @@ static void seek( struct playback *pb, INT64 position, BOOL report )
+     pb->played_from = position;   /* what plays from here is a new played range */
+     pb->marker_from = position;
+     pb->marker_from_included = TRUE;
++    pb->silent_time = position;
+ 
+     pump_video( pb, position, TRUE );
+     if (running)
+     {
+         if (pb->client)
+         {
+-            pump_audio( pb );
++            pump_audio( pb, 0 );
+             IAudioClient_Start( pb->client );
+         }
+         start_clock( pb );
+@@ -1367,6 +1387,7 @@ static BOOL reached_end( struct playback *pb )
+         return pb->end_time >= 0 && position >= pb->end_time;
+     }
+     if (end > 0) return position >= end;
++    if (is_silent( pb ) && (!pb->eos || position < pb->silent_time)) return FALSE;
+     return video_done && position >= pb->last_frame_time;
+ }
+ 
+@@ -1593,10 +1614,11 @@ static DWORD CALLBACK playback_thread( void *arg )
+         {
+             INT64 position;
+ 
+-            pump_audio( &pb );
++            if (pb.client) pump_audio( &pb, 0 );
+             EnterCriticalSection( &player->cs );
+             position = media_player_position( player );
+             LeaveCriticalSection( &player->cs );
++            if (!pb.client) pump_audio( &pb, position );
+             pump_video( &pb, position, FALSE );
+             if (pb.item)
+             {
