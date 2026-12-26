@@ -1,0 +1,26 @@
+Subject: winedmo: HEVC, VP9 and AV1 are decoded on several threads.
+
+As H.264 is, with the same limits. Where low latency is asked for, no pictures are held back.
+
+diff --git a/dlls/winedmo/unix_transform.c b/dlls/winedmo/unix_transform.c
+index 7130ba91..16cded64 100644
+--- a/dlls/winedmo/unix_transform.c
++++ b/dlls/winedmo/unix_transform.c
+@@ -1394,7 +1394,7 @@ NTSTATUS transform_create( void *arg )
+             t->avctx->framerate.den = t->input_fps_den;
+         }
+ 
+-        if (codec_id == AV_CODEC_ID_H264)
++        if (codec_id == AV_CODEC_ID_H264 || codec_id == AV_CODEC_ID_HEVC || codec_id == AV_CODEC_ID_VP9 || codec_id == AV_CODEC_ID_AV1)
+         {
+             int thread_count = av_cpu_count();
+ 
+@@ -1402,6 +1402,8 @@ NTSTATUS transform_create( void *arg )
+              * winegstreamer, without adding frame latency to low-latency callers. */
+             t->avctx->thread_count = max( 1, min( thread_count, sizeof(void *) == 4 ? 4 : 16 ) );
+             t->avctx->thread_type = params->low_latency ? FF_THREAD_SLICE : FF_THREAD_SLICE | FF_THREAD_FRAME;
++            /* libdav1d goes by this flag instead */
++            if (params->low_latency && codec_id == AV_CODEC_ID_AV1) t->avctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
+         }
+         else if (is_wmv_video_codec( codec_id ))
+         {
