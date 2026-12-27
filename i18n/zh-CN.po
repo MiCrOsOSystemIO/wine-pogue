@@ -138,7 +138,7 @@ msgstr "手柄已断开连接"
 
 #. menu
 msgid "Shut Windows down?"
-msgstr "关闭 Windows？"
+msgstr "要关闭 Windows 吗？"
 
 #. menu
 msgid "Quit? What isn't saved is lost"
@@ -146,7 +146,7 @@ msgstr "要退出吗？未保存的内容将会丢失"
 
 #. menu
 msgid "Windows hasn't shut down. Force quit? What it hasn't saved is lost"
-msgstr "Windows 尚未关闭。强制退出？未保存的内容将会丢失"
+msgstr "Windows 尚未关闭。要强制退出吗？未保存的内容将会丢失"
 
 #. menu
 msgid "Typed in as you go"
@@ -303,7 +303,7 @@ msgstr "%s 要求确认你的身份。"
 
 #. web
 msgid "Use this certificate?"
-msgstr "使用此证书？"
+msgstr "要使用此证书吗？"
 
 #. web
 msgid "Issued by %s"
@@ -475,7 +475,7 @@ msgstr "查找"
 
 #. web
 msgid "Leave this page? Changes you made may not be saved."
-msgstr "离开此页面？你所做的更改可能不会保存。"
+msgstr "要离开此页面吗？你所做的更改可能不会保存。"
 
 #. web
 msgid "OK"
@@ -545,7 +545,7 @@ msgstr "游戏邀请"
 
 #. system
 msgid "%s invites you to join their game.\n\nJoin?"
-msgstr "%s 邀请你加入他们的游戏。\n\n加入吗？"
+msgstr "%s 邀请你加入对方的游戏。\n\n要加入吗？"
 
 #. system
 msgid "%s — Shutting down…"
@@ -553,7 +553,7 @@ msgstr "%s — 正在关机…"
 
 #. system
 msgid "Windows hasn't shut down yet.\n\nForce quit? What Windows hasn't saved is lost, and its disk may need checking the next time it starts."
-msgstr "Windows 尚未关闭。\n\n强制退出？Windows 未保存的内容将会丢失，下次启动时可能需要检查磁盘。"
+msgstr "Windows 尚未关闭。\n\n要强制退出吗？Windows 未保存的内容将会丢失，下次启动时可能需要检查磁盘。"
 
 #. system
 msgid "select a date"

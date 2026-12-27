@@ -500,7 +500,7 @@ msgstr "Połączenie zostało odrzucone."
 
 #. page
 msgid "It took too long to answer."
-msgstr "Odpowiedź trwała zbyt długo."
+msgstr "Oczekiwanie na odpowiedź trwało zbyt długo."
 
 #. page
 msgid "Its certificate is not valid, so the connection isn’t private."

@@ -154,7 +154,7 @@ msgstr "누르는 대로 게임에 입력됩니다"
 
 #. menu
 msgid "Typed in when you choose Done"
-msgstr "완료를 선택하면 게임에 입력됩니다"
+msgstr "“완료”를 선택하면 게임에 입력됩니다"
 
 #. menu
 msgid "Volume: muted"
@@ -170,7 +170,7 @@ msgstr "%d%%"
 
 #. menu
 msgid "Achievements %d–%d of %d"
-msgstr "도전 과제 %d–%d / %d"
+msgstr "도전 과제 %d~%d / %d"
 
 #. menu
 msgid "Paused"
@@ -263,7 +263,7 @@ msgstr "%s에서 동작 또는 조도 센서를 사용하려고 합니다."
 
 #. web
 msgid "%s wants to see text and images you copied."
-msgstr "%s에서 복사한 텍스트와 이미지를 보려고 합니다."
+msgstr "%s에서 사용자가 복사한 텍스트와 이미지를 보려고 합니다."
 
 #. web
 msgid "%s wants to download several files."
@@ -347,11 +347,11 @@ msgstr "완료"
 
 #. web
 msgid "%s KB"
-msgstr "%s KB"
+msgstr "%sKB"
 
 #. web
 msgid "%s of %s KB"
-msgstr "%s / %s KB"
+msgstr "%s / %sKB"
 
 #. web
 msgid "Forward"
@@ -431,7 +431,7 @@ msgstr "검사"
 
 #. web
 msgid "The page could not be printed."
-msgstr "페이지를 인쇄할 수 없습니다."
+msgstr "페이지를 인쇄하지 못했습니다."
 
 #. web
 msgid "Browser Task Manager"
@@ -488,7 +488,7 @@ msgstr "이 페이지에 연결할 수 없습니다"
 
 #. page
 msgid "Its address could not be found."
-msgstr "주소를 찾을 수 없습니다."
+msgstr "주소를 찾지 못했습니다."
 
 #. page
 msgid "There is no internet connection."

@@ -50,7 +50,7 @@ msgstr "Captura de pantalla"
 
 #. menu
 msgid "%d unlocked"
-msgstr "%d desbloqueados"
+msgstr "Desbloqueados: %d"
 
 #. menu
 msgid "Achievements"
@@ -146,15 +146,15 @@ msgstr "¿Salir? Se perderá lo que no se haya guardado"
 
 #. menu
 msgid "Windows hasn't shut down. Force quit? What it hasn't saved is lost"
-msgstr "Windows no se ha apagado. ¿Forzar cierre? Se perderá lo que no haya guardado"
+msgstr "Windows no se apagó. ¿Forzar cierre? Se perderá lo que no haya guardado"
 
 #. menu
 msgid "Typed in as you go"
-msgstr "Se escribe sobre la marcha"
+msgstr "El texto se introduce mientras escribes"
 
 #. menu
 msgid "Typed in when you choose Done"
-msgstr "Se escribe cuando eliges Listo"
+msgstr "El texto se introduce cuando eliges Listo"
 
 #. menu
 msgid "Volume: muted"
@@ -198,7 +198,7 @@ msgstr "Espacio"
 
 #. menu
 msgid "Del"
-msgstr "Supr"
+msgstr "Borrar"
 
 #. menu
 msgid "Enter"
@@ -263,7 +263,7 @@ msgstr "%s quiere usar tus sensores de movimiento o de luz."
 
 #. web
 msgid "%s wants to see text and images you copied."
-msgstr "%s quiere ver el texto y las imágenes que has copiado."
+msgstr "%s quiere ver el texto y las imágenes que copiaste."
 
 #. web
 msgid "%s wants to download several files."
@@ -287,7 +287,7 @@ msgstr "%s quiere controlar tus dispositivos MIDI."
 
 #. web
 msgid "%s wants to manage windows on all your displays."
-msgstr "%s quiere gestionar ventanas en todas tus pantallas."
+msgstr "%s quiere administrar las ventanas en todas tus pantallas."
 
 #. web
 msgid "Allow it?"
@@ -331,7 +331,7 @@ msgstr "Descargas"
 
 #. web
 msgid "Nothing was downloaded yet."
-msgstr "Todavía no se ha descargado nada."
+msgstr "Aún no se descargó nada."
 
 #. web
 msgid "downloading"
@@ -395,7 +395,7 @@ msgstr "Guardar audio como"
 
 #. web
 msgid "Save video as"
-msgstr "Guardar vídeo como"
+msgstr "Guardar video como"
 
 #. web
 msgid "Undo"
@@ -475,7 +475,7 @@ msgstr "Buscar"
 
 #. web
 msgid "Leave this page? Changes you made may not be saved."
-msgstr "¿Salir de esta página? Puede que no se guarden los cambios que has hecho."
+msgstr "¿Salir de esta página? Puede que no se guarden los cambios que hiciste."
 
 #. web
 msgid "OK"
@@ -492,7 +492,7 @@ msgstr "No se encontró su dirección."
 
 #. page
 msgid "There is no internet connection."
-msgstr "No hay conexión a Internet."
+msgstr "No hay conexión a internet."
 
 #. page
 msgid "It refused the connection."
@@ -533,7 +533,7 @@ msgstr "No encontramos tu cámara.\nComprueba que esté conectada."
 
 #. system
 msgid "Take photo"
-msgstr "Hacer foto"
+msgstr "Tomar foto"
 
 #. system
 msgid "Close"
@@ -545,7 +545,7 @@ msgstr "Invitación a una partida"
 
 #. system
 msgid "%s invites you to join their game.\n\nJoin?"
-msgstr "%s te invita a unirte a su partida.\n\n¿Unirte?"
+msgstr "%s te invita a unirte a su partida.\n\n¿Quieres unirte?"
 
 #. system
 msgid "%s — Shutting down…"
@@ -553,7 +553,7 @@ msgstr "%s — Apagando…"
 
 #. system
 msgid "Windows hasn't shut down yet.\n\nForce quit? What Windows hasn't saved is lost, and its disk may need checking the next time it starts."
-msgstr "Windows todavía no se ha apagado.\n\n¿Forzar cierre? Se perderá lo que Windows no haya guardado, y puede que haya que revisar su disco la próxima vez que se inicie."
+msgstr "Windows aún no se apagó.\n\n¿Forzar cierre? Se perderá lo que Windows no haya guardado, y puede que haya que revisar su disco la próxima vez que se inicie."
 
 #. system
 msgid "select a date"

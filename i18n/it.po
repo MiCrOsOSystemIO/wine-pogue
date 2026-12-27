@@ -50,7 +50,7 @@ msgstr "Screenshot"
 
 #. menu
 msgid "%d unlocked"
-msgstr "%d sbloccati"
+msgstr "Sbloccati: %d"
 
 #. menu
 msgid "Achievements"
@@ -198,7 +198,7 @@ msgstr "Spazio"
 
 #. menu
 msgid "Del"
-msgstr "Canc"
+msgstr "Cancella"
 
 #. menu
 msgid "Enter"
@@ -323,7 +323,7 @@ msgstr "Una pagina web"
 
 #. web
 msgid "Open a program"
-msgstr "Apri un programma"
+msgstr "Apertura di un programma"
 
 #. web
 msgid "Downloads"
@@ -529,7 +529,7 @@ msgstr "Avvio della fotocamera…"
 
 #. system
 msgid "We can't find your camera.\nCheck that it's connected."
-msgstr "Fotocamera non trovata.\nVerifica che sia connessa."
+msgstr "Fotocamera non trovata.\nVerifica che sia collegata."
 
 #. system
 msgid "Take photo"
@@ -545,7 +545,7 @@ msgstr "Invito a una partita"
 
 #. system
 msgid "%s invites you to join their game.\n\nJoin?"
-msgstr "%s ti invita a unirti alla sua partita.\n\nUnirti?"
+msgstr "%s ti invita a unirti alla sua partita.\n\nVuoi unirti?"
 
 #. system
 msgid "%s — Shutting down…"

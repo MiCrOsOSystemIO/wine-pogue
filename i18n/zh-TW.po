@@ -138,7 +138,7 @@ msgstr "控制器已中斷連線"
 
 #. menu
 msgid "Shut Windows down?"
-msgstr "將 Windows 關機？"
+msgstr "要將 Windows 關機嗎？"
 
 #. menu
 msgid "Quit? What isn't saved is lost"
@@ -146,7 +146,7 @@ msgstr "要結束嗎？未儲存的內容將會遺失"
 
 #. menu
 msgid "Windows hasn't shut down. Force quit? What it hasn't saved is lost"
-msgstr "Windows 尚未關機。強制結束？未儲存的內容將會遺失"
+msgstr "Windows 尚未關機。要強制結束嗎？未儲存的內容將會遺失"
 
 #. menu
 msgid "Typed in as you go"
@@ -303,7 +303,7 @@ msgstr "%s 要求確認您的身分。"
 
 #. web
 msgid "Use this certificate?"
-msgstr "使用此憑證？"
+msgstr "要使用此憑證嗎？"
 
 #. web
 msgid "Issued by %s"
@@ -355,7 +355,7 @@ msgstr "%s / %s KB"
 
 #. web
 msgid "Forward"
-msgstr "下一頁"
+msgstr "往前"
 
 #. web
 msgid "Refresh"
@@ -553,7 +553,7 @@ msgstr "%s — 正在關機…"
 
 #. system
 msgid "Windows hasn't shut down yet.\n\nForce quit? What Windows hasn't saved is lost, and its disk may need checking the next time it starts."
-msgstr "Windows 尚未關機。\n\n強制結束？Windows 未儲存的內容將會遺失，下次啟動時可能需要檢查磁碟。"
+msgstr "Windows 尚未關機。\n\n要強制結束嗎？Windows 未儲存的內容將會遺失，下次啟動時可能需要檢查磁碟。"
 
 #. system
 msgid "select a date"

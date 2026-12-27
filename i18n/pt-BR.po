@@ -50,7 +50,7 @@ msgstr "Captura de tela"
 
 #. menu
 msgid "%d unlocked"
-msgstr "%d desbloqueadas"
+msgstr "Desbloqueadas: %d"
 
 #. menu
 msgid "Achievements"
@@ -150,11 +150,11 @@ msgstr "O Windows não desligou. Forçar encerramento? O que ele não salvou ser
 
 #. menu
 msgid "Typed in as you go"
-msgstr "Digitado na hora"
+msgstr "O texto é inserido enquanto você digita"
 
 #. menu
 msgid "Typed in when you choose Done"
-msgstr "Digitado quando você escolher Concluído"
+msgstr "O texto é inserido quando você escolhe Concluído"
 
 #. menu
 msgid "Volume: muted"
@@ -299,7 +299,7 @@ msgstr "Certificado"
 
 #. web
 msgid "%s asks who you are."
-msgstr "%s pergunta quem é você."
+msgstr "%s pergunta quem você é."
 
 #. web
 msgid "Use this certificate?"

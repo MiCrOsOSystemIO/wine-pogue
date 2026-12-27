@@ -50,7 +50,7 @@ msgstr "Capture d'écran"
 
 #. menu
 msgid "%d unlocked"
-msgstr "%d débloqués"
+msgstr "Débloqués : %d"
 
 #. menu
 msgid "Achievements"
@@ -198,7 +198,7 @@ msgstr "Espace"
 
 #. menu
 msgid "Del"
-msgstr "Suppr"
+msgstr "Effacer"
 
 #. menu
 msgid "Enter"
@@ -275,7 +275,7 @@ msgstr "%s veut modifier des fichiers sur votre ordinateur."
 
 #. web
 msgid "%s wants to play sound by itself."
-msgstr "%s veut lire du son automatiquement."
+msgstr "%s veut émettre du son automatiquement."
 
 #. web
 msgid "%s wants to use the fonts on your computer."

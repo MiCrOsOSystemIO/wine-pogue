@@ -146,7 +146,7 @@ msgstr "Beenden? Nicht Gespeichertes geht verloren"
 
 #. menu
 msgid "Windows hasn't shut down. Force quit? What it hasn't saved is lost"
-msgstr "Windows wurde nicht heruntergefahren. Beenden erzwingen? Was es nicht gespeichert hat, geht verloren"
+msgstr "Windows ist nicht heruntergefahren. Beenden erzwingen? Was es nicht gespeichert hat, geht verloren"
 
 #. menu
 msgid "Typed in as you go"
@@ -178,7 +178,7 @@ msgstr "Pausiert"
 
 #. menu
 msgid "Pausing…"
-msgstr "Wird pausiert …"
+msgstr "Wird pausiert …"
 
 #. menu
 msgid "Still running"
@@ -198,7 +198,7 @@ msgstr "Leertaste"
 
 #. menu
 msgid "Del"
-msgstr "Entf"
+msgstr "Löschen"
 
 #. menu
 msgid "Enter"
@@ -339,7 +339,7 @@ msgstr "wird heruntergeladen"
 
 #. web
 msgid "stopped"
-msgstr "angehalten"
+msgstr "abgebrochen"
 
 #. web
 msgid "done"
@@ -488,7 +488,7 @@ msgstr "Diese Seite ist nicht erreichbar"
 
 #. page
 msgid "Its address could not be found."
-msgstr "Ihre Adresse wurde nicht gefunden."
+msgstr "Die Adresse der Seite wurde nicht gefunden."
 
 #. page
 msgid "There is no internet connection."
@@ -504,7 +504,7 @@ msgstr "Die Antwort hat zu lange gedauert."
 
 #. page
 msgid "Its certificate is not valid, so the connection isn’t private."
-msgstr "Ihr Zertifikat ist ungültig, daher ist die Verbindung nicht privat."
+msgstr "Das Zertifikat der Seite ist ungültig, daher ist die Verbindung nicht privat."
 
 #. page
 msgid "Something went wrong while loading it."
@@ -525,7 +525,7 @@ msgstr "Kamera"
 
 #. system
 msgid "Starting the camera…"
-msgstr "Kamera wird gestartet …"
+msgstr "Kamera wird gestartet …"
 
 #. system
 msgid "We can't find your camera.\nCheck that it's connected."
@@ -549,11 +549,11 @@ msgstr "%s lädt Sie zum Mitspielen ein.\n\nBeitreten?"
 
 #. system
 msgid "%s — Shutting down…"
-msgstr "%s — Wird heruntergefahren …"
+msgstr "%s — Wird heruntergefahren …"
 
 #. system
 msgid "Windows hasn't shut down yet.\n\nForce quit? What Windows hasn't saved is lost, and its disk may need checking the next time it starts."
-msgstr "Windows wurde noch nicht heruntergefahren.\n\nBeenden erzwingen? Was Windows nicht gespeichert hat, geht verloren, und sein Datenträger muss beim nächsten Start möglicherweise überprüft werden."
+msgstr "Windows ist noch nicht heruntergefahren.\n\nBeenden erzwingen? Was Windows nicht gespeichert hat, geht verloren, und sein Datenträger muss beim nächsten Start möglicherweise überprüft werden."
 
 #. system
 msgid "select a date"

@@ -146,7 +146,7 @@ msgstr "Abandon ship? What ain't saved be lost"
 
 #. menu
 msgid "Windows hasn't shut down. Force quit? What it hasn't saved is lost"
-msgstr "Windows ain't shut down. Force quit? What it ain't saved goes to the deep"
+msgstr "Windows hasn't shut down. Force quit? What it ain't saved be lost"
 
 #. menu
 msgid "Typed in as you go"
@@ -263,7 +263,7 @@ msgstr "%s wants to use yer motion or light sensors."
 
 #. web
 msgid "%s wants to see text and images you copied."
-msgstr "%s wants to see text and pictures ye copied."
+msgstr "%s wants to see text an' pictures ye copied."
 
 #. web
 msgid "%s wants to download several files."
@@ -331,11 +331,11 @@ msgstr "Downloads"
 
 #. web
 msgid "Nothing was downloaded yet."
-msgstr "Nothin' was hauled aboard yet."
+msgstr "Nothin' was hauled in yet."
 
 #. web
 msgid "downloading"
-msgstr "haulin' aboard"
+msgstr "haulin' it in"
 
 #. web
 msgid "stopped"
@@ -553,7 +553,7 @@ msgstr "%s — Shuttin' down…"
 
 #. system
 msgid "Windows hasn't shut down yet.\n\nForce quit? What Windows hasn't saved is lost, and its disk may need checking the next time it starts."
-msgstr "Windows ain't shut down yet.\n\nForce quit? What Windows ain't saved goes to the deep, and its disk may need checkin' the next time it starts."
+msgstr "Windows hasn't shut down yet.\n\nForce quit? What Windows ain't saved be lost, an' its disk may need checkin' the next time it starts."
 
 #. system
 msgid "select a date"

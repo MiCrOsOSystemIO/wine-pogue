@@ -275,7 +275,7 @@ msgstr "%s хочет изменять файлы на вашем компьют
 
 #. web
 msgid "%s wants to play sound by itself."
-msgstr "%s хочет сам воспроизводить звук."
+msgstr "%s хочет автоматически воспроизводить звук."
 
 #. web
 msgid "%s wants to use the fonts on your computer."

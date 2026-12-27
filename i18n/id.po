@@ -66,7 +66,7 @@ msgstr "Mematikan…"
 
 #. menu
 msgid "Force Quit"
-msgstr "Paksa Berhenti"
+msgstr "Paksa berhenti"
 
 #. menu, web, system
 msgid "Cancel"
@@ -239,7 +239,7 @@ msgstr "Izin"
 
 #. web
 msgid "%s wants to do something only you can allow."
-msgstr "%s ingin melakukan sesuatu yang hanya bisa Anda izinkan."
+msgstr "%s ingin melakukan sesuatu yang hanya bisa diizinkan oleh Anda."
 
 #. web
 msgid "%s wants to use your microphone."
@@ -319,7 +319,7 @@ msgstr "Buka?"
 
 #. web
 msgid "A web page"
-msgstr "Halaman web"
+msgstr "Sebuah halaman web"
 
 #. web
 msgid "Open a program"
@@ -545,7 +545,7 @@ msgstr "Undangan game"
 
 #. system
 msgid "%s invites you to join their game.\n\nJoin?"
-msgstr "%s mengundang Anda bergabung ke gamenya.\n\nGabung?"
+msgstr "%s mengundang Anda bergabung ke game-nya.\n\nGabung?"
 
 #. system
 msgid "%s — Shutting down…"

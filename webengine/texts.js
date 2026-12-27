@@ -4,10 +4,10 @@ const TEXTS = {
  "mi": {
   "This page can’t be reached": "Kāore e taea te toro tēnei whārangi",
   "Its address could not be found.": "Kāore i kitea tōna wāhitau.",
-  "There is no internet connection.": "Kāore he hononga ipurangi.",
-  "It refused the connection.": "I whakakāhore ia i te hononga.",
-  "It took too long to answer.": "He roa rawa te whakahoki.",
-  "Its certificate is not valid, so the connection isn’t private.": "Kāore e mana ana tōna tiwhikete, nō reira kāore te hononga i te tūmataiti.",
+  "There is no internet connection.": "Kāore he tūhononga ipurangi.",
+  "It refused the connection.": "I whakakāhore ia i te tūhononga.",
+  "It took too long to answer.": "I roa rawa te tatari ki tāna whakautu.",
+  "Its certificate is not valid, so the connection isn’t private.": "Kāore e mana ana tōna tiwhikete, nō reira kāore te tūhononga i te tūmataiti.",
   "Something went wrong while loading it.": "I raru te utanga mai."
  },
  "zh-CN": {
@@ -49,7 +49,7 @@ const TEXTS = {
  "es": {
   "This page can’t be reached": "No se puede acceder a esta página",
   "Its address could not be found.": "No se encontró su dirección.",
-  "There is no internet connection.": "No hay conexión a Internet.",
+  "There is no internet connection.": "No hay conexión a internet.",
   "It refused the connection.": "Rechazó la conexión.",
   "It took too long to answer.": "Tardó demasiado en responder.",
   "Its certificate is not valid, so the connection isn’t private.": "Su certificado no es válido, así que la conexión no es privada.",
@@ -66,11 +66,11 @@ const TEXTS = {
  },
  "de": {
   "This page can’t be reached": "Diese Seite ist nicht erreichbar",
-  "Its address could not be found.": "Ihre Adresse wurde nicht gefunden.",
+  "Its address could not be found.": "Die Adresse der Seite wurde nicht gefunden.",
   "There is no internet connection.": "Es besteht keine Internetverbindung.",
   "It refused the connection.": "Die Verbindung wurde abgelehnt.",
   "It took too long to answer.": "Die Antwort hat zu lange gedauert.",
-  "Its certificate is not valid, so the connection isn’t private.": "Ihr Zertifikat ist ungültig, daher ist die Verbindung nicht privat.",
+  "Its certificate is not valid, so the connection isn’t private.": "Das Zertifikat der Seite ist ungültig, daher ist die Verbindung nicht privat.",
   "Something went wrong while loading it.": "Beim Laden ist etwas schiefgegangen."
  },
  "ja": {
@@ -84,7 +84,7 @@ const TEXTS = {
  },
  "ko": {
   "This page can’t be reached": "이 페이지에 연결할 수 없습니다",
-  "Its address could not be found.": "주소를 찾을 수 없습니다.",
+  "Its address could not be found.": "주소를 찾지 못했습니다.",
   "There is no internet connection.": "인터넷에 연결되어 있지 않습니다.",
   "It refused the connection.": "연결을 거부했습니다.",
   "It took too long to answer.": "응답 시간이 너무 깁니다.",
@@ -105,17 +105,17 @@ const TEXTS = {
   "Its address could not be found.": "Nie znaleziono jej adresu.",
   "There is no internet connection.": "Brak połączenia z internetem.",
   "It refused the connection.": "Połączenie zostało odrzucone.",
-  "It took too long to answer.": "Odpowiedź trwała zbyt długo.",
+  "It took too long to answer.": "Oczekiwanie na odpowiedź trwało zbyt długo.",
   "Its certificate is not valid, so the connection isn’t private.": "Certyfikat jest nieprawidłowy, więc połączenie nie jest prywatne.",
   "Something went wrong while loading it.": "Podczas wczytywania coś poszło nie tak."
  },
  "uk": {
   "This page can’t be reached": "Не вдається відкрити цю сторінку",
   "Its address could not be found.": "Не вдалося знайти її адресу.",
-  "There is no internet connection.": "Немає підключення до інтернету.",
-  "It refused the connection.": "У підключенні відмовлено.",
-  "It took too long to answer.": "Відповідь тривала надто довго.",
-  "Its certificate is not valid, so the connection isn’t private.": "Сертифікат недійсний, тому підключення не захищене.",
+  "There is no internet connection.": "Немає з'єднання з інтернетом.",
+  "It refused the connection.": "У з'єднанні відмовлено.",
+  "It took too long to answer.": "Відповіді довелося чекати надто довго.",
+  "Its certificate is not valid, so the connection isn’t private.": "Сертифікат недійсний, тому з'єднання не захищене.",
   "Something went wrong while loading it.": "Під час завантаження щось пішло не так."
  },
  "tr": {

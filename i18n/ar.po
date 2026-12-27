@@ -146,7 +146,7 @@ msgstr "الخروج؟ سيضيع ما لم يُحفظ"
 
 #. menu
 msgid "Windows hasn't shut down. Force quit? What it hasn't saved is lost"
-msgstr "لم يتوقف Windows عن العمل. فرض الإنهاء؟ سيضيع ما لم يحفظه"
+msgstr "لم يتوقف Windows عن التشغيل. فرض الإنهاء؟ سيضيع ما لم يحفظه"
 
 #. menu
 msgid "Typed in as you go"
@@ -154,7 +154,7 @@ msgstr "يُكتب في اللعبة مباشرةً"
 
 #. menu
 msgid "Typed in when you choose Done"
-msgstr "يُكتب في اللعبة عند اختيار «تم»"
+msgstr "يُكتب في اللعبة عند اختيار \"تم\""
 
 #. menu
 msgid "Volume: muted"
@@ -347,15 +347,15 @@ msgstr "مكتمل"
 
 #. web
 msgid "%s KB"
-msgstr "%s كيلوبايت"
+msgstr "%s KB"
 
 #. web
 msgid "%s of %s KB"
-msgstr "%s من %s كيلوبايت"
+msgstr "%s من %s KB"
 
 #. web
 msgid "Forward"
-msgstr "التالي"
+msgstr "للأمام"
 
 #. web
 msgid "Refresh"
@@ -553,7 +553,7 @@ msgstr "%s — جارٍ إيقاف التشغيل…"
 
 #. system
 msgid "Windows hasn't shut down yet.\n\nForce quit? What Windows hasn't saved is lost, and its disk may need checking the next time it starts."
-msgstr "لم يتوقف Windows عن العمل بعد.\n\nفرض الإنهاء؟ سيضيع ما لم يحفظه Windows، وقد يلزم فحص قرصه عند بدء تشغيله في المرة القادمة."
+msgstr "لم يتوقف Windows عن التشغيل بعد.\n\nفرض الإنهاء؟ سيضيع ما لم يحفظه Windows، وقد يحتاج قرصه إلى فحص عند بدئه في المرة التالية."
 
 #. system
 msgid "select a date"

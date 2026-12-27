@@ -94,7 +94,7 @@ msgstr "戻る"
 
 #. menu
 msgid "None unlocked yet"
-msgstr "まだ解除されていません"
+msgstr "解除した実績はまだありません"
 
 #. menu
 msgid "Achievement %s"
@@ -178,7 +178,7 @@ msgstr "一時停止中"
 
 #. menu
 msgid "Pausing…"
-msgstr "一時停止中…"
+msgstr "一時停止しています…"
 
 #. menu
 msgid "Still running"
@@ -230,12 +230,12 @@ msgstr "プレイヤー"
 
 #. menu
 msgid "Run Windows software from every era"
-msgstr "あらゆる時代の Windows ソフトを"
+msgstr "あらゆる時代の Windows ソフトを実行"
 
 # Web pages in apps: questions, the page menu and small windows (dlls/embeddedbrowserwebview, dlls/uwpweb)
 #. web
 msgid "Permission"
-msgstr "アクセス許可"
+msgstr "権限"
 
 #. web
 msgid "%s wants to do something only you can allow."
@@ -307,11 +307,11 @@ msgstr "この証明書を使いますか？"
 
 #. web
 msgid "Issued by %s"
-msgstr "発行者: %s"
+msgstr "発行者：%s"
 
 #. web
 msgid "%s is trying to open another program:"
-msgstr "%s が別のプログラムを開こうとしています:"
+msgstr "%s が別のプログラムを開こうとしています："
 
 #. web
 msgid "Open it?"

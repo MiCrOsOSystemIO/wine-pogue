@@ -150,11 +150,11 @@ msgstr "Kāore anō kia weto a Windows. Me whakamutu ināianei? Ka ngaro ngā me
 
 #. menu
 msgid "Typed in as you go"
-msgstr "Ka tuhia i a koe e pātuhi ana"
+msgstr "Ka tuhia i a koe e patopato ana"
 
 #. menu
 msgid "Typed in when you choose Done"
-msgstr "Ka tuhia ina kōwhiri koe i te Kua oti"
+msgstr "Ka tuhia ina kōwhiri koe i a \"Kua oti\""
 
 #. menu
 msgid "Volume: muted"
@@ -170,7 +170,7 @@ msgstr "%d%%"
 
 #. menu
 msgid "Achievements %d–%d of %d"
-msgstr "Paetae %d–%d o te %d"
+msgstr "Paetae %d–%d o %d"
 
 #. menu
 msgid "Paused"
@@ -263,11 +263,11 @@ msgstr "Kei te hiahia a %s ki te whakamahi i ō paerongo nekehanga, paerongo aho
 
 #. web
 msgid "%s wants to see text and images you copied."
-msgstr "Kei te hiahia a %s ki te kite i ngā kupu me ngā atahanga i tāruatia e koe."
+msgstr "Kei te hiahia a %s ki te kite i ngā kupu me ngā whakaahua i tāruatia e koe."
 
 #. web
 msgid "%s wants to download several files."
-msgstr "Kei te hiahia a %s ki te tikiake i ētahi kōnae maha."
+msgstr "Kei te hiahia a %s ki te tikiake i ngā kōnae maha."
 
 #. web
 msgid "%s wants to change files on your computer."
@@ -275,7 +275,7 @@ msgstr "Kei te hiahia a %s ki te huri i ngā kōnae i tō rorohiko."
 
 #. web
 msgid "%s wants to play sound by itself."
-msgstr "Kei te hiahia a %s ki te whakatangi oro noa."
+msgstr "Kei te hiahia a %s ki te whakatangi aunoa i te oro."
 
 #. web
 msgid "%s wants to use the fonts on your computer."
@@ -287,7 +287,7 @@ msgstr "Kei te hiahia a %s ki te whakahaere i ō pūrere MIDI."
 
 #. web
 msgid "%s wants to manage windows on all your displays."
-msgstr "Kei te hiahia a %s ki te whakahaere matapihi i ō mata katoa."
+msgstr "Kei te hiahia a %s ki te whakahaere i ngā matapihi i runga i ngā mata katoa o tō rorohiko."
 
 #. web
 msgid "Allow it?"
@@ -311,11 +311,11 @@ msgstr "Nā %s i whakaputa"
 
 #. web
 msgid "%s is trying to open another program:"
-msgstr "Kei te ngana a %s ki te whakatuwhera i tētahi atu hōtaka:"
+msgstr "Kei te ngana a %s ki te huaki i tētahi atu hōtaka:"
 
 #. web
 msgid "Open it?"
-msgstr "Me whakatuwhera?"
+msgstr "Me huaki?"
 
 #. web
 msgid "A web page"
@@ -323,7 +323,7 @@ msgstr "He whārangi tukutuku"
 
 #. web
 msgid "Open a program"
-msgstr "Whakatuwhera hōtaka"
+msgstr "Huakina he hōtaka"
 
 #. web
 msgid "Downloads"
@@ -339,7 +339,7 @@ msgstr "e tikiake ana"
 
 #. web
 msgid "stopped"
-msgstr "kua mutu"
+msgstr "kua tū"
 
 #. web
 msgid "done"
@@ -351,7 +351,7 @@ msgstr "%s KB"
 
 #. web
 msgid "%s of %s KB"
-msgstr "%s o te %s KB"
+msgstr "%s o %s KB"
 
 #. web
 msgid "Forward"
@@ -367,35 +367,35 @@ msgstr "Tā"
 
 #. web
 msgid "Open link in new window"
-msgstr "Whakatuwhera hononga i te matapihi hou"
+msgstr "Huakina te hononga ki tētahi matapihi hou"
 
 #. web
 msgid "Save link as"
-msgstr "Tiaki hononga hei"
+msgstr "Tiakina te hononga hei"
 
 #. web
 msgid "Copy link"
-msgstr "Tārua hononga"
+msgstr "Tāruatia te hononga"
 
 #. web
 msgid "Save image as"
-msgstr "Tiaki atahanga hei"
+msgstr "Tiakina te whakaahua hei"
 
 #. web
 msgid "Copy image"
-msgstr "Tārua atahanga"
+msgstr "Tāruatia te whakaahua"
 
 #. web
 msgid "Copy image link"
-msgstr "Tārua hononga atahanga"
+msgstr "Tāruatia te hononga o te whakaahua"
 
 #. web
 msgid "Save audio as"
-msgstr "Tiaki oro hei"
+msgstr "Tiakina te oro hei"
 
 #. web
 msgid "Save video as"
-msgstr "Tiaki ataata hei"
+msgstr "Tiakina te ataata hei"
 
 #. web
 msgid "Undo"
@@ -423,7 +423,7 @@ msgstr "Whakapiri hei kupu noa"
 
 #. web
 msgid "Select all"
-msgstr "Kōwhiri katoa"
+msgstr "Kōwhiria te katoa"
 
 #. web
 msgid "Inspect"
@@ -435,7 +435,7 @@ msgstr "Kāore i taea te tā i te whārangi."
 
 #. web
 msgid "Browser Task Manager"
-msgstr "Pūwhakahaere Mahi Pūtirotiro"
+msgstr "Whakahaere Mahi o te Pūtirotiro"
 
 #. web
 msgid "Task"
@@ -459,7 +459,7 @@ msgstr "Taputapu"
 
 #. web
 msgid "Sandbox helper"
-msgstr "Kaiāwhina pouaka onepū"
+msgstr "Kaiāwhina pouaka onepū (sandbox)"
 
 #. web
 msgid "Graphics"
@@ -492,19 +492,19 @@ msgstr "Kāore i kitea tōna wāhitau."
 
 #. page
 msgid "There is no internet connection."
-msgstr "Kāore he hononga ipurangi."
+msgstr "Kāore he tūhononga ipurangi."
 
 #. page
 msgid "It refused the connection."
-msgstr "I whakakāhore ia i te hononga."
+msgstr "I whakakāhore ia i te tūhononga."
 
 #. page
 msgid "It took too long to answer."
-msgstr "He roa rawa te whakahoki."
+msgstr "I roa rawa te tatari ki tāna whakautu."
 
 #. page
 msgid "Its certificate is not valid, so the connection isn’t private."
-msgstr "Kāore e mana ana tōna tiwhikete, nō reira kāore te hononga i te tūmataiti."
+msgstr "Kāore e mana ana tōna tiwhikete, nō reira kāore te tūhononga i te tūmataiti."
 
 #. page
 msgid "Something went wrong while loading it."
@@ -529,7 +529,7 @@ msgstr "E tīmata ana te kāmera…"
 
 #. system
 msgid "We can't find your camera.\nCheck that it's connected."
-msgstr "Kāore i kitea tō kāmera.\nTirohia mēnā kua hono."
+msgstr "Kāore i kitea tō kāmera.\nTirohia mēnā kua honoa mai."
 
 #. system
 msgid "Take photo"
@@ -553,7 +553,7 @@ msgstr "%s — E whakaweto ana…"
 
 #. system
 msgid "Windows hasn't shut down yet.\n\nForce quit? What Windows hasn't saved is lost, and its disk may need checking the next time it starts."
-msgstr "Kāore anō kia weto a Windows.\n\nMe whakamutu ināianei? Ka ngaro ngā mea kāore anō kia tiakina e Windows, ā, tērā pea me taki tōna kōpae ā te wā e tīmata anō ai."
+msgstr "Kāore anō kia weto a Windows.\n\nMe whakamutu ināianei? Ka ngaro ngā mea kāore anō kia tiakina e Windows, ā, tērā pea me tirotiro tōna kōpae ā tōna tīmatanga e whai ake nei."
 
 #. system
 msgid "select a date"

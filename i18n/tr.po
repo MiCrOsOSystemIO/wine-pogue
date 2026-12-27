@@ -230,7 +230,7 @@ msgstr "Oyuncu"
 
 #. menu
 msgid "Run Windows software from every era"
-msgstr "Her dönemin Windows yazılımları"
+msgstr "Her dönemin Windows yazılımlarını çalıştırın"
 
 # Web pages in apps: questions, the page menu and small windows (dlls/embeddedbrowserwebview, dlls/uwpweb)
 #. web
@@ -319,7 +319,7 @@ msgstr "Açılsın mı?"
 
 #. web
 msgid "A web page"
-msgstr "Web sayfası"
+msgstr "Bir web sayfası"
 
 #. web
 msgid "Open a program"

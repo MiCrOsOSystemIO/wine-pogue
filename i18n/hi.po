@@ -263,7 +263,7 @@ msgstr "%s आपके मोशन या लाइट सेंसर इस�
 
 #. web
 msgid "%s wants to see text and images you copied."
-msgstr "%s आपका कॉपी किया टेक्स्ट और इमेज देखना चाहता है."
+msgstr "%s आपके कॉपी किए टेक्स्ट और इमेज देखना चाहता है."
 
 #. web
 msgid "%s wants to download several files."
@@ -283,7 +283,7 @@ msgstr "%s आपके कंप्यूटर के फ़ॉन्ट इ�
 
 #. web
 msgid "%s wants to control your MIDI devices."
-msgstr "%s आपके MIDI डिवाइस नियंत्रित करना चाहता है."
+msgstr "%s आपके MIDI डिवाइस कंट्रोल करना चाहता है."
 
 #. web
 msgid "%s wants to manage windows on all your displays."
@@ -339,7 +339,7 @@ msgstr "डाउनलोड हो रहा है"
 
 #. web
 msgid "stopped"
-msgstr "रुका हुआ"
+msgstr "रुक गया"
 
 #. web
 msgid "done"
@@ -561,7 +561,7 @@ msgstr "तारीख चुनें"
 
 #. system
 msgid "Supported files"
-msgstr "काम करने वाली फ़ाइलें"
+msgstr "समर्थित फ़ाइलें"
 
 #. system
 msgid "All files"

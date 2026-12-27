@@ -146,7 +146,7 @@ msgstr "Вийти? Усе незбережене буде втрачено"
 
 #. menu
 msgid "Windows hasn't shut down. Force quit? What it hasn't saved is lost"
-msgstr "Windows не завершила роботу. Завершити примусово? Усе, що вона не зберегла, буде втрачено"
+msgstr "Windows не завершила роботу. Примусово завершити? Усе, що вона не зберегла, буде втрачено"
 
 #. menu
 msgid "Typed in as you go"
@@ -475,7 +475,7 @@ msgstr "Знайти"
 
 #. web
 msgid "Leave this page? Changes you made may not be saved."
-msgstr "Залишити цю сторінку? Зміни можуть не зберегтися."
+msgstr "Покинути цю сторінку? Внесені зміни можуть не зберегтися."
 
 #. web
 msgid "OK"
@@ -492,19 +492,19 @@ msgstr "Не вдалося знайти її адресу."
 
 #. page
 msgid "There is no internet connection."
-msgstr "Немає підключення до інтернету."
+msgstr "Немає з'єднання з інтернетом."
 
 #. page
 msgid "It refused the connection."
-msgstr "У підключенні відмовлено."
+msgstr "У з'єднанні відмовлено."
 
 #. page
 msgid "It took too long to answer."
-msgstr "Відповідь тривала надто довго."
+msgstr "Відповіді довелося чекати надто довго."
 
 #. page
 msgid "Its certificate is not valid, so the connection isn’t private."
-msgstr "Сертифікат недійсний, тому підключення не захищене."
+msgstr "Сертифікат недійсний, тому з'єднання не захищене."
 
 #. page
 msgid "Something went wrong while loading it."
@@ -529,7 +529,7 @@ msgstr "Запуск камери…"
 
 #. system
 msgid "We can't find your camera.\nCheck that it's connected."
-msgstr "Не вдалося знайти камеру.\nПеревірте, чи її підключено."
+msgstr "Не вдалося знайти камеру.\nПеревірте, чи її під'єднано."
 
 #. system
 msgid "Take photo"
@@ -553,7 +553,7 @@ msgstr "%s — Завершуємо роботу…"
 
 #. system
 msgid "Windows hasn't shut down yet.\n\nForce quit? What Windows hasn't saved is lost, and its disk may need checking the next time it starts."
-msgstr "Windows ще не завершила роботу.\n\nЗавершити примусово? Усе, що Windows не зберегла, буде втрачено, а під час наступного запуску може знадобитися перевірка її диска."
+msgstr "Windows ще не завершила роботу.\n\nПримусово завершити? Усе, що Windows не зберегла, буде втрачено, а під час наступного запуску може знадобитися перевірка її диска."
 
 #. system
 msgid "select a date"

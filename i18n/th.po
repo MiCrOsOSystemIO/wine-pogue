@@ -94,11 +94,11 @@ msgstr "ย้อนกลับ"
 
 #. menu
 msgid "None unlocked yet"
-msgstr "ยังไม่ได้ปลดล็อก"
+msgstr "ยังไม่ได้ปลดล็อกรางวัลใด"
 
 #. menu
 msgid "Achievement %s"
-msgstr "รางวัล %s"
+msgstr "รางวัลความสำเร็จ %s"
 
 #. menu
 msgid "Slot %d"
@@ -138,7 +138,7 @@ msgstr "คอนโทรลเลอร์ขาดการเชื่อม
 
 #. menu
 msgid "Shut Windows down?"
-msgstr "ปิดเครื่อง Windows ไหม"
+msgstr "ปิดเครื่อง Windows หรือไม่?"
 
 #. menu
 msgid "Quit? What isn't saved is lost"
@@ -146,7 +146,7 @@ msgstr "ออกหรือไม่? สิ่งที่ยังไม่�
 
 #. menu
 msgid "Windows hasn't shut down. Force quit? What it hasn't saved is lost"
-msgstr "Windows ยังไม่ปิด บังคับออกไหม สิ่งที่ยังไม่ได้บันทึกจะหายไป"
+msgstr "Windows ยังไม่ปิด บังคับออกหรือไม่? สิ่งที่ยังไม่ได้บันทึกจะหายไป"
 
 #. menu
 msgid "Typed in as you go"
@@ -154,7 +154,7 @@ msgstr "พิมพ์ลงในเกมทันที"
 
 #. menu
 msgid "Typed in when you choose Done"
-msgstr "พิมพ์ลงในเกมเมื่อคุณเลือก \"เสร็จสิ้น\""
+msgstr "พิมพ์ลงในเกมเมื่อคุณเลือก “เสร็จสิ้น”"
 
 #. menu
 msgid "Volume: muted"
@@ -182,7 +182,7 @@ msgstr "กำลังหยุดชั่วคราว…"
 
 #. menu
 msgid "Still running"
-msgstr "เกมยังเดินอยู่"
+msgstr "เกมยังทำงานอยู่"
 
 #. menu
 msgid "Shift"
@@ -235,7 +235,7 @@ msgstr "เรียกใช้ซอฟต์แวร์ Windows จากท
 # Web pages in apps: questions, the page menu and small windows (dlls/embeddedbrowserwebview, dlls/uwpweb)
 #. web
 msgid "Permission"
-msgstr "การอนุญาต"
+msgstr "สิทธิ์"
 
 #. web
 msgid "%s wants to do something only you can allow."
@@ -291,7 +291,7 @@ msgstr "%s ต้องการจัดการหน้าต่างบน
 
 #. web
 msgid "Allow it?"
-msgstr "อนุญาตไหม"
+msgstr "อนุญาตหรือไม่?"
 
 #. web
 msgid "Certificate"
@@ -303,7 +303,7 @@ msgstr "%s ถามว่าคุณคือใคร"
 
 #. web
 msgid "Use this certificate?"
-msgstr "ใช้ใบรับรองนี้ไหม"
+msgstr "ใช้ใบรับรองนี้หรือไม่?"
 
 #. web
 msgid "Issued by %s"
@@ -315,7 +315,7 @@ msgstr "%s กำลังพยายามเปิดโปรแกรมอ
 
 #. web
 msgid "Open it?"
-msgstr "เปิดไหม"
+msgstr "เปิดหรือไม่?"
 
 #. web
 msgid "A web page"
@@ -443,7 +443,7 @@ msgstr "งาน"
 
 #. web
 msgid "Process ID"
-msgstr "ID กระบวนการ"
+msgstr "ID โพรเซส"
 
 #. web
 msgid "Browser"
@@ -467,7 +467,7 @@ msgstr "กราฟิก"
 
 #. web
 msgid "Process"
-msgstr "กระบวนการ"
+msgstr "โพรเซส"
 
 #. web
 msgid "Find"
@@ -475,7 +475,7 @@ msgstr "ค้นหา"
 
 #. web
 msgid "Leave this page? Changes you made may not be saved."
-msgstr "ออกจากหน้านี้ไหม การเปลี่ยนแปลงของคุณอาจไม่ถูกบันทึก"
+msgstr "ออกจากหน้านี้หรือไม่? การเปลี่ยนแปลงของคุณอาจไม่ถูกบันทึก"
 
 #. web
 msgid "OK"
@@ -545,7 +545,7 @@ msgstr "คำเชิญเล่นเกม"
 
 #. system
 msgid "%s invites you to join their game.\n\nJoin?"
-msgstr "%s เชิญคุณเข้าร่วมเกม\n\nเข้าร่วมไหม"
+msgstr "%s เชิญคุณเข้าร่วมเกม\n\nเข้าร่วมหรือไม่?"
 
 #. system
 msgid "%s — Shutting down…"
@@ -553,7 +553,7 @@ msgstr "%s — กำลังปิดเครื่อง…"
 
 #. system
 msgid "Windows hasn't shut down yet.\n\nForce quit? What Windows hasn't saved is lost, and its disk may need checking the next time it starts."
-msgstr "Windows ยังไม่ปิด\n\nบังคับออกไหม สิ่งที่ Windows ยังไม่ได้บันทึกจะหายไป และอาจต้องตรวจสอบดิสก์เมื่อเริ่มครั้งถัดไป"
+msgstr "Windows ยังไม่ปิด\n\nบังคับออกหรือไม่? สิ่งที่ Windows ยังไม่ได้บันทึกจะหายไป และอาจต้องตรวจสอบดิสก์เมื่อเริ่มครั้งถัดไป"
 
 #. system
 msgid "select a date"
