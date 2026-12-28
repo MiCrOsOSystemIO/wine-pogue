@@ -1,6 +1,6 @@
 /* Lifetime and idle test for wine-pogue's Windows.UI.Xaml: elements taken out of the window must go when nothing holds
  * them any more, whatever they were bound to or drawn with; a window in which nothing changes must not be drawn again;
- * damaged pictures and markup must fail without harm. */
+ * damaged pictures and markup must fail without harm; a film or sound ends when its element leaves the window. */
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -318,6 +318,94 @@ static void check_damaged(void)
     check(HeapValidate(GetProcessHeap(), 0, NULL), "a damaged picture is shown as nothing, and the heap is whole");
 }
 
+/* five seconds of silence, 8 bits, 8000 Hz */
+static BOOL write_wave(const WCHAR *path)
+{
+    static const DWORD header[] = { 0x46464952, 36 + 40000, 0x45564157, 0x20746d66, 16, 0x00010001, 8000, 8000, 0x00080001,
+                                    0x61746164, 40000 };
+    static BYTE silence[40000];
+    HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    DWORD written;
+    BOOL ret;
+
+    if (file == INVALID_HANDLE_VALUE) return FALSE;
+    memset(silence, 0x80, sizeof(silence));
+    ret = WriteFile(file, header, sizeof(header), &written, NULL) && WriteFile(file, silence, sizeof(silence), &written, NULL);
+    CloseHandle(file);
+    return ret;
+}
+
+static MediaElementState media_state(IMediaElement *media)
+{
+    MediaElementState state = -1;
+    IMediaElement_get_CurrentState(media, &state);
+    return state;
+}
+
+/* waits up to three seconds for a state */
+static BOOL media_reaches(IMediaElement *media, MediaElementState state)
+{
+    DWORD end = GetTickCount() + 3000;
+    while (media_state(media) != state && (INT32)(end - GetTickCount()) > 0) pump(50);
+    return media_state(media) == state;
+}
+
+/* a MediaElement taken out of the tree is closed and can't be played until it is back */
+static void check_media(void)
+{
+    IWindowStatics *statics = get_factory(L"Windows.UI.Xaml.Window", &IID_IWindowStatics);
+    WCHAR dir[MAX_PATH], path[MAX_PATH + 16], text[1024], *p;
+    IUIElement *content, *other_ui;
+    IInspectable *object, *other;
+    IMediaElement *media;
+    IWindow *window;
+    HRESULT hr;
+
+    GetCurrentDirectoryW(ARRAYSIZE(dir), dir);
+    swprintf(path, ARRAYSIZE(path), L"%s\\silence.wav", dir);
+    if (!write_wave(path)) { check(0, "silence.wav not written"); return; }
+    for (p = path; *p; p++) if (*p == '\\') *p = '/';
+    swprintf(text, ARRAYSIZE(text), L"<MediaElement" NS L" Source=\"file:///%s\"/>", path);
+    object = xaml_load(text, &hr);
+    check(hr == S_OK, "a MediaElement with a Source, hr %#lx", hr);
+    if (!object) return;
+    IInspectable_QueryInterface(object, &IID_IMediaElement, (void **)&media);
+
+    show(object);
+    check(media_reaches(media, MediaElementState_Playing), "it plays in the tree, state %d", media_state(media));
+    IVector_UIElement_Clear(children);
+    pump(200);
+    check(media_state(media) == MediaElementState_Closed, "taken out, it is closed, state %d", media_state(media));
+    hr = IMediaElement_Play(media);
+    pump(300);
+    check(hr == S_OK && media_state(media) == MediaElementState_Closed, "Play does nothing there, hr %#lx, state %d", hr, media_state(media));
+    show(object);
+    check(media_reaches(media, MediaElementState_Playing), "put back, it plays again, state %d", media_state(media));
+
+    /* the window shows something else, then the same content again */
+    IWindowStatics_get_Current(statics, &window);
+    IWindowStatics_Release(statics);
+    IWindow_get_Content(window, &content);
+    other = xaml_load(L"<Grid" NS L"/>", &hr);
+    IInspectable_QueryInterface(other, &IID_IUIElement, (void **)&other_ui);
+    IWindow_put_Content(window, other_ui);
+    hr = IMediaElement_Stop(media);
+    check(hr == S_OK, "Stop, hr %#lx", hr);
+    pump(200);
+    hr = IMediaElement_Play(media);
+    pump(300);
+    check(hr == S_OK && media_state(media) == MediaElementState_Closed, "closed with the window's old content, hr %#lx, state %d", hr, media_state(media));
+    IWindow_put_Content(window, content);
+    check(media_reaches(media, MediaElementState_Playing), "it plays when the content is back, state %d", media_state(media));
+
+    IUIElement_Release(other_ui);
+    IInspectable_Release(other);
+    IUIElement_Release(content);
+    IWindow_Release(window);
+    IMediaElement_Release(media);
+    check(gone(object), "a MediaElement goes when it is taken out");
+}
+
 static void CALLBACK verify(HWND window, UINT msg, UINT_PTR id, DWORD time)
 {
     IApplicationStatics *statics;
@@ -329,6 +417,7 @@ static void CALLBACK verify(HWND window, UINT msg, UINT_PTR id, DWORD time)
     check_handlers();
     check_idle();
     check_damaged();
+    check_media();
     IVector_UIElement_Release(children);
     statics = get_factory(L"Windows.UI.Xaml.Application", &IID_IApplicationStatics);
     IApplicationStatics_get_Current(statics, &app);

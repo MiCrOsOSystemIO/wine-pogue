@@ -1,0 +1,187 @@
+Subject: windows.ui.xaml: A MediaElement taken out of the window is closed
+
+As on Windows: its picture and sound end and Play does nothing until it is back, also when the window shows other content.
+Asphalt 8 1.0.0.10 calls Play once more after it has replaced its intro video's page, so the video went on unseen, with its
+sound, over the menus and the races.
+
+diff --git a/dlls/windows.ui.xaml/element.c b/dlls/windows.ui.xaml/element.c
+--- a/dlls/windows.ui.xaml/element.c
++++ b/dlls/windows.ui.xaml/element.c
+@@ -2820,7 +2820,7 @@
+ 
+ /* ---- Loaded and SizeChanged: queued during layout, raised after it ---- */
+ 
+-enum layout_event { LAYOUT_LOADED, LAYOUT_SIZE_CHANGED, LAYOUT_UNLOADED, LAYOUT_NOTIFY };
++enum layout_event { LAYOUT_LOADED, LAYOUT_SIZE_CHANGED, LAYOUT_UNLOADED, LAYOUT_NOTIFY, LAYOUT_CONTENT_REPLACED };
+ 
+ struct pending_layout_event
+ {
+@@ -2901,6 +2901,7 @@
+         TRACE( "%s %p: Unloaded.\n", debugstr_w(element->class_name), element );
+         raise_routed( element, &element->unloaded );
+     }
++    if (element->ops->left_tree) element->ops->left_tree( element );
+     count = element->ops->child_count ? element->ops->child_count( element ) : 0;
+     for (i = 0; i < count; i++)
+     {
+@@ -2910,6 +2911,24 @@
+     IUIElement_Release( &element->IUIElement_iface );
+ }
+ 
++void element_queue_content_replaced( struct xaml_element *root )
++{
++    queue_layout_event( root, LAYOUT_CONTENT_REPLACED );
++}
++
++/* what the window showed before, unless the new content has it: no Unloaded, but its films and sounds end */
++static void content_replaced( struct xaml_element *element )
++{
++    UINT32 i, count = element->ops->child_count ? element->ops->child_count( element ) : 0;
++
++    if (element->loaded_done && element->ops->left_tree) element->ops->left_tree( element );
++    for (i = 0; i < count; i++)
++    {
++        struct xaml_element *child = element->ops->child_at( element, i );
++        if (child && child->parent == element) content_replaced( child );
++    }
++}
++
+ struct size_args
+ {
+     ISizeChangedEventArgs ISizeChangedEventArgs_iface;
+@@ -3114,6 +3133,10 @@
+             {
+                 if (events[i].element->ops->notify) events[i].element->ops->notify( events[i].element );
+             }
++            else if (events[i].kind == LAYOUT_CONTENT_REPLACED)
++            {
++                if (!window_tree_live( events[i].element )) content_replaced( events[i].element );
++            }
+             else if (events[i].kind != LAYOUT_UNLOADED) raise_layout_event( events[i].element, events[i].kind );
+             else if (!events[i].element->parent || !window_tree_live( events[i].element ))
+                 unload_tree( events[i].element );
+diff --git a/dlls/windows.ui.xaml/mediaplayer.c b/dlls/windows.ui.xaml/mediaplayer.c
+--- a/dlls/windows.ui.xaml/mediaplayer.c
++++ b/dlls/windows.ui.xaml/mediaplayer.c
+@@ -89,6 +89,7 @@
+     IInspectable *transport_controls;
+     Stretch stretch;
+     boolean autoplay, transport, full_window, stopped, real_time;
++    boolean left;                  /* a MediaElement taken out of the tree: closed until it is back */
+     DOUBLE default_rate;
+     INT32 audio_category, device_type, packing_mode, render_mode;
+     struct event_list events[ME_COUNT];
+@@ -728,10 +729,32 @@
+ {
+     struct xaml_element *root = media_template_root( impl_from_element( element ) );
+     const struct layout_rect *r = &element->bounds;
++    struct media_view *impl = impl_from_element( element );
+ 
++    if (impl->left)   /* back in the tree: from the start, as Windows opens the source again */
++    {
++        impl->left = FALSE;
++        if (impl->autoplay && impl->player) IMediaPlayer_Play( impl->player );
++    }
+     if (root) element_arrange( root, ctx, r->x, r->y, r->width, r->height );
+ }
+ 
++/* Windows closes a MediaElement that leaves the tree: no picture, no sound, and Play does nothing. (Asphalt 8 calls Play
++ * once more after it has replaced the page of its intro video.) One that never was in the tree plays, and so does a
++ * MediaPlayerElement's player, which is the app's. */
++static void media_left_tree( struct xaml_element *element )
++{
++    struct media_view *impl = impl_from_element( element );
++    TimeSpan zero = {0};
++
++    if (impl->kind != MEDIA_ELEMENT || impl->left) return;
++    TRACE( "%p.\n", impl );
++    impl->left = TRUE;
++    if (!impl->player) return;
++    IMediaPlayer_Pause( impl->player );
++    IMediaPlayer_put_Position( impl->player, zero );
++}
++
+ static void draw_transport( struct media_view *impl, struct layout_context *ctx )
+ {
+     const struct layout_rect *b = &impl->element.bounds;
+@@ -972,6 +995,7 @@
+     .child_at = media_child_at,
+     .focusable = media_focusable,
+     .key = media_key,
++    .left_tree = media_left_tree,
+ };
+ 
+ /* properties shared by all three */
+@@ -1012,7 +1036,7 @@
+     if (FAILED(hr = IMediaPlayer_QueryInterface( impl->player, &IID_IMediaPlayerSource2, (void **)&player_source ))) return hr;
+     hr = IMediaPlayerSource2_put_Source( player_source, (IMediaPlaybackSource *)source );
+     IMediaPlayerSource2_Release( player_source );
+-    impl->stopped = FALSE;
++    impl->stopped = impl->left = FALSE;
+     return hr;
+ }
+ 
+@@ -1251,7 +1275,7 @@
+     if (value) IUriRuntimeClass_AddRef( value );
+     if (impl->uri) IUriRuntimeClass_Release( impl->uri );
+     impl->uri = value;
+-    impl->stopped = FALSE;
++    impl->stopped = impl->left = FALSE;
+     element_mark_local( &impl->element, L"Source" );
+     return IMediaPlayer_SetUriSource( impl->player, value );
+ }
+@@ -1408,7 +1432,7 @@
+     struct media_view *impl = impl_from_IMediaElement( iface );
+     MediaPlayerState state = MediaPlayerState_Closed;
+ 
+-    if (impl->player) IMediaPlayer_get_CurrentState( impl->player, &state );
++    if (impl->player && !impl->left) IMediaPlayer_get_CurrentState( impl->player, &state );
+     /* the same values; Stop leaves the player paused at the start */
+     *value = impl->stopped && state == MediaPlayerState_Paused ? MediaElementState_Stopped : (MediaElementState)state;
+     return S_OK;
+@@ -1632,7 +1656,8 @@
+ 
+     TRACE( "iface %p.\n", iface );
+     ME_PLAYER( impl );
+-    impl->stopped = FALSE;
++    if (impl->left && !window_tree_live( &impl->element )) return S_OK;
++    impl->stopped = impl->left = FALSE;   /* back in the tree, perhaps hidden and so without a layout */
+     return IMediaPlayer_Play( impl->player );
+ }
+ 
+diff --git a/dlls/windows.ui.xaml/private.h b/dlls/windows.ui.xaml/private.h
+--- a/dlls/windows.ui.xaml/private.h
++++ b/dlls/windows.ui.xaml/private.h
+@@ -1027,6 +1027,8 @@
+     void (*property_changed)( struct xaml_element *element, const WCHAR *name, IInspectable *old_value, IInspectable *value );
+     /* after the layout during which element_queue_notify was called: the place to raise events in (optional) */
+     void (*notify)( struct xaml_element *element );
++    /* it was in the tree and isn't any more (optional) */
++    void (*left_tree)( struct xaml_element *element );
+ };
+ 
+ struct layout_rect
+@@ -1557,6 +1559,7 @@
+ HRESULT element_ui_context( IInspectable *object, void **value );
+ void xaml_root_update(void);
+ void transitions_keep_drawing( DWORD duration );   /* transitions.c: frames for this many ms */
++void element_queue_content_replaced( struct xaml_element *root );   /* the window has other content */
+ BOOL window_tree_live( struct xaml_element *element );   /* in the window's content or an open popup */
+ void webview_update_windows( float scale );   /* webview.c: the web views' windows follow their elements */
+ void swapchain_overlay_start( struct swapchain_panel *panel, struct layout_context *ctx );   /* render.c collects */
+diff --git a/dlls/windows.ui.xaml/window.c b/dlls/windows.ui.xaml/window.c
+--- a/dlls/windows.ui.xaml/window.c
++++ b/dlls/windows.ui.xaml/window.c
+@@ -1666,10 +1666,12 @@
+ static HRESULT WINAPI window_put_Content( IWindow *iface, IUIElement *value )
+ {
+     struct xaml_window *impl = impl_from_IWindow( iface );
++    struct xaml_element *old = impl->content && impl->content != value ? element_from_object( (IInspectable *)impl->content ) : NULL;
+ 
+     TRACE( "iface %p, value %p.\n", iface, value );
+ 
+     if (value) IUIElement_AddRef( value );
++    if (old) element_queue_content_replaced( old );
+     focus_clear();   /* the focused element was in the old content */
+     if (impl->content) IUIElement_Release( impl->content );
+     impl->content = value;
