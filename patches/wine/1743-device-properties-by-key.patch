@@ -1,0 +1,671 @@
+Subject: windows.devices.enumeration: The properties asked for are there, by any spelling of their key
+
+As on Windows, the Properties of a PnpObject, a DeviceInformation and its updates have every property that was asked for, without
+a value when the device has none, and find one by any way to write its name or key ("{fmtid},pid", "{fmtid} pid", "{fmtid}pid").
+A missing property is an error, which C++/CX and C# turn into an exception: Asphalt 8 1.0.0.10 asks for the class of the PC's
+own devices as "{...},10", looks it up as "{...}10" and ended with status 3. The PC's own devices have their class now.
+
+diff --git a/dlls/windows.devices.enumeration/Makefile.in b/dlls/windows.devices.enumeration/Makefile.in
+--- a/dlls/windows.devices.enumeration/Makefile.in
++++ b/dlls/windows.devices.enumeration/Makefile.in
+@@ -12,5 +12,6 @@
+ 	information.c \
+ 	main.c \
+ 	pnp.c \
++	properties.c \
+ 	vector.c \
+ 	weakref.c
+diff --git a/dlls/windows.devices.enumeration/information.c b/dlls/windows.devices.enumeration/information.c
+--- a/dlls/windows.devices.enumeration/information.c
++++ b/dlls/windows.devices.enumeration/information.c
+@@ -161,7 +161,7 @@
+ {
+     struct device_information *impl = impl_from_IDeviceInformation( iface );
+     TRACE( "iface %p, properties %p.\n", iface, properties );
+-    return IMap_HSTRING_IInspectable_GetView( impl->properties, properties );
++    return device_properties_get_view( impl->properties, properties );
+ }
+ 
+ /* an update's properties replace the ones it names */
+@@ -305,12 +305,6 @@
+     }
+ }
+ 
+-static const char *debugstr_DEVPROPKEY( const DEVPROPKEY *key )
+-{
+-    if (!key) return "(null)";
+-    return wine_dbg_sprintf( "{%s, %04lx}", debugstr_guid( &key->fmtid ), key->pid );
+-}
+-
+ HRESULT create_device_properties( const DEVPROPERTY *props, ULONG len, IMap_HSTRING_IInspectable **map )
+ {
+     static const WCHAR *propertyset_name = RuntimeClass_Windows_Foundation_Collections_PropertySet;
+@@ -339,12 +333,13 @@
+         const DEVPROPERTY *prop = &props[i];
+         const DEVPROPKEY *propkey = &prop->CompKey.Key;
+         HSTRING canonical_name;
+-        IInspectable *val;
++        IInspectable *val = NULL;
+         boolean replaced;
+-        WCHAR *name;
+ 
+         switch (prop->Type)
+         {
++        case DEVPROP_TYPE_EMPTY:   /* asked for, but the device has none: there, without a value */
++            break;
+         case DEVPROP_TYPE_BOOLEAN:
+             hr = IPropertyValueStatics_CreateBoolean( propval_statics, !!*(DEVPROP_BOOLEAN *)prop->Buffer, &val );
+             break;
+@@ -393,28 +388,12 @@
+             continue;
+         }
+         if (FAILED(hr)) break;
+-        if (SUCCEEDED(hr = PSGetNameFromPropertyKey( (PROPERTYKEY *)propkey, &name )))
+-        {
+-            hr = WindowsCreateString( name, wcslen( name ), &canonical_name );
+-            CoTaskMemFree( name );
+-        }
+-        else if (hr == TYPE_E_ELEMENTNOTFOUND)
+-        {
+-            const GUID *fmtid = &propkey->fmtid;
+-            WCHAR buf[80];
+-
+-            WARN( "Unknown property key: %s\n", debugstr_DEVPROPKEY( propkey ) );
+-            swprintf( buf, ARRAY_SIZE( buf ), L"{%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x} %lu", fmtid->Data1, fmtid->Data2, fmtid->Data3,
+-                      fmtid->Data4[0], fmtid->Data4[1], fmtid->Data4[2], fmtid->Data4[3], fmtid->Data4[4], fmtid->Data4[5], fmtid->Data4[6], fmtid->Data4[7], propkey->pid );
+-            hr = WindowsCreateString( buf, wcslen( buf ), &canonical_name );
+-        }
+-
+-        if (SUCCEEDED(hr))
++        if (SUCCEEDED(hr = property_name_from_key( (const PROPERTYKEY *)propkey, &canonical_name )))
+         {
+             hr = IMap_HSTRING_IInspectable_Insert( *map, canonical_name, val, &replaced );
+             WindowsDeleteString( canonical_name );
+         }
+-        IInspectable_Release( val );
++        if (val) IInspectable_Release( val );
+     }
+ 
+ done:
+@@ -611,7 +590,7 @@
+ {
+     struct device_information_update *impl = impl_from_IDeviceInformationUpdate( iface );
+     TRACE( "iface %p, properties %p.\n", iface, properties );
+-    return IMap_HSTRING_IInspectable_GetView( impl->properties, properties );
++    return device_properties_get_view( impl->properties, properties );
+ }
+ 
+ static const struct IDeviceInformationUpdateVtbl device_information_update_vtbl =
+diff --git a/dlls/windows.devices.enumeration/pnp.c b/dlls/windows.devices.enumeration/pnp.c
+--- a/dlls/windows.devices.enumeration/pnp.c
++++ b/dlls/windows.devices.enumeration/pnp.c
+@@ -91,7 +91,7 @@
+ 
+ DEFINE_IINSPECTABLE( pnp, IPnpObjectStatics, struct pnp_statics, IActivationFactory_iface )
+ 
+-/* ---- PnpObject: its type and id; no properties are known (Minecraft asks for this PC's own device
++/* ---- PnpObject: its type, id and the properties asked for (Minecraft asks for this PC's own device
+  * container, {00000000-0000-0000-FFFF-FFFFFFFFFFFF}) ---- */
+ struct pnp_object
+ {
+@@ -152,7 +152,7 @@
+ }
+ static HRESULT WINAPI object_get_Properties( IPnpObject *iface, IMapView_HSTRING_IInspectable **value )
+ {
+-    return IMap_HSTRING_IInspectable_GetView( impl_from_IPnpObject( iface )->properties, value );
++    return device_properties_get_view( impl_from_IPnpObject( iface )->properties, value );
+ }
+ static HRESULT WINAPI object_Update( IPnpObject *iface, IPnpObjectUpdate *update )
+ {
+@@ -175,31 +175,6 @@
+     return S_OK;
+ }
+ 
+-static HRESULT WINAPI pnp_CreateFromIdAsync( IPnpObjectStatics *iface, PnpObjectType type, HSTRING id,
+-                                             IIterable_HSTRING *properties, IAsyncOperation_PnpObject **value )
+-{
+-    struct pnp_object *impl;
+-    HRESULT hr;
+-
+-    FIXME( "iface %p, type %d, id %s, properties %p: no properties.\n", iface, type, debugstr_hstring(id), properties );
+-
+-    if (!value) return E_POINTER;
+-    if (!(impl = calloc( 1, sizeof(*impl) ))) return E_OUTOFMEMORY;
+-    impl->IPnpObject_iface.lpVtbl = &object_vtbl;
+-    impl->ref = 1;
+-    impl->type = type;
+-    if (FAILED(hr = WindowsDuplicateString( id, &impl->id )) || FAILED(hr = create_device_properties( NULL, 0, &impl->properties )))
+-    {
+-        WindowsDeleteString( impl->id );
+-        free( impl );
+-        return hr;
+-    }
+-    hr = async_operation_inspectable_create( &IID_IAsyncOperation_PnpObject, (IUnknown *)iface, (IUnknown *)&impl->IPnpObject_iface,
+-                                             create_from_id_async, (IAsyncOperation_IInspectable **)value );
+-    IPnpObject_Release( &impl->IPnpObject_iface );
+-    return hr;
+-}
+-
+ /* FindAllAsync's result, made when it is called: the collection is the async operation's param */
+ static HRESULT find_all_async( IUnknown *invoker, IUnknown *param, PROPVARIANT *result, BOOL called_async )
+ {
+@@ -213,100 +188,119 @@
+ /* the system devices in this PC's own device container ({00000000-0000-0000-FFFF-FFFFFFFFFFFF}), as Windows lists
+  * them: all of them Microsoft's, with the Windows build as their driver version. Ad SDKs (Vungle's, in Sonic Dash) read
+  * the Windows version from them, the drivers' most common major.minor version, and fail when there are none. */
+-static const WCHAR *system_devices[][2] =
++static const struct system_device
+ {
+-    { L"ROOT\\ACPI_HAL\\0000", L"ACPI x64-based PC" },
+-    { L"ACPI_HAL\\PNP0C08\\0", L"Microsoft ACPI-Compliant System" },
+-    { L"ACPI\\PNP0A08\\0", L"PCI Express Root Complex" },
+-    { L"ACPI\\PNP0C0C\\2&DABA3FF&0", L"ACPI Power Button" },
+-    { L"ROOT\\SYSTEM\\0000", L"Plug and Play Software Device Enumerator" },
+-    { L"ROOT\\BASICDISPLAY\\0000", L"Microsoft Basic Display Driver" },
+-    { L"ROOT\\BASICRENDER\\0000", L"Microsoft Basic Render Driver" },
+-    { L"SWD\\MSRRAS\\MS_NDISWANIP", L"WAN Miniport (IP)" },
+-};
+-
+-/* a device property asked for, either by name ("System.Devices.DeviceInstanceId") or as "{fmtid},pid" or "{fmtid} pid" */
+-static BOOL parse_property_key( HSTRING name, PROPERTYKEY *key )
+-{
+-    const WCHAR *str = WindowsGetStringRawBuffer( name, NULL ), *end;
+-    WCHAR guid[39];
+-
+-    if (!str) return FALSE;
+-    if (str[0] != '{') return SUCCEEDED(PSGetPropertyKeyFromName( str, key ));
+-    if (wcslen( str ) < 40 || str[37] != '}' || (str[38] != ',' && str[38] != ' ')) return FALSE;
+-    memcpy( guid, str, 38 * sizeof(WCHAR) );
+-    guid[38] = 0;
+-    if (FAILED(CLSIDFromString( guid, &key->fmtid ))) return FALSE;
+-    key->pid = wcstoul( str + 39, (WCHAR **)&end, 10 );
+-    return end != str + 39 && !*end;
++    const WCHAR *id, *name, *class_name;
++    GUID class_guid;
+ }
+-
+-static HRESULT create_system_device( IIterable_HSTRING *properties, const WCHAR *version, UINT index, IPnpObject **out )
++system_devices[] =
+ {
++    { L"ROOT\\ACPI_HAL\\0000", L"ACPI x64-based PC",
++      L"Computer", {0x4d36e966,0xe325,0x11ce,{0xbf,0xc1,0x08,0x00,0x2b,0xe1,0x03,0x18}} },
++    { L"ACPI_HAL\\PNP0C08\\0", L"Microsoft ACPI-Compliant System",
++      L"System", {0x4d36e97d,0xe325,0x11ce,{0xbf,0xc1,0x08,0x00,0x2b,0xe1,0x03,0x18}} },
++    { L"ACPI\\PNP0A08\\0", L"PCI Express Root Complex",
++      L"System", {0x4d36e97d,0xe325,0x11ce,{0xbf,0xc1,0x08,0x00,0x2b,0xe1,0x03,0x18}} },
++    { L"ACPI\\PNP0C0C\\2&DABA3FF&0", L"ACPI Power Button",
++      L"System", {0x4d36e97d,0xe325,0x11ce,{0xbf,0xc1,0x08,0x00,0x2b,0xe1,0x03,0x18}} },
++    { L"ROOT\\SYSTEM\\0000", L"Plug and Play Software Device Enumerator",
++      L"System", {0x4d36e97d,0xe325,0x11ce,{0xbf,0xc1,0x08,0x00,0x2b,0xe1,0x03,0x18}} },
++    { L"ROOT\\BASICDISPLAY\\0000", L"Microsoft Basic Display Driver",
++      L"Display", {0x4d36e968,0xe325,0x11ce,{0xbf,0xc1,0x08,0x00,0x2b,0xe1,0x03,0x18}} },
++    { L"ROOT\\BASICRENDER\\0000", L"Microsoft Basic Render Driver",
++      L"System", {0x4d36e97d,0xe325,0x11ce,{0xbf,0xc1,0x08,0x00,0x2b,0xe1,0x03,0x18}} },
++    { L"SWD\\MSRRAS\\MS_NDISWANIP", L"WAN Miniport (IP)",
++      L"Net", {0x4d36e972,0xe325,0x11ce,{0xbf,0xc1,0x08,0x00,0x2b,0xe1,0x03,0x18}} },
++};
++
++/* each property asked for, those we don't know (all of them without a device) without a value: apps look them all up,
++ * and a missing one is an error */
++static HRESULT add_properties( IMap_HSTRING_IInspectable *map, IIterable_HSTRING *properties,
++                               const struct system_device *device, const WCHAR *version )
++{
++    static const GUID driver_fmtid = {0xa8b865dd,0x2e3d,0x4094,{0xad,0x97,0xe5,0x93,0xa7,0x0c,0x75,0xd6}};
++    static const GUID device_fmtid = {0xa45c254e,0xdf1c,0x4efd,{0x80,0x20,0x67,0xd1,0x46,0xa8,0x50,0xe0}};
++    static const GUID instance_fmtid = {0x78c34fc8,0x104a,0x4aca,{0x9e,0xa4,0x52,0x4d,0x52,0x99,0x6e,0x57}};
+     static const WCHAR *propertyvalue_name = RuntimeClass_Windows_Foundation_PropertyValue;
+     IPropertyValueStatics *propval_statics;
+-    IIterator_HSTRING *iterator = NULL;
+-    struct pnp_object *impl;
+-    HSTRING_HEADER hdr;
++    IIterator_HSTRING *iterator;
+     boolean valid, replaced;
+-    HSTRING str, name;
++    HSTRING_HEADER hdr;
++    HSTRING str;
+     HRESULT hr;
+ 
++    if (!properties) return S_OK;
+     WindowsCreateStringReference( propertyvalue_name, wcslen( propertyvalue_name ), &hdr, &str );
+     if (FAILED(hr = RoGetActivationFactory( str, &IID_IPropertyValueStatics, (void **)&propval_statics ))) return hr;
+-    if (!(impl = calloc( 1, sizeof(*impl) )))
+-    {
+-        IPropertyValueStatics_Release( propval_statics );
+-        return E_OUTOFMEMORY;
+-    }
+-    impl->IPnpObject_iface.lpVtbl = &object_vtbl;
+-    impl->ref = 1;
+-    impl->type = PnpObjectType_Device;
+-    if (SUCCEEDED(hr = WindowsCreateString( system_devices[index][0], wcslen( system_devices[index][0] ), &impl->id )))
+-        hr = create_device_properties( NULL, 0, &impl->properties );
+-    if (FAILED(hr))
++    if (FAILED(hr = IIterable_HSTRING_First( properties, &iterator )))
+     {
+-        WindowsDeleteString( impl->id );
+-        free( impl );
+         IPropertyValueStatics_Release( propval_statics );
+         return hr;
+     }
+ 
+-    /* each property asked for that we know, under the name it was asked for (apps read it back by that name) */
+-    if (properties && SUCCEEDED(hr = IIterable_HSTRING_First( properties, &iterator )))
+-        hr = IIterator_HSTRING_get_HasCurrent( iterator, &valid );
+-    while (iterator && SUCCEEDED(hr) && valid)
++    hr = IIterator_HSTRING_get_HasCurrent( iterator, &valid );
++    while (SUCCEEDED(hr) && valid)
+     {
+         const WCHAR *value = NULL;
+-        IInspectable *val;
++        IInspectable *val = NULL;
++        HSTRING name, canonical;
+         PROPERTYKEY key;
++        BOOL known;
+ 
+         if (FAILED(hr = IIterator_HSTRING_get_Current( iterator, &name ))) break;
+-        if (parse_property_key( name, &key ))
+-        {
+-            static const GUID driver_fmtid = {0xa8b865dd,0x2e3d,0x4094,{0xad,0x97,0xe5,0x93,0xa7,0x0c,0x75,0xd6}};
+-            static const GUID device_fmtid = {0xa45c254e,0xdf1c,0x4efd,{0x80,0x20,0x67,0xd1,0x46,0xa8,0x50,0xe0}};
+-            static const GUID instance_fmtid = {0x78c34fc8,0x104a,0x4aca,{0x9e,0xa4,0x52,0x4d,0x52,0x99,0x6e,0x57}};
+-
+-            if (IsEqualGUID( &key.fmtid, &driver_fmtid ) && key.pid == 3) value = version;               /* DriverVersion */
+-            else if (IsEqualGUID( &key.fmtid, &driver_fmtid ) && key.pid == 9) value = L"Microsoft";     /* DriverProvider */
+-            else if (IsEqualGUID( &key.fmtid, &device_fmtid ) && key.pid == 13) value = L"(Standard system devices)"; /* Manufacturer */
+-            else if (IsEqualGUID( &key.fmtid, &device_fmtid ) && (key.pid == 2 || key.pid == 14)) value = system_devices[index][1]; /* DeviceDesc, FriendlyName */
+-            else if (IsEqualGUID( &key.fmtid, &instance_fmtid ) && key.pid == 256) value = system_devices[index][0]; /* InstanceId */
+-        }
+-        if (value && SUCCEEDED(hr = WindowsCreateStringReference( value, wcslen( value ), &hdr, &str )) &&
+-            SUCCEEDED(hr = IPropertyValueStatics_CreateString( propval_statics, str, &val )))
++        known = property_key_from_name( name, &key );
++        WindowsDeleteString( name );
++        if (known)
+         {
+-            hr = IMap_HSTRING_IInspectable_Insert( impl->properties, name, val, &replaced );
+-            IInspectable_Release( val );
++            if (!device) /* nothing is known about it */;
++            else if (IsEqualGUID( &key.fmtid, &driver_fmtid ))
++            {
++                if (key.pid == 3) value = version;                              /* DriverVersion */
++                else if (key.pid == 9) value = L"Microsoft";                    /* DriverProvider */
++            }
++            else if (IsEqualGUID( &key.fmtid, &device_fmtid ))
++            {
++                if (key.pid == 2 || key.pid == 14) value = device->name;        /* DeviceDesc, FriendlyName */
++                else if (key.pid == 9) value = device->class_name;              /* Class */
++                else if (key.pid == 10)                                         /* ClassGuid */
++                    hr = IPropertyValueStatics_CreateGuid( propval_statics, device->class_guid, &val );
++                else if (key.pid == 13) value = L"(Standard system devices)";   /* Manufacturer */
++            }
++            else if (IsEqualGUID( &key.fmtid, &instance_fmtid ) && key.pid == 256) value = device->id; /* InstanceId */
++
++            if (value && SUCCEEDED(hr = WindowsCreateStringReference( value, wcslen( value ), &hdr, &str )))
++                hr = IPropertyValueStatics_CreateString( propval_statics, str, &val );
++            if (SUCCEEDED(hr) && SUCCEEDED(hr = property_name_from_key( &key, &canonical )))
++            {
++                hr = IMap_HSTRING_IInspectable_Insert( map, canonical, val, &replaced );
++                WindowsDeleteString( canonical );
++            }
++            if (val) IInspectable_Release( val );
+         }
+-        WindowsDeleteString( name );
+         if (SUCCEEDED(hr)) hr = IIterator_HSTRING_MoveNext( iterator, &valid );
+     }
+-    if (iterator) IIterator_HSTRING_Release( iterator );
++    IIterator_HSTRING_Release( iterator );
+     IPropertyValueStatics_Release( propval_statics );
++    return hr;
++}
++
++static HRESULT create_object( PnpObjectType type, HSTRING id, IIterable_HSTRING *properties, const struct system_device *device,
++                              const WCHAR *version, IPnpObject **out )
++{
++    struct pnp_object *impl;
++    HRESULT hr;
+ 
+-    if (FAILED(hr))
++    if (!(impl = calloc( 1, sizeof(*impl) ))) return E_OUTOFMEMORY;
++    impl->IPnpObject_iface.lpVtbl = &object_vtbl;
++    impl->ref = 1;
++    impl->type = type;
++    if (FAILED(hr = WindowsDuplicateString( id, &impl->id )) || FAILED(hr = create_device_properties( NULL, 0, &impl->properties )))
++    {
++        WindowsDeleteString( impl->id );
++        free( impl );
++        return hr;
++    }
++    if (FAILED(hr = add_properties( impl->properties, properties, device, version )))
+     {
+         IPnpObject_Release( &impl->IPnpObject_iface );
+         return hr;
+@@ -315,6 +309,22 @@
+     return S_OK;
+ }
+ 
++static HRESULT WINAPI pnp_CreateFromIdAsync( IPnpObjectStatics *iface, PnpObjectType type, HSTRING id,
++                                             IIterable_HSTRING *properties, IAsyncOperation_PnpObject **value )
++{
++    IPnpObject *object;
++    HRESULT hr;
++
++    FIXME( "iface %p, type %d, id %s, properties %p: the properties have no values.\n", iface, type, debugstr_hstring(id), properties );
++
++    if (!value) return E_POINTER;
++    if (FAILED(hr = create_object( type, id, properties, NULL, NULL, &object ))) return hr;
++    hr = async_operation_inspectable_create( &IID_IAsyncOperation_PnpObject, (IUnknown *)iface, (IUnknown *)object,
++                                             create_from_id_async, (IAsyncOperation_IInspectable **)value );
++    IPnpObject_Release( object );
++    return hr;
++}
++
+ static BOOL contains( const WCHAR *str, const WCHAR *sub )
+ {
+     size_t len = wcslen( sub );
+@@ -353,8 +363,12 @@
+ 
+         for (i = 0; i < ARRAY_SIZE(system_devices) && SUCCEEDED(hr); i++)
+         {
++            HSTRING_HEADER hdr;
+             IPnpObject *object;
+-            if (SUCCEEDED(hr = create_system_device( properties, version, i, &object )))
++            HSTRING id;
++
++            WindowsCreateStringReference( system_devices[i].id, wcslen( system_devices[i].id ), &hdr, &id );
++            if (SUCCEEDED(hr = create_object( type, id, properties, &system_devices[i], version, &object )))
+             {
+                 hr = IVector_IInspectable_Append( vector, (IInspectable *)object );
+                 IPnpObject_Release( object );
+diff --git a/dlls/windows.devices.enumeration/private.h b/dlls/windows.devices.enumeration/private.h
+--- a/dlls/windows.devices.enumeration/private.h
++++ b/dlls/windows.devices.enumeration/private.h
+@@ -59,6 +59,9 @@
+ extern IActivationFactory *pnp_object_factory;
+ 
+ HRESULT create_device_properties( const DEVPROPERTY *props, ULONG len, IMap_HSTRING_IInspectable **map );
++extern HRESULT device_properties_get_view( IMap_HSTRING_IInspectable *properties, IMapView_HSTRING_IInspectable **out );
++extern BOOL property_key_from_name( HSTRING name, PROPERTYKEY *key );
++extern HRESULT property_name_from_key( const PROPERTYKEY *key, HSTRING *name );
+ HRESULT typed_event_handlers_append( struct list *list, ITypedEventHandler_IInspectable_IInspectable *handler, EventRegistrationToken *token );
+ HRESULT typed_event_handlers_remove( struct list *list, EventRegistrationToken *token );
+ HRESULT typed_event_handlers_notify( struct list *list, IInspectable *sender, IInspectable *args );
+diff --git a/dlls/windows.devices.enumeration/properties.c b/dlls/windows.devices.enumeration/properties.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/windows.devices.enumeration/properties.c
+@@ -0,0 +1,181 @@
++/* A device object's properties
++ *
++ * Copyright 2026 Geoff Woollams
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include "private.h"
++
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(enumeration);
++
++/* a property is known by its name ("System.ItemNameDisplay") or by its key, which can be written "{fmtid} pid",
++ * "{fmtid},pid" or "{fmtid}pid" */
++BOOL property_key_from_name( HSTRING name, PROPERTYKEY *key )
++{
++    const WCHAR *str = WindowsGetStringRawBuffer( name, NULL );
++
++    if (str[0] == '{') return SUCCEEDED(PSPropertyKeyFromString( str, key ));
++    return SUCCEEDED(PSGetPropertyKeyFromName( str, key ));
++}
++
++/* the one name a property is kept under: the system's name for it, else "{FMTID} pid" */
++HRESULT property_name_from_key( const PROPERTYKEY *key, HSTRING *name )
++{
++    WCHAR buffer[PKEYSTR_MAX], *str;
++    HRESULT hr;
++
++    if (SUCCEEDED(PSGetNameFromPropertyKey( key, &str )))
++    {
++        hr = WindowsCreateString( str, wcslen( str ), name );
++        CoTaskMemFree( str );
++        return hr;
++    }
++    if (FAILED(hr = PSStringFromPropertyKey( key, buffer, ARRAY_SIZE(buffer) ))) return hr;
++    return WindowsCreateString( buffer, wcslen( buffer ), name );
++}
++
++static HRESULT canonical_name( HSTRING name, HSTRING *canonical )
++{
++    PROPERTYKEY key;
++
++    if (!property_key_from_name( name, &key )) return WindowsDuplicateString( name, canonical );
++    return property_name_from_key( &key, canonical );
++}
++
++/* what Properties returns: the map's own view, but a property is found by any way to write its name or key */
++struct properties_view
++{
++    IMapView_HSTRING_IInspectable IMapView_HSTRING_IInspectable_iface;
++    IMapView_HSTRING_IInspectable *view;
++    LONG ref;
++};
++
++static inline struct properties_view *impl_from_IMapView( IMapView_HSTRING_IInspectable *iface )
++{
++    return CONTAINING_RECORD( iface, struct properties_view, IMapView_HSTRING_IInspectable_iface );
++}
++
++static HRESULT WINAPI view_QueryInterface( IMapView_HSTRING_IInspectable *iface, REFIID iid, void **out )
++{
++    struct properties_view *impl = impl_from_IMapView( iface );
++
++    TRACE( "iface %p, iid %s, out %p.\n", iface, debugstr_guid( iid ), out );
++
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) || IsEqualGUID( iid, &IID_IAgileObject ) ||
++        IsEqualGUID( iid, &IID_IMapView_HSTRING_IInspectable ))
++    {
++        IMapView_HSTRING_IInspectable_AddRef( (*out = iface) );
++        return S_OK;
++    }
++    return IMapView_HSTRING_IInspectable_QueryInterface( impl->view, iid, out );
++}
++
++static ULONG WINAPI view_AddRef( IMapView_HSTRING_IInspectable *iface )
++{
++    return InterlockedIncrement( &impl_from_IMapView( iface )->ref );
++}
++
++static ULONG WINAPI view_Release( IMapView_HSTRING_IInspectable *iface )
++{
++    struct properties_view *impl = impl_from_IMapView( iface );
++    ULONG ref = InterlockedDecrement( &impl->ref );
++
++    if (!ref)
++    {
++        IMapView_HSTRING_IInspectable_Release( impl->view );
++        free( impl );
++    }
++    return ref;
++}
++
++static HRESULT WINAPI view_GetIids( IMapView_HSTRING_IInspectable *iface, ULONG *count, IID **iids )
++{
++    return IMapView_HSTRING_IInspectable_GetIids( impl_from_IMapView( iface )->view, count, iids );
++}
++
++static HRESULT WINAPI view_GetRuntimeClassName( IMapView_HSTRING_IInspectable *iface, HSTRING *name )
++{
++    return IMapView_HSTRING_IInspectable_GetRuntimeClassName( impl_from_IMapView( iface )->view, name );
++}
++
++static HRESULT WINAPI view_GetTrustLevel( IMapView_HSTRING_IInspectable *iface, TrustLevel *level )
++{
++    return IMapView_HSTRING_IInspectable_GetTrustLevel( impl_from_IMapView( iface )->view, level );
++}
++
++static HRESULT WINAPI view_Lookup( IMapView_HSTRING_IInspectable *iface, HSTRING key, IInspectable **value )
++{
++    HSTRING name;
++    HRESULT hr;
++
++    TRACE( "iface %p, key %s, value %p.\n", iface, debugstr_hstring( key ), value );
++
++    if (FAILED(hr = canonical_name( key, &name ))) return hr;
++    hr = IMapView_HSTRING_IInspectable_Lookup( impl_from_IMapView( iface )->view, name, value );
++    WindowsDeleteString( name );
++    return hr;
++}
++
++static HRESULT WINAPI view_get_Size( IMapView_HSTRING_IInspectable *iface, UINT32 *size )
++{
++    return IMapView_HSTRING_IInspectable_get_Size( impl_from_IMapView( iface )->view, size );
++}
++
++static HRESULT WINAPI view_HasKey( IMapView_HSTRING_IInspectable *iface, HSTRING key, boolean *found )
++{
++    HSTRING name;
++    HRESULT hr;
++
++    TRACE( "iface %p, key %s, found %p.\n", iface, debugstr_hstring( key ), found );
++
++    if (FAILED(hr = canonical_name( key, &name ))) return hr;
++    hr = IMapView_HSTRING_IInspectable_HasKey( impl_from_IMapView( iface )->view, name, found );
++    WindowsDeleteString( name );
++    return hr;
++}
++
++static HRESULT WINAPI view_Split( IMapView_HSTRING_IInspectable *iface, IMapView_HSTRING_IInspectable **first,
++                                  IMapView_HSTRING_IInspectable **second )
++{
++    return IMapView_HSTRING_IInspectable_Split( impl_from_IMapView( iface )->view, first, second );
++}
++
++static const struct IMapView_HSTRING_IInspectableVtbl view_vtbl =
++{
++    view_QueryInterface, view_AddRef, view_Release,
++    view_GetIids, view_GetRuntimeClassName, view_GetTrustLevel,
++    view_Lookup, view_get_Size, view_HasKey, view_Split,
++};
++
++HRESULT device_properties_get_view( IMap_HSTRING_IInspectable *properties, IMapView_HSTRING_IInspectable **out )
++{
++    struct properties_view *impl;
++    HRESULT hr;
++
++    *out = NULL;
++    if (!(impl = calloc( 1, sizeof(*impl) ))) return E_OUTOFMEMORY;
++    impl->IMapView_HSTRING_IInspectable_iface.lpVtbl = &view_vtbl;
++    impl->ref = 1;
++    if (FAILED(hr = IMap_HSTRING_IInspectable_GetView( properties, &impl->view )))
++    {
++        free( impl );
++        return hr;
++    }
++    *out = &impl->IMapView_HSTRING_IInspectable_iface;
++    return S_OK;
++}
+diff --git a/dlls/windows.devices.enumeration/tests/devices.c b/dlls/windows.devices.enumeration/tests/devices.c
+--- a/dlls/windows.devices.enumeration/tests/devices.c
++++ b/dlls/windows.devices.enumeration/tests/devices.c
+@@ -1451,10 +1451,83 @@
+     ok( ref == 1, "got ref %lu\n", ref );
+ }
+ 
++static void check_property_( unsigned int line, IMapView_HSTRING_IInspectable *props, const WCHAR *name, HRESULT expect, PropertyType type )
++{
++    IInspectable *inspectable = (IInspectable *)0xdeadbeef;
++    IPropertyValue *value;
++    PropertyType got;
++    boolean found;
++    HSTRING str;
++    HRESULT hr;
++
++    WindowsCreateString( name, wcslen( name ), &str );
++    found = 2;
++    hr = IMapView_HSTRING_IInspectable_HasKey( props, str, &found );
++    ok_(__FILE__, line)( hr == S_OK, "%s: HasKey got hr %#lx\n", debugstr_w( name ), hr );
++    ok_(__FILE__, line)( found == (expect == S_OK), "%s: HasKey got %d\n", debugstr_w( name ), found );
++    hr = IMapView_HSTRING_IInspectable_Lookup( props, str, &inspectable );
++    ok_(__FILE__, line)( hr == expect, "%s: Lookup got hr %#lx\n", debugstr_w( name ), hr );
++    WindowsDeleteString( str );
++    if (hr != S_OK) return;
++    if (!type)
++    {
++        ok_(__FILE__, line)( !inspectable, "%s: got a value\n", debugstr_w( name ) );
++        if (inspectable) IInspectable_Release( inspectable );
++        return;
++    }
++    ok_(__FILE__, line)( !!inspectable, "%s: got no value\n", debugstr_w( name ) );
++    if (!inspectable) return;
++    hr = IInspectable_QueryInterface( inspectable, &IID_IPropertyValue, (void **)&value );
++    ok_(__FILE__, line)( hr == S_OK, "got hr %#lx\n", hr );
++    IPropertyValue_get_Type( value, &got );
++    ok_(__FILE__, line)( got == type, "%s: got type %d\n", debugstr_w( name ), got );
++    IPropertyValue_Release( value );
++    IInspectable_Release( inspectable );
++}
++#define check_property( props, name, expect, type ) check_property_( __LINE__, props, name, expect, type )
++
++/* a property that was asked for is always there, without a value when the device has none, and is found by any way to
++ * write its key; others aren't there. Games end on the exception a failed lookup gives. */
++static void check_requested_properties( IMapView_HSTRING_IInspectable *props )
++{
++    IIterable_IKeyValuePair_HSTRING_IInspectable *iterable;
++    IIterator_IKeyValuePair_HSTRING_IInspectable *iterator;
++    UINT32 size = 0, count = 0;
++    boolean valid = FALSE;
++    HRESULT hr;
++
++    check_property( props, L"{A45C254E-DF1C-4EFD-8020-67D146A850E0},10", S_OK, PropertyType_Guid );
++    check_property( props, L"{A45C254E-DF1C-4EFD-8020-67D146A850E0}10", S_OK, PropertyType_Guid );
++    check_property( props, L"{A45C254E-DF1C-4EFD-8020-67D146A850E0} 10", S_OK, PropertyType_Guid );
++    check_property( props, L"{a45c254e-df1c-4efd-8020-67d146a850e0},10", S_OK, PropertyType_Guid );
++    check_property( props, L"{A8B865DD-2E3D-4094-AD97-E593A70C75D6} 3", S_OK, PropertyType_String );
++    check_property( props, L"{A45C254E-DF1C-4EFD-8020-67D146A850E0},77", S_OK, 0 );
++    check_property( props, L"System.ItemNameDisplay", S_OK, 0 );
++    check_property( props, L"{B725F130-47EF-101A-A5F1-02608C9EEBAC},10", S_OK, 0 );
++    check_property( props, L"{A45C254E-DF1C-4EFD-8020-67D146A850E0},78", E_BOUNDS, 0 );
++    check_property( props, L"System.Nonsense", E_BOUNDS, 0 );
++    check_property( props, L"nonsense", E_BOUNDS, 0 );
++
++    hr = IMapView_HSTRING_IInspectable_get_Size( props, &size );
++    ok( hr == S_OK, "got hr %#lx\n", hr );
++    ok( size == 5, "got size %u\n", size );
++    hr = IMapView_HSTRING_IInspectable_QueryInterface( props, &IID_IIterable_IKeyValuePair_HSTRING_IInspectable, (void **)&iterable );
++    ok( hr == S_OK, "got hr %#lx\n", hr );
++    hr = IIterable_IKeyValuePair_HSTRING_IInspectable_First( iterable, &iterator );
++    ok( hr == S_OK, "got hr %#lx\n", hr );
++    IIterator_IKeyValuePair_HSTRING_IInspectable_get_HasCurrent( iterator, &valid );
++    while (valid && count++ < 100) IIterator_IKeyValuePair_HSTRING_IInspectable_MoveNext( iterator, &valid );
++    ok( count == size, "got %u items\n", count );
++    IIterator_IKeyValuePair_HSTRING_IInspectable_Release( iterator );
++    IIterable_IKeyValuePair_HSTRING_IInspectable_Release( iterable );
++}
++
+ /* the system devices in this PC's own container: Vungle's ad SDK reads the Windows version from their drivers */
+ static void test_PnpObject_system_devices( void )
+ {
+-    static const WCHAR *names[] = { L"{A8B865DD-2E3D-4094-AD97-E593A70C75D6},3", L"{A8B865DD-2E3D-4094-AD97-E593A70C75D6},9" };
++    static const WCHAR *names[] = { L"{A8B865DD-2E3D-4094-AD97-E593A70C75D6},3", L"{A8B865DD-2E3D-4094-AD97-E593A70C75D6},9",
++                                    L"{A45C254E-DF1C-4EFD-8020-67D146A850E0},10", L"{A45C254E-DF1C-4EFD-8020-67D146A850E0},77",
++                                    L"System.ItemNameDisplay" };
+     static const WCHAR *filter_str = L"System.Devices.ContainerId:=\"{00000000-0000-0000-FFFF-FFFFFFFFFFFF}\"";
+     static const WCHAR *class_name = L"Windows.Devices.Enumeration.Pnp.PnpObject";
+     IAsyncOperation_PnpObjectCollection *async;
+@@ -1508,6 +1581,7 @@
+         hr = IVectorView_PnpObject_GetAt( objects, i, &object );
+         ok( hr == S_OK, "got hr %#lx\n", hr );
+         IPnpObject_get_Properties( object, &props );
++        check_requested_properties( props );
+ 
+         WindowsCreateString( names[1], wcslen( names[1] ), &key );
+         hr = IMapView_HSTRING_IInspectable_Lookup( props, key, &inspectable );
