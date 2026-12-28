@@ -76,8 +76,8 @@ ELECTRON_SHA256_arm64="95495383472fad0dd0ad369db46ec53b59ec74b47ce44efc3f67011b8
 # win16rt downloads it into ~/.local/share/wine-pogue/dosbox-x; the build it knows is in its patch, and downloads.txt's
 # dosbox-x line names the current one (players get a changed line within a day).
 # DOSBOX_X_ASSET_ARM64 is the same build for ARM64 Linux, in the same release.
-DOSBOX_X_RELEASE="dosbox-x-2026.12.01-pogue7"
-DOSBOX_X_ASSET="wine-pogue-dosbox-x-x86_64.tar.xz"
+DOSBOX_X_RELEASE="dosbox-x-2026.12.01-pogue8"
+DOSBOX_X_ASSET="dosbox-x-pogue-x86_64.tar.xz"
 DOSBOX_X_ASSET_ARM64="wine-pogue-dosbox-x-aarch64.tar.xz"   # downloads.txt's dosbox-x/arm64 line
 # Audio and video decoding (winedmo): FFmpeg and dav1d (AV1), built by build-ffmpeg.sh as static libraries and linked
 # into winedmo's Unix side, so players need no FFmpeg of their own and its library versions never have to match theirs
