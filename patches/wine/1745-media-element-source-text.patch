@@ -1,0 +1,145 @@
+Subject: windows.ui.xaml: A MediaElement's Source as text in markup, a path in the package too
+
+Only a bound Uri was taken, so Source="Data/Intro.mov" played nothing and never ended: Asphalt 8 1.0.0.10 waited for the end
+of its intro video on a black screen.
+
+diff --git a/dlls/windows.ui.xaml/image.c b/dlls/windows.ui.xaml/image.c
+--- a/dlls/windows.ui.xaml/image.c
++++ b/dlls/windows.ui.xaml/image.c
+@@ -1688,7 +1688,7 @@
+ }
+ 
+ /* markup: "ms-appx:///Assets/Logo.png", or a relative path, which is relative to the package */
+-static IUriRuntimeClass *uri_from_string( const WCHAR *str )
++IUriRuntimeClass *uri_from_string( const WCHAR *str )
+ {
+     IUriRuntimeClassFactory *factory;
+     IUriRuntimeClass *uri = NULL;
+diff --git a/dlls/windows.ui.xaml/private.h b/dlls/windows.ui.xaml/private.h
+--- a/dlls/windows.ui.xaml/private.h
++++ b/dlls/windows.ui.xaml/private.h
+@@ -1437,6 +1437,7 @@
+ INT32 svg_source_set_stream( IInspectable *source, IInspectable *stream );
+ void image_source_prepare( IInspectable *source, double width, double height );
+ BOOL image_source_pixels( IInspectable *source, struct image_pixels *out );
++IUriRuntimeClass *uri_from_string( const WCHAR *str );      /* the Uri of a markup string, a path in the package too */
+ IInspectable *bitmap_from_string( const WCHAR *str );   /* a BitmapImage for a markup URI string */
+ void image_place( Stretch stretch, int align_x, int align_y, float iw, float ih, const struct layout_rect *box,
+                   struct layout_rect *dest );
+diff --git a/dlls/windows.ui.xaml/xbf.c b/dlls/windows.ui.xaml/xbf.c
+--- a/dlls/windows.ui.xaml/xbf.c
++++ b/dlls/windows.ui.xaml/xbf.c
+@@ -4351,16 +4351,19 @@
+         BOOL done = FALSE;
+         double d;
+ 
+-        /* a MediaElement's Source bound to a Uri (Toca Kitchen's intro video): the player's, not a bitmap */
+-        if (prop_is( prop, L"Source" ) && value->kind == XV_OBJECT && value->object)
++        /* a MediaElement's Source, bound to a Uri (Toca Kitchen's intro video) or as text, which can be a path in the
++         * package (Asphalt 8's): the player's, not a bitmap */
++        if (prop_is( prop, L"Source" ) && ((value->kind == XV_OBJECT && value->object) || value->kind == XV_STRING))
+         {
+             IMediaElement *media;
+-            IUriRuntimeClass *uri;
++            IUriRuntimeClass *uri = NULL;
+ 
+             if (QI( target, IMediaElement, &media ))
+             {
+                 HRESULT hr = E_INVALIDARG;
+-                if (SUCCEEDED(IInspectable_QueryInterface( value->object, &IID_IUriRuntimeClass, (void **)&uri )))
++                if (value->kind == XV_STRING) uri = uri_from_string( value->s );
++                else if (FAILED(IInspectable_QueryInterface( value->object, &IID_IUriRuntimeClass, (void **)&uri ))) uri = NULL;
++                if (uri)
+                 {
+                     hr = IMediaElement_put_Source( media, uri );
+                     IUriRuntimeClass_Release( uri );
+diff --git a/dlls/windows.ui.xaml/tests/xaml.c b/dlls/windows.ui.xaml/tests/xaml.c
+--- a/dlls/windows.ui.xaml/tests/xaml.c
++++ b/dlls/windows.ui.xaml/tests/xaml.c
+@@ -30,6 +30,9 @@
+ #include "windows.foundation.h"
+ #define WIDL_using_Windows_UI
+ #include "windows.ui.h"
++#define WIDL_using_Windows_UI_Xaml_Controls
++#define WIDL_using_Windows_UI_Xaml_Markup
++#include "windows.ui.xaml.h"
+ 
+ #include "wine/test.h"
+ 
+@@ -85,6 +88,68 @@
+     IActivationFactory_Release( factory );
+ }
+ 
++static void test_MediaElement_markup(void)
++{
++    static const struct { const WCHAR *source, *uri; } tests[] =
++    {
++        { L"Data/Intro.mov", L"ms-appx:///Data/Intro.mov" },
++        { L"ms-appx:///Data/Intro.mov", L"ms-appx:///Data/Intro.mov" },
++        { L"http://localhost/Intro.mov", L"http://localhost/Intro.mov" },
++    };
++    static const WCHAR *reader_name = L"Windows.UI.Xaml.Markup.XamlReader";
++    IXamlReaderStatics *reader;
++    unsigned int i;
++    HSTRING str;
++    HRESULT hr;
++
++    WindowsCreateString( reader_name, wcslen( reader_name ), &str );
++    hr = RoGetActivationFactory( str, &IID_IXamlReaderStatics, (void **)&reader );
++    WindowsDeleteString( str );
++    if (FAILED(hr))
++    {
++        win_skip( "%s not available, hr %#lx.\n", wine_dbgstr_w( reader_name ), hr );
++        return;
++    }
++
++    for (i = 0; i < ARRAY_SIZE( tests ); i++)
++    {
++        IInspectable *object = NULL;
++        IUriRuntimeClass *uri = NULL;
++        IMediaElement *media;
++        WCHAR markup[256];
++
++        winetest_push_context( "%s", wine_dbgstr_w( tests[i].source ) );
++        swprintf( markup, ARRAY_SIZE( markup ), L"<MediaElement xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" "
++                  L"AutoPlay=\"False\" Source=\"%s\"/>", tests[i].source );
++        WindowsCreateString( markup, wcslen( markup ), &str );
++        hr = IXamlReaderStatics_Load( reader, str, &object );
++        WindowsDeleteString( str );
++        if (FAILED(hr) || !object)
++        {
++            win_skip( "no XAML on this thread, hr %#lx.\n", hr );
++            winetest_pop_context();
++            break;
++        }
++        hr = IInspectable_QueryInterface( object, &IID_IMediaElement, (void **)&media );
++        ok( hr == S_OK, "got hr %#lx.\n", hr );
++        hr = IMediaElement_get_Source( media, &uri );
++        ok( hr == S_OK, "got hr %#lx.\n", hr );
++        ok( !!uri, "got no uri.\n" );
++        if (uri)
++        {
++            hr = IUriRuntimeClass_get_AbsoluteUri( uri, &str );
++            ok( hr == S_OK, "got hr %#lx.\n", hr );
++            ok( !wcsicmp( WindowsGetStringRawBuffer( str, NULL ), tests[i].uri ), "got %s.\n", wine_dbgstr_w( WindowsGetStringRawBuffer( str, NULL ) ) );
++            WindowsDeleteString( str );
++            IUriRuntimeClass_Release( uri );
++        }
++        IMediaElement_Release( media );
++        IInspectable_Release( object );
++        winetest_pop_context();
++    }
++    IXamlReaderStatics_Release( reader );
++}
++
+ START_TEST(xaml)
+ {
+     HRESULT hr;
+@@ -93,6 +158,7 @@
+     ok( hr == S_OK, "RoInitialize failed, hr %#lx\n", hr );
+ 
+     test_ColorHelper();
++    test_MediaElement_markup();
+ 
+     RoUninitialize();
+ }
