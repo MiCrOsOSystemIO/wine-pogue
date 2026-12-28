@@ -1,0 +1,67 @@
+Subject: wpnapps: Our FacebookRuntimeComponent only for the packages with that version of it
+
+Versions of the component have the same interface ids with other methods. A game with another one (Asphalt 8 1.0.0.10) called
+past the end of our interfaces and crashed. Those are made from the package's own description, like any other component.
+
+diff --git a/dlls/wpnapps/facebook.c b/dlls/wpnapps/facebook.c
+--- a/dlls/wpnapps/facebook.c
++++ b/dlls/wpnapps/facebook.c
+@@ -366,13 +366,27 @@
+     return TRUE;
+ }
+ 
++/* the methods of a vtable, after IInspectable's */
++#define METHODS(vtbl) (ARRAY_SIZE(vtbl) - 6)
++
++/* These are the components of one version of the library. Games have others, with other methods under the same interface
++ * ids: NULL for those, which are made from the package's own description (winmd_components.c). */
+ IActivationFactory *fb_factory_for_class( const WCHAR *name )
+ {
+     static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+ 
+     InitOnceExecuteOnce( &once, fb_init_factories, NULL, NULL );
+-    if (!wcscmp( name, L"FacebookRuntimeComponent.FacebookHelper" )) return &helper_factory.IActivationFactory_iface;
+-    if (!wcscmp( name, L"FacebookRuntimeComponent.MsnHelper" )) return &msn_factory.IActivationFactory_iface;
+-    if (!wcscmp( name, L"FacebookRuntimeComponent.FacebookWebView" )) return &webview_factory_obj.IActivationFactory_iface;
++    if (!wcscmp( name, L"FacebookRuntimeComponent.FacebookHelper" ) &&
++        component_iface_matches( "FacebookRuntimeComponent.IFacebookHelperClass", METHODS(helper_vtbl) ) &&
++        component_iface_matches( "FacebookRuntimeComponent.IFacebookHelperStatic", METHODS(helper_statics_vtbl) ))
++        return &helper_factory.IActivationFactory_iface;
++    if (!wcscmp( name, L"FacebookRuntimeComponent.MsnHelper" ) &&
++        component_iface_matches( "FacebookRuntimeComponent.IMsnHelperClass", METHODS(msn_vtbl) ) &&
++        component_iface_matches( "FacebookRuntimeComponent.IMsnHelperStatic", METHODS(msn_statics_vtbl) ))
++        return &msn_factory.IActivationFactory_iface;
++    if (!wcscmp( name, L"FacebookRuntimeComponent.FacebookWebView" ) &&
++        component_iface_matches( "FacebookRuntimeComponent.IFacebookWebViewStatic", METHODS(webview_statics_vtbl) ) &&
++        component_iface_matches( "FacebookRuntimeComponent.IFacebookWebViewFactory", METHODS(webview_factory_vtbl) ))
++        return &webview_factory_obj.IActivationFactory_iface;
+     return NULL;
+ }
+diff --git a/dlls/wpnapps/private.h b/dlls/wpnapps/private.h
+--- a/dlls/wpnapps/private.h
++++ b/dlls/wpnapps/private.h
+@@ -38,6 +38,7 @@
+ extern IActivationFactory *tile_notification_factory;
+ extern HRESULT tile_notification_contentless( void **out );   /* tile_notification.c: a component stand-in's */
+ extern IActivationFactory *component_factory_for_class( const WCHAR *name );
++extern BOOL component_iface_matches( const char *name, UINT method_count );
+ extern IActivationFactory *vault_factory_iface;
+ extern IActivationFactory *fb_factory_for_class( const WCHAR *name );
+ extern IActivationFactory *credential_factory_iface;
+diff --git a/dlls/wpnapps/winmd_components.c b/dlls/wpnapps/winmd_components.c
+--- a/dlls/wpnapps/winmd_components.c
++++ b/dlls/wpnapps/winmd_components.c
+@@ -928,3 +928,13 @@
+     if (!(inst = class_factory( type ))) return NULL;
+     return (IActivationFactory *)&inst->views[0];
+ }
++
++/* whether an interface of the package's components has that many methods; TRUE too when the package describes none by
++ * that name. Versions of a component share their interfaces' ids whatever their methods are. */
++BOOL component_iface_matches( const char *name, UINT method_count )
++{
++    struct type *type;
++
++    InitOnceExecuteOnce( &description_once, init_description, NULL, NULL );
++    return !(type = find_type( name )) || type->method_count == method_count;
++}
