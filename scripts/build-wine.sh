@@ -78,6 +78,12 @@ if [ "$(cat "$BUILD/obj/wine/.build-env" 2>/dev/null)" != "$BUILD_ENV" ]; then
     rm -rf "$BUILD/obj/wine" && mkdir -p "$BUILD/obj/wine"
     echo "$BUILD_ENV" > "$BUILD/obj/wine/.build-env"
 fi
+# nor does make track FFmpeg's headers and libraries: with another FFmpeg, winedmo's Unix side is built again
+winedmo="$BUILD/obj/wine/dlls/winedmo"
+if [ -d "$winedmo" ] && [ "$(cat "$winedmo/.ffmpeg" 2>/dev/null)" != "$(basename "$FFMPEG_ROOT")" ]; then
+    rm -f "$winedmo"/winedmo.so "$winedmo"/unix*.o "$winedmo"/libavcodec/*.o "$winedmo"/media-converter/*.o
+    basename "$FFMPEG_ROOT" > "$winedmo/.ffmpeg"
+fi
 
 info "Configuring and building Wine ($JOBS jobs; a first build takes a while)"
 docker run --rm -u "$(id -u):$(id -g)" -v "$BUILD:/build" -w /build/obj/wine wine-pogue-build bash -c "

@@ -81,12 +81,12 @@ DOSBOX_X_ASSET="wine-pogue-dosbox-x-x86_64.tar.xz"
 DOSBOX_X_ASSET_ARM64="wine-pogue-dosbox-x-aarch64.tar.xz"   # downloads.txt's dosbox-x/arm64 line
 # Audio and video decoding (winedmo): FFmpeg and dav1d (AV1), built by build-ffmpeg.sh as static libraries and linked
 # into winedmo's Unix side, so players need no FFmpeg of their own and its library versions never have to match theirs
-FFMPEG_COMMIT="9047fa1b084f76b1b4d065af2d743df1b40dfb56"     # FFmpeg 8.1
+FFMPEG_COMMIT="b591b1fc0f69af869a2462963b96ef8aeeb456b6"     # FFmpeg 8.1.4
 FFMPEG_URL="https://github.com/FFmpeg/FFmpeg/archive/$FFMPEG_COMMIT.tar.gz"
-FFMPEG_SHA256="d77341a08192916d4e7a3c5ba2481097b42747be8d61a03d897a537e4973702a"
-DAV1D_COMMIT="b546257f770768b2c88258c533da38b91a06f737"
+FFMPEG_SHA256="f34ccabe4e1b072145c5aedfc91cfa7df76b87c1ff43b0e1970eb373d0bde003"
+DAV1D_COMMIT="fea5342874fecce9020b0580073962b1e4999b15"      # dav1d 1.6.0
 DAV1D_URL="https://github.com/videolan/dav1d/archive/$DAV1D_COMMIT.tar.gz"
-DAV1D_SHA256="c5b7428c3f5b28db0aee0c62f6ffb2b42f4b08e7be5ce49d7ad046aaf0dc151d"
+DAV1D_SHA256="534a7875035178307e76eecd462bb5a0c3fb8799316fb33c8714db3dd10a0f55"
 # H.264 encoders, loaded only at run time (winedmo.so needs none of them): NVIDIA's codec headers (NVENC; FFmpeg loads
 # the driver's library itself) and OpenH264's API headers (its library: the player's own libopenh264.so.8, or Cisco's
 # build that first setup downloads, OPENH264_BINARY_* here and in downloads.txt). VA-API's headers come from the
