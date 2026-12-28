@@ -863,9 +863,9 @@ function scheme(url) {
   return !m || ['http', 'https', 'ms-appx-web', 'ms-appx', 'ms-appdata', 'ms-local-stream', 'about', 'javascript', 'data', 'file', 'blob', 'res', 'uwpweb-string', 'chrome-error'].includes(m[1].toLowerCase());
 }
 
-/* a failed load's status, as urlmon's HRESULTs, which uwpweb's clients know */
+/* a failed load's status, as urlmon's HRESULTs, which uwpweb's clients know (-120 and -121 are lan.js's refusals) */
 function netError(code) {
-  const map = { '-3': 0x80004004, '-105': 0x800c0005, '-137': 0x800c0005, '-102': 0x800c0005, '-106': 0x800c0005, '-109': 0x800c0005, '-7': 0x800c000b, '-118': 0x800c000b, '-6': 0x800c0006, '-300': 0x800c0002, '-301': 0x800c000d, '-302': 0x800c000d, '-310': 0x800c0014 };
+  const map = { '-3': 0x80004004, '-105': 0x800c0005, '-137': 0x800c0005, '-102': 0x800c0005, '-106': 0x800c0005, '-109': 0x800c0005, '-120': 0x800c0005, '-121': 0x800c0005, '-7': 0x800c000b, '-118': 0x800c000b, '-6': 0x800c0006, '-300': 0x800c0002, '-301': 0x800c000d, '-302': 0x800c000d, '-310': 0x800c0014 };
   if (code <= -200 && code > -300) return 0x800c0019;      // certificates
   return map[String(code)] || 0x800c0008;
 }

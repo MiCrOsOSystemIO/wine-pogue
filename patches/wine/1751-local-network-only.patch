@@ -1,0 +1,371 @@
+Subject: ntdll, winedmo, wininet: WINE_UWP_NET=lan, an app that reaches its local networks only
+
+An app started with WINE_UWP_NET=lan reaches this computer, private and shared address ranges (LANs and VPNs),
+multicast and broadcast, and the networks the computer's interfaces are in. Everything else is refused at once as an
+unreachable network. The app's own process checks this, in ntdll's sockets, as the server connects for all apps of a
+prefix and they may differ. A datagram socket can still be connected to any address, which sends nothing and is how
+apps find their own address; what is sent there is refused. FFmpeg's connections in winedmo ask the same function, and
+InternetCheckConnection says yes without asking the internet, since what is answered here (Xbox Live) goes on working.
+
+diff --git a/dlls/ntdll/unix/socket.c b/dlls/ntdll/unix/socket.c
+--- a/dlls/ntdll/unix/socket.c
++++ b/dlls/ntdll/unix/socket.c
+@@ -81,7 +81,10 @@
+ #include "ws2tcpip.h"
+ #include "wsipx.h"
+ #include "af_irda.h"
++#include "ifdef.h"
++#include "netiodef.h"
+ #include "wine/afd.h"
++#include "wine/nsi.h"
+ 
+ #include "unix_private.h"
+ 
+@@ -310,6 +313,151 @@
+     }
+ }
+ 
++/* WINE_UWP_NET=lan: the app reaches this computer and its networks, not the internet. The answers of our own stand-ins
++ * never get here, and names go on being looked up. */
++static BOOL net_lan_only(void)
++{
++    static int lan_only = -1;
++
++    if (lan_only == -1)
++    {
++        const char *value = getenv( "WINE_UWP_NET" );
++        lan_only = value && !strcmp( value, "lan" );
++    }
++    return lan_only;
++}
++
++/* whether an address is in the network of one of the computer's interfaces, whatever its range (some VPNs have their
++ * own). The interfaces are read again when the list is older than a second. */
++static BOOL is_attached_addr( const unsigned char *addr, unsigned int len )
++{
++#ifdef HAVE_IFADDRS_H
++    struct subnet
++    {
++        unsigned char addr[16], mask[16];
++        unsigned int  len;
++    };
++    static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
++    static struct subnet *subnets;
++    static unsigned int count;
++    static ULONG read_at;
++    unsigned int i, j, n = 0;
++    BOOL found = FALSE;
++    sigset_t sigset;
++
++    server_enter_uninterrupted_section( &mutex, &sigset );
++    if (!read_at || NtGetTickCount() - read_at > 1000)
++    {
++        struct ifaddrs *addrs = NULL, *ifa;
++
++        if (!getifaddrs( &addrs ))
++        {
++            for (ifa = addrs; ifa; ifa = ifa->ifa_next) n++;
++            free( subnets );
++            count = 0;
++            subnets = calloc( n + 1, sizeof(*subnets) );
++            for (ifa = addrs; subnets && ifa; ifa = ifa->ifa_next)
++            {
++                struct subnet *subnet = &subnets[count];
++
++                if (!ifa->ifa_addr || !ifa->ifa_netmask || !(ifa->ifa_flags & IFF_UP)) continue;
++                if (ifa->ifa_addr->sa_family == AF_INET)
++                {
++                    subnet->len = 4;
++                    memcpy( subnet->addr, &((struct sockaddr_in *)ifa->ifa_addr)->sin_addr, 4 );
++                    memcpy( subnet->mask, &((struct sockaddr_in *)ifa->ifa_netmask)->sin_addr, 4 );
++                }
++                else if (ifa->ifa_addr->sa_family == AF_INET6)
++                {
++                    subnet->len = 16;
++                    memcpy( subnet->addr, &((struct sockaddr_in6 *)ifa->ifa_addr)->sin6_addr, 16 );
++                    memcpy( subnet->mask, &((struct sockaddr_in6 *)ifa->ifa_netmask)->sin6_addr, 16 );
++                }
++                else continue;
++                /* a tunnel for everything calls half the internet its network */
++                if (subnet->mask[0] == 0xff) count++;
++            }
++            freeifaddrs( addrs );
++        }
++        read_at = NtGetTickCount() | 1;
++    }
++    for (i = 0; i < count && !found; i++)
++    {
++        if (subnets[i].len != len) continue;
++        for (j = 0; j < len; j++) if ((addr[j] ^ subnets[i].addr[j]) & subnets[i].mask[j]) break;
++        found = j == len;
++    }
++    server_leave_uninterrupted_section( &mutex, &sigset );
++    return found;
++#else
++    return FALSE;
++#endif
++}
++
++static BOOL is_local_ipv4( const unsigned char *b )
++{
++    if (!b[0] && !b[1] && !b[2] && !b[3]) return TRUE;           /* this computer */
++    if (b[0] == 127 || b[0] == 10) return TRUE;
++    if (b[0] == 172 && (b[1] & 0xf0) == 16) return TRUE;
++    if (b[0] == 192 && b[1] == 168) return TRUE;
++    if (b[0] == 169 && b[1] == 254) return TRUE;                 /* link-local */
++    if (b[0] == 100 && (b[1] & 0xc0) == 64) return TRUE;         /* shared address space: Tailscale and other VPNs */
++    if ((b[0] & 0xf0) == 224) return TRUE;                       /* multicast */
++    if (b[0] == 255 && b[1] == 255 && b[2] == 255 && b[3] == 255) return TRUE;
++    return is_attached_addr( b, 4 );
++}
++
++static BOOL is_local_ipv6( const unsigned char *b )
++{
++    static const unsigned char zeros[15], mapped[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff };
++
++    if (!memcmp( b, zeros, 15 ) && b[15] <= 1) return TRUE;      /* :: and ::1 */
++    if (!memcmp( b, mapped, 12 )) return is_local_ipv4( b + 12 );
++    if (b[0] == 0xff) return TRUE;                               /* multicast */
++    if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return TRUE;      /* link-local */
++    if ((b[0] & 0xfe) == 0xfc) return TRUE;                      /* unique local */
++    return is_attached_addr( b, 16 );
++}
++
++/******************************************************************
++ *      ntdll_net_refused  (ntdll.so)
++ *
++ * Whether the app may not send to an address (for Unix libraries that open connections of their own, too).
++ */
++DECLSPEC_EXPORT BOOL ntdll_net_refused( const struct sockaddr *addr )
++{
++    if (!net_lan_only() || !addr) return FALSE;
++    if (addr->sa_family == AF_INET)
++        return !is_local_ipv4( (const unsigned char *)&((const struct sockaddr_in *)addr)->sin_addr );
++    if (addr->sa_family == AF_INET6)
++        return !is_local_ipv6( (const unsigned char *)&((const struct sockaddr_in6 *)addr)->sin6_addr );
++    return FALSE;
++}
++
++static BOOL win_addr_refused( const void *addr, int len )
++{
++    union unix_sockaddr unix_addr;
++
++    if (!net_lan_only() || !addr || len < (int)sizeof(struct WS_sockaddr)) return FALSE;
++    return sockaddr_to_unix( addr, len, &unix_addr ) && ntdll_net_refused( &unix_addr.addr );
++}
++
++/* a datagram to addr, or without one to where the socket is connected: that is no traffic yet, and is how apps find
++ * their own address, so it isn't refused (see sock_ioctl) */
++static BOOL send_refused( int fd, const struct WS_sockaddr *addr, int addr_len )
++{
++    union unix_sockaddr peer;
++    int type = SOCK_STREAM;
++    socklen_t len = sizeof(type);
++
++    if (!net_lan_only()) return FALSE;
++    getsockopt( fd, SOL_SOCKET, SO_TYPE, &type, &len );
++    if (type == SOCK_STREAM) return FALSE;
++    if (addr && addr_len >= (int)sizeof(*addr) && addr->sa_family != WS_AF_UNSPEC) return win_addr_refused( addr, addr_len );
++    len = sizeof(peer);
++    return !getpeername( fd, &peer.addr, &len ) && ntdll_net_refused( &peer.addr );
++}
++
+ static int sockaddr_from_unix( const union unix_sockaddr *uaddr, struct WS_sockaddr *wsaddr, socklen_t wsaddrlen )
+ {
+     switch (uaddr->addr.sa_family)
+@@ -1480,6 +1628,8 @@
+     DWORD async_size;
+     unsigned int i;
+ 
++    if (send_refused( fd, addr, addr_len )) return STATUS_NETWORK_UNREACHABLE;
++
+     async_size = offsetof( struct async_send_ioctl, iov[count] );
+ 
+     if (!(async = (struct async_send_ioctl *)alloc_fileio( async_size, async_send_proc )))
+@@ -1547,6 +1697,8 @@
+     static const DWORD async_size = offsetof( struct async_send_ioctl, iov[1] );
+     struct async_send_ioctl *async;
+ 
++    if (send_refused( fd, NULL, 0 )) return STATUS_NETWORK_UNREACHABLE;
++
+     if (!(async = (struct async_send_ioctl *)alloc_fileio( async_size, async_send_proc )))
+         return STATUS_NO_MEMORY;
+ 
+@@ -2108,6 +2260,54 @@
+             return status;
+         }
+ 
++        case IOCTL_AFD_WINE_CONNECT:
++        {
++            /* the server connects for every app, and only the app itself knows whether it may */
++            const struct afd_connect_params *params = in_buffer;
++
++            status = STATUS_BAD_DEVICE_TYPE;
++            if (in_size >= sizeof(*params) && params->addr_len >= 0 && in_size - sizeof(*params) >= params->addr_len &&
++                win_addr_refused( params + 1, params->addr_len ))
++            {
++                int type = SOCK_STREAM;
++                socklen_t len = sizeof(type);
++
++                if ((status = server_get_unix_fd( handle, 0, &fd, &needs_close, NULL, NULL ))) return status;
++                getsockopt( fd, SOL_SOCKET, SO_TYPE, &type, &len );
++                /* a datagram socket has its sends refused instead */
++                if (type == SOCK_STREAM)
++                {
++                    TRACE( "not in the local network\n" );
++                    status = STATUS_NETWORK_UNREACHABLE;
++                }
++                else status = STATUS_BAD_DEVICE_TYPE;
++            }
++            break;
++        }
++
++        case IOCTL_NSIPROXY_WINE_ICMP_ECHO:
++        {
++            const struct nsiproxy_icmp_echo *params = in_buffer;
++
++            if (in_size >= FIELD_OFFSET( struct nsiproxy_icmp_echo, data[0] ) &&
++                win_addr_refused( &params->dst, sizeof(params->dst) ))
++            {
++                /* an answer of its own, as the driver's for a ping that got nowhere: apps wait for it */
++                UINT status_offset = 4, size = params->bits == 32 ? 28 : 40;   /* ICMP_ECHO_REPLY */
++
++                if (params->dst.si_family == WS_AF_INET6) status_offset = 28, size = 36;   /* ICMPV6_ECHO_REPLY */
++                if (out_size >= size)
++                {
++                    memset( out_buffer, 0, size );
++                    *(ULONG *)((char *)out_buffer + status_offset) = 11002;   /* IP_DEST_NET_UNREACHABLE */
++                    file_complete_async( handle, 0, event, apc, apc_user, io, STATUS_SUCCESS, size );
++                    return STATUS_PENDING;
++                }
++            }
++            status = STATUS_BAD_DEVICE_TYPE;
++            break;
++        }
++
+         case IOCTL_AFD_WINE_TRANSMIT:
+         {
+             const struct afd_transmit_params *params = in_buffer;
+diff --git a/dlls/wininet/internet.c b/dlls/wininet/internet.c
+--- a/dlls/wininet/internet.c
++++ b/dlls/wininet/internet.c
+@@ -4141,9 +4141,15 @@
+   DWORD len, host_len;
+   INTERNET_PORT port;
+   int status = -1;
++  WCHAR value[8];
+ 
+   FIXME("(%s %lx %lx)\n", debugstr_w(lpszUrl), dwFlags, dwReserved);
+ 
++  /* WINE_UWP_NET=lan: nothing is sent to the internet, but the computer goes on being reported as connected, or apps
++   * don't ask for what is answered here (Xbox Live) */
++  if (GetEnvironmentVariableW( L"WINE_UWP_NET", value, ARRAY_SIZE(value) ) && !wcscmp( value, L"lan" ) &&
++      !(GetEnvironmentVariableW( L"WINE_UWP_BLOCK_NET", value, ARRAY_SIZE(value) ) && value[0] != '0')) return TRUE;
++
+   /*
+    * Crack or set the Address
+    */
+diff --git a/dlls/winedmo/Makefile.in b/dlls/winedmo/Makefile.in
+--- a/dlls/winedmo/Makefile.in
++++ b/dlls/winedmo/Makefile.in
+@@ -4,7 +4,7 @@
+ IMPORTS   = strmbase ole32 oleaut32 msdmo msvcrt user32 mfuuid urlmon
+ DELAYIMPORTS = mfplat mf
+ UNIX_CFLAGS  = $(FFMPEG_CFLAGS)
+-UNIX_LIBS    = $(FFMPEG_LIBS) -lswscale -lswresample $(PTHREAD_LIBS)
++UNIX_LIBS    = -Wl,--wrap=connect -Wl,--wrap=sendto $(FFMPEG_LIBS) -lswscale -lswresample $(PTHREAD_LIBS)
+ EXTRADEFS = -D_WINEDMO
+ 
+ VER_FILEDESCRIPTION_STR = "Wine DMO"
+@@ -30,6 +30,7 @@
+ 	unix_demuxer_mediaconv.c \
+ 	unix_media_type.c \
+ 	unix_muxer.c \
++	unix_net.c \
+ 	unix_transform.c \
+ 	unixlib.c \
+ 	video_decoder.c \
+diff --git a/dlls/winedmo/unix_demuxer.c b/dlls/winedmo/unix_demuxer.c
+--- a/dlls/winedmo/unix_demuxer.c
++++ b/dlls/winedmo/unix_demuxer.c
+@@ -905,6 +905,7 @@
+         BOOL progressive = is_http_progressive_url( params->url );
+         AVDictionary *options = NULL;
+         const AVInputFormat *input_format = hls ? av_find_input_format( "hls" ) : NULL;
++        const char *net = getenv( "WINE_UWP_NET" );
+         char *url, *p;
+ 
+         /* Keep the URL as the base for playlists and let FFmpeg probe HTTP
+@@ -932,7 +933,8 @@
+             /* Replayed byte-range requests can be reset before media EOF. */
+             av_dict_set( &options, "reconnect", "1", 0 );
+             av_dict_set( &options, "reconnect_streamed", "1", 0 );
+-            av_dict_set( &options, "reconnect_on_network_error", "1", 0 );
++            /* (an address that is refused, see unix_net.c, is refused again) */
++            if (!net || strcmp( net, "lan" )) av_dict_set( &options, "reconnect_on_network_error", "1", 0 );
+             av_dict_set( &options, "reconnect_delay_max", "5", 0 );
+         }
+ 
+diff --git a/dlls/winedmo/unix_net.c b/dlls/winedmo/unix_net.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/winedmo/unix_net.c
+@@ -0,0 +1,58 @@
++/*
++ * The network addresses FFmpeg may reach
++ *
++ * Copyright 2026 wine-uwp contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#if 0
++#pragma makedep unix
++#endif
++
++#include "config.h"
++
++#include <errno.h>
++#include <stdarg.h>
++#include <sys/types.h>
++#include <sys/socket.h>
++
++#include "windef.h"
++
++/* FFmpeg opens a stream's connections itself, past ws2_32 and ntdll: with WINE_UWP_NET=lan the same addresses are
++ * refused to it (the linker's --wrap puts these in place of the C library's) */
++extern BOOL ntdll_net_refused( const struct sockaddr *addr );
++extern int __real_connect( int fd, const struct sockaddr *addr, socklen_t len );
++extern ssize_t __real_sendto( int fd, const void *data, size_t size, int flags, const struct sockaddr *addr, socklen_t len );
++
++int __wrap_connect( int fd, const struct sockaddr *addr, socklen_t len )
++{
++    if (ntdll_net_refused( addr ))
++    {
++        errno = ENETUNREACH;
++        return -1;
++    }
++    return __real_connect( fd, addr, len );
++}
++
++ssize_t __wrap_sendto( int fd, const void *data, size_t size, int flags, const struct sockaddr *addr, socklen_t len )
++{
++    if (ntdll_net_refused( addr ))
++    {
++        errno = ENETUNREACH;
++        return -1;
++    }
++    return __real_sendto( fd, data, size, flags, addr, len );
++}

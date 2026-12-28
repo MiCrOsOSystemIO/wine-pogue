@@ -193,6 +193,7 @@ for (const m of (process.env.WINE_UWP_WEBENGINE_SWITCHES || '').matchAll(/--([\w
   if (name === 'disable-features') app.commandLine.appendSwitch(name, `${switches[name]},${value}`);
   else app.commandLine.appendSwitch(name, value);
 }
+require('./lan.js');
 app.setName('WebEngine');
 require('./sessions.js').registerSchemes();
 /* offline, WebRTC goes the way of requests too: to the proxy that isn't there (sessions.js) */

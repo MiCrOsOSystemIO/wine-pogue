@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const { Readable } = require('stream');
 const wire = require('./wire.js');
+const lan = require('./lan.js');
 
 const APP_SCHEMES = ['ms-appx-web', 'ms-appx', 'ms-appdata', 'ms-local-stream', 'uwpweb-string'];
 const sessions = new Set();
@@ -191,6 +192,7 @@ function setup(ses) {
   ses.setSpellCheckerEnabled(false);     // it would download dictionaries
   if (wire.config.offline)               // what isn't a request (WebRTC's own connections) gets a proxy that isn't there
     ses.setProxy({ proxyRules: 'socks5://127.0.0.1:9', proxyBypassRules: 'localhost;*.localhost;127.0.0.1/8;[::1]' }).catch(() => {});
+  const guarded = lan.on && !wire.config.offline && lan.guard(ses);
   for (const scheme of ['ms-appx-web', 'ms-appx']) ses.protocol.handle(scheme, r => serveFile(app.package, appPath(r.url, app), r));
   /* Windows' own addresses of files, file:///C:/..., are in the drives' folders; others are Unix's */
   ses.protocol.handle('file', r => {
@@ -221,6 +223,10 @@ function setup(ses) {
     return answer && !answer.modify ? new Response(answer.body, { status: answer.status, statusText: answer.reason, headers: answer.headers }) : Response.error();
   });
   ses.webRequest.onBeforeRequest((details, callback) => {
+    if (guarded && /^(?:https?|wss?|ftp):/i.test(details.url)) guarded.then(() => request(details, callback), () => callback({ cancel: true }));
+    else request(details, callback);
+  });
+  function request(details, callback) {
     if (wire.config.offline && isRemote(details.url)) { callback({ cancel: true }); return; }
     if (isBlocked(details.url)) { wire.log(0, `refused ${details.url}`); callback({ cancel: true }); return; }
     /* a whole page is left alone: nothing of the old one stays to read it */
@@ -228,7 +234,7 @@ function setup(ses) {
     const page = pages.get(details.webContentsId);
     if (page && page.request) { page.request(details, callback); return; }
     callback({});
-  });
+  }
   ses.webRequest.onBeforeSendHeaders((details, callback) => {
     const page = pages.get(details.webContentsId), requestHeaders = page && page.sendHeaders && page.sendHeaders(details);
     callback(requestHeaders ? { requestHeaders } : {});

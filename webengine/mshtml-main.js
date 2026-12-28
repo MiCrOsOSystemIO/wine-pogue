@@ -35,6 +35,8 @@ for (const [name, value] of Object.entries({
   'disable-renderer-backgrounding': '', 'disable-backgrounding-occluded-windows': '',
 })) app.commandLine.appendSwitch(name, value);
 
+const lan = require('./lan.js');
+
 /* Windows' own address schemes a page's parts may come from; wine-url is how mshtml-page.js gives pages those addresses */
 const SCHEMES = ['res', 'its', 'ms-its', 'mk'];
 const allowed = { supportFetchAPI: true, corsEnabled: true, stream: true, secure: true };
@@ -504,7 +506,8 @@ app.on('web-contents-created', (event, contents) => {
     contents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(e => log('focus', e.message));
   } catch (e) { log('debugger', e.message); }
 });
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  await lan.guard(session.defaultSession);
   session.defaultSession.webRequest.onBeforeRequest((d, callback) => {
     if (printing.has(d.url)) return callback({});
     if (d.resourceType === 'mainFrame' || d.resourceType === 'subFrame') pages.set(d.url, (pages.get(d.url) || 0) + 1);
