@@ -1,6 +1,6 @@
 # the far side: TCP and UDP answers on port 7000, HTTP on 8000, and a list of what arrives for the outside addresses
-import socket,threading,sys
-log=open(sys.argv[1],'w',buffering=1)
+import re,socket,threading,sys
+log=open(sys.argv[1],'a',buffering=1)
 def tcp(fam,a):
     s=socket.socket(fam,socket.SOCK_STREAM); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
     if fam==socket.AF_INET6: s.setsockopt(41,26,1)
@@ -36,5 +36,6 @@ six=socket.inet_pton(socket.AF_INET6,'2001:db8:1::9')
 while True:
     d,(i,_,kind,*_)=p.recvfrom(3000)
     if kind==4: continue
+    if d[12:14]==b'\x08\x00' and d[23]==17 and d[36:38]==b'\0\x35': log.write('DNS %s\n'%'.'.join(re.findall('[a-z0-9_-]+',d[54:].split(b'\0')[0].decode('latin1'),re.I)))
     if d[12:14]==b'\x08\x00' and d[30:33]==bytes((203,0,113)): log.write('OUTSIDE v4 proto %d %s\n'%(d[23],socket.inet_ntoa(d[30:34])))
     if d[12:14]==b'\x86\xdd' and d[38:54]==six: log.write('OUTSIDE v6 proto %d\n'%d[20])

@@ -1,0 +1,287 @@
+Subject: ntdll, winedmo, dnsapi, ws2_32: WINE_UWP_BLOCK_NET=1 for what doesn't go through ws2_32, too
+
+FFmpeg's own connections for video and pings went past ws2_32's check, and so did DnsQuery, dnsapi's look at the
+computer's own name and the lookups of an address's name, which ask a name server. ntdll's check of WINE_UWP_NET=lan
+now knows both levels, and an app's .defaults set these two variables on the Unix side as well. Loopback stays
+reachable, also as an IPv4 address in an IPv6 one.
+
+diff --git a/dlls/dnsapi/libresolv.c b/dlls/dnsapi/libresolv.c
+--- a/dlls/dnsapi/libresolv.c
++++ b/dlls/dnsapi/libresolv.c
+@@ -331,6 +331,7 @@ static NTSTATUS get_hostinfo( void *args )
+     struct get_hostinfo_params *params = args;
+     struct sockaddr_in *ip4;
+     struct sockaddr_in6 *ip6;
++    const char *block;
+ 
+     *params->name  = 0;
+     *params->cname = 0;
+@@ -339,6 +340,9 @@ static NTSTATUS get_hostinfo( void *args )
+ 
+     if (gethostname( params->name, DNS_MAX_NAME_LENGTH )) return map_h_errno( h_errno );
+ 
++    /* WINE_UWP_BLOCK_NET=1: this may ask a name server, where the system doesn't know its own name */
++    if ((block = getenv( "WINE_UWP_BLOCK_NET" )) && block[0] && block[0] != '0') return ERROR_SUCCESS;
++
+     if (!getaddrinfo( params->name, NULL, &hints, &result ))
+     {
+         if (result->ai_canonname) strcpy( params->cname, result->ai_canonname );
+diff --git a/dlls/dnsapi/query.c b/dlls/dnsapi/query.c
+--- a/dlls/dnsapi/query.c
++++ b/dlls/dnsapi/query.c
+@@ -859,6 +859,14 @@ static DNS_STATUS do_query_hostname( const char *name, WORD type, DNS_RECORDA **
+     return ERROR_SUCCESS;
+ }
+ 
++/* WINE_UWP_BLOCK_NET=1: no network beyond this computer, so nothing asks a name server (ws2_32 refuses names, too) */
++static BOOL net_blocked(void)
++{
++    WCHAR value[4];
++    DWORD len = GetEnvironmentVariableW( L"WINE_UWP_BLOCK_NET", value, ARRAY_SIZE(value) );
++    return len >= ARRAY_SIZE(value) || (len && value[0] != '0');
++}
++
+ static DWORD gamespy_address( const char *name )
+ {
+     static DWORD (CDECL *host)( const char * );
+@@ -965,6 +973,8 @@ DNS_STATUS WINAPI DnsQuery_UTF8( const char *name, WORD type, DWORD options, voi
+     if (!(options & DNS_QUERY_BYPASS_CACHE) && !find_cache_result( SERVICE_DNS, name, type, result ))
+         return ERROR_SUCCESS;
+ 
++    if (net_blocked()) return DNS_ERROR_RCODE_NAME_ERROR;
++
+     if (!(ret = do_query_dns( name, type, options, servers, result )))
+     {
+         cache_result( SERVICE_DNS, name, type, *result );
+diff --git a/dlls/ntdll/unix/socket.c b/dlls/ntdll/unix/socket.c
+--- a/dlls/ntdll/unix/socket.c
++++ b/dlls/ntdll/unix/socket.c
+@@ -313,18 +313,25 @@ static socklen_t sockaddr_to_unix( const struct WS_sockaddr *wsaddr, int wsaddrl
+     }
+ }
+ 
+-/* WINE_UWP_NET=lan: the app reaches this computer and its networks, not the internet. The answers of our own stand-ins
+- * never get here, and names go on being looked up. */
+-static BOOL net_lan_only(void)
++/******************************************************************
++ *      ntdll_net_level  (ntdll.so)
++ *
++ * What the app reaches: everything (0), this computer and its networks but not the internet (1, WINE_UWP_NET=lan), or
++ * this computer alone (2, WINE_UWP_BLOCK_NET=1, whatever the other says). The answers of our own stand-ins never get
++ * here, and names go on being looked up at level 1.
++ */
++DECLSPEC_EXPORT int ntdll_net_level(void)
+ {
+-    static int lan_only = -1;
++    static int level = -1;
+ 
+-    if (lan_only == -1)
++    if (level == -1)
+     {
+-        const char *value = getenv( "WINE_UWP_NET" );
+-        lan_only = value && !strcmp( value, "lan" );
++        const char *net = getenv( "WINE_UWP_NET" ), *block = getenv( "WINE_UWP_BLOCK_NET" );
++
++        if (block && block[0] && block[0] != '0') level = 2;
++        else level = net && !strcmp( net, "lan" );
+     }
+-    return lan_only;
++    return level;
+ }
+ 
+ /* whether an address is in the network of one of the computer's interfaces, whatever its range (some VPNs have their
+@@ -397,7 +404,9 @@ static BOOL is_attached_addr( const unsigned char *addr, unsigned int len )
+ static BOOL is_local_ipv4( const unsigned char *b )
+ {
+     if (!b[0] && !b[1] && !b[2] && !b[3]) return TRUE;           /* this computer */
+-    if (b[0] == 127 || b[0] == 10) return TRUE;
++    if (b[0] == 127) return TRUE;
++    if (ntdll_net_level() == 2) return FALSE;
++    if (b[0] == 10) return TRUE;
+     if (b[0] == 172 && (b[1] & 0xf0) == 16) return TRUE;
+     if (b[0] == 192 && b[1] == 168) return TRUE;
+     if (b[0] == 169 && b[1] == 254) return TRUE;                 /* link-local */
+@@ -413,6 +422,7 @@ static BOOL is_local_ipv6( const unsigned char *b )
+ 
+     if (!memcmp( b, zeros, 15 ) && b[15] <= 1) return TRUE;      /* :: and ::1 */
+     if (!memcmp( b, mapped, 12 )) return is_local_ipv4( b + 12 );
++    if (ntdll_net_level() == 2) return FALSE;
+     if (b[0] == 0xff) return TRUE;                               /* multicast */
+     if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return TRUE;      /* link-local */
+     if ((b[0] & 0xfe) == 0xfc) return TRUE;                      /* unique local */
+@@ -426,7 +436,7 @@ static BOOL is_local_ipv6( const unsigned char *b )
+  */
+ DECLSPEC_EXPORT BOOL ntdll_net_refused( const struct sockaddr *addr )
+ {
+-    if (!net_lan_only() || !addr) return FALSE;
++    if (!ntdll_net_level() || !addr) return FALSE;
+     if (addr->sa_family == AF_INET)
+         return !is_local_ipv4( (const unsigned char *)&((const struct sockaddr_in *)addr)->sin_addr );
+     if (addr->sa_family == AF_INET6)
+@@ -438,7 +448,7 @@ static BOOL win_addr_refused( const void *addr, int len )
+ {
+     union unix_sockaddr unix_addr;
+ 
+-    if (!net_lan_only() || !addr || len < (int)sizeof(struct WS_sockaddr)) return FALSE;
++    if (!ntdll_net_level() || !addr || len < (int)sizeof(struct WS_sockaddr)) return FALSE;
+     return sockaddr_to_unix( addr, len, &unix_addr ) && ntdll_net_refused( &unix_addr.addr );
+ }
+ 
+@@ -450,7 +460,7 @@ static BOOL send_refused( int fd, const struct WS_sockaddr *addr, int addr_len )
+     int type = SOCK_STREAM;
+     socklen_t len = sizeof(type);
+ 
+-    if (!net_lan_only()) return FALSE;
++    if (!ntdll_net_level()) return FALSE;
+     getsockopt( fd, SOL_SOCKET, SO_TYPE, &type, &len );
+     if (type == SOCK_STREAM) return FALSE;
+     if (addr && addr_len >= (int)sizeof(*addr) && addr->sa_family != WS_AF_UNSPEC) return win_addr_refused( addr, addr_len );
+@@ -2277,7 +2287,7 @@ NTSTATUS sock_ioctl( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, void *apc
+                 /* a datagram socket has its sends refused instead */
+                 if (type == SOCK_STREAM)
+                 {
+-                    TRACE( "not in the local network\n" );
++                    TRACE( "not where the app may go\n" );
+                     status = STATUS_NETWORK_UNREACHABLE;
+                 }
+                 else status = STATUS_BAD_DEVICE_TYPE;
+diff --git a/dlls/ntdll/unix/uwp.c b/dlls/ntdll/unix/uwp.c
+--- a/dlls/ntdll/unix/uwp.c
++++ b/dlls/ntdll/unix/uwp.c
+@@ -475,6 +475,8 @@ static void apply_defaults( const struct package *pkg, WCHAR **env, SIZE_T *pos,
+         ntdll_umbstowcs( eq, len, value, len );
+         package_set_env( env, pos, size, line, value );
+         free( value );
++        /* asked for on the Unix side too (ntdll_net_level) */
++        if (!strcmp( line, "WINE_UWP_NET" ) || !strcmp( line, "WINE_UWP_BLOCK_NET" )) setenv( line, eq, 1 );
+         TRACE( "%s default %s=%s\n", pkg->name, line, eq );
+     }
+     free( text );
+diff --git a/dlls/winedmo/Makefile.in b/dlls/winedmo/Makefile.in
+--- a/dlls/winedmo/Makefile.in
++++ b/dlls/winedmo/Makefile.in
+@@ -4,7 +4,7 @@ IMPORTLIB = winedmo
+ IMPORTS   = strmbase ole32 oleaut32 msdmo msvcrt user32 mfuuid urlmon
+ DELAYIMPORTS = mfplat mf
+ UNIX_CFLAGS  = $(FFMPEG_CFLAGS)
+-UNIX_LIBS    = -Wl,--wrap=connect -Wl,--wrap=sendto $(FFMPEG_LIBS) -lswscale -lswresample $(PTHREAD_LIBS)
++UNIX_LIBS    = -Wl,--wrap=connect -Wl,--wrap=getaddrinfo -Wl,--wrap=sendto $(FFMPEG_LIBS) -lswscale -lswresample $(PTHREAD_LIBS)
+ EXTRADEFS = -D_WINEDMO
+ 
+ VER_FILEDESCRIPTION_STR = "Wine DMO"
+diff --git a/dlls/winedmo/unix_demuxer.c b/dlls/winedmo/unix_demuxer.c
+--- a/dlls/winedmo/unix_demuxer.c
++++ b/dlls/winedmo/unix_demuxer.c
+@@ -31,6 +31,8 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(dmo);
+ 
++extern int ntdll_net_level(void);
++
+ static inline const char *debugstr_averr( int err )
+ {
+     return wine_dbg_sprintf( "%d (%s)", err, av_err2str(err) );
+@@ -905,7 +907,6 @@ NTSTATUS demuxer_create( void *arg )
+         BOOL progressive = is_http_progressive_url( params->url );
+         AVDictionary *options = NULL;
+         const AVInputFormat *input_format = hls ? av_find_input_format( "hls" ) : NULL;
+-        const char *net = getenv( "WINE_UWP_NET" );
+         char *url, *p;
+ 
+         /* Keep the URL as the base for playlists and let FFmpeg probe HTTP
+@@ -934,7 +935,7 @@ NTSTATUS demuxer_create( void *arg )
+             av_dict_set( &options, "reconnect", "1", 0 );
+             av_dict_set( &options, "reconnect_streamed", "1", 0 );
+             /* (an address that is refused, see unix_net.c, is refused again) */
+-            if (!net || strcmp( net, "lan" )) av_dict_set( &options, "reconnect_on_network_error", "1", 0 );
++            if (!ntdll_net_level()) av_dict_set( &options, "reconnect_on_network_error", "1", 0 );
+             av_dict_set( &options, "reconnect_delay_max", "5", 0 );
+         }
+ 
+diff --git a/dlls/winedmo/unix_net.c b/dlls/winedmo/unix_net.c
+--- a/dlls/winedmo/unix_net.c
++++ b/dlls/winedmo/unix_net.c
+@@ -25,16 +25,20 @@
+ #include "config.h"
+ 
+ #include <errno.h>
++#include <netdb.h>
+ #include <stdarg.h>
++#include <strings.h>
+ #include <sys/types.h>
+ #include <sys/socket.h>
+ 
+ #include "windef.h"
+ 
+-/* FFmpeg opens a stream's connections itself, past ws2_32 and ntdll: with WINE_UWP_NET=lan the same addresses are
+- * refused to it (the linker's --wrap puts these in place of the C library's) */
++/* FFmpeg opens a stream's connections itself, past ws2_32 and ntdll: with WINE_UWP_NET=lan or WINE_UWP_BLOCK_NET=1
++ * the same addresses are refused to it, and with the latter names aren't looked up either (the linker's --wrap puts these in place of the C library's) */
+ extern BOOL ntdll_net_refused( const struct sockaddr *addr );
++extern int ntdll_net_level(void);
+ extern int __real_connect( int fd, const struct sockaddr *addr, socklen_t len );
++extern int __real_getaddrinfo( const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **info );
+ extern ssize_t __real_sendto( int fd, const void *data, size_t size, int flags, const struct sockaddr *addr, socklen_t len );
+ 
+ int __wrap_connect( int fd, const struct sockaddr *addr, socklen_t len )
+@@ -47,6 +51,19 @@ int __wrap_connect( int fd, const struct sockaddr *addr, socklen_t len )
+     return __real_connect( fd, addr, len );
+ }
+ 
++int __wrap_getaddrinfo( const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **info )
++{
++    if (node && ntdll_net_level() == 2 && strcasecmp( node, "localhost" ))
++    {
++        struct addrinfo numeric = {0};
++
++        if (hints) numeric = *hints;
++        numeric.ai_flags |= AI_NUMERICHOST;
++        return __real_getaddrinfo( node, service, &numeric, info );
++    }
++    return __real_getaddrinfo( node, service, hints, info );
++}
++
+ ssize_t __wrap_sendto( int fd, const void *data, size_t size, int flags, const struct sockaddr *addr, socklen_t len )
+ {
+     if (ntdll_net_refused( addr ))
+diff --git a/dlls/ws2_32/protocol.c b/dlls/ws2_32/protocol.c
+--- a/dlls/ws2_32/protocol.c
++++ b/dlls/ws2_32/protocol.c
+@@ -205,8 +205,11 @@ BOOL net_blocked_addr( const struct sockaddr *addr )
+     if (addr->sa_family == AF_INET6)
+     {
+         const struct sockaddr_in6 *in6 = (const struct sockaddr_in6 *)addr;
++        static const BYTE mapped[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff };
+         const BYTE *b = in6->sin6_addr.u.Byte;
+         int i;
++
++        if (!memcmp( b, mapped, sizeof(mapped) )) return b[12] != 127;
+         for (i = 0; i < 15; i++) if (b[i]) return TRUE;
+         return b[15] != 1;
+     }
+@@ -1022,6 +1025,11 @@ int WINAPI getnameinfo( const SOCKADDR *addr, socklen_t addr_len, char *host,
+     TRACE( "addr %s, addr_len %d, host %p, host_len %lu, serv %p, serv_len %lu, flags %#x\n",
+            debugstr_sockaddr(addr), addr_len, host, host_len, serv, serv_len, flags );
+ 
++    if (host && !(flags & NI_NUMERICHOST) && net_blocked_addr( addr ))   /* its name isn't asked for */
++    {
++        if (flags & NI_NAMEREQD) return EAI_NONAME;
++        params.flags |= NI_NUMERICHOST;
++    }
+     return WS_CALL( getnameinfo, &params );
+ }
+ 
+@@ -1138,6 +1146,13 @@ struct hostent * WINAPI gethostbyaddr( const char *addr, int len, int family )
+     struct gethostbyaddr_params params = { addr, len, family, NULL, &size };
+     int ret;
+ 
++    if (net_blocked() && addr && !(family == AF_INET && len >= 4 && (BYTE)addr[0] == 127) &&
++        !(family == AF_INET6 && len >= 16 && IN6_IS_ADDR_LOOPBACK( (const struct in6_addr *)addr )))
++    {
++        SetLastError( WSAHOST_NOT_FOUND );
++        return NULL;
++    }
++
+     for (;;)
+     {
+         if (!(params.host = get_hostent_buffer( size )))

@@ -190,9 +190,9 @@ function setup(ses) {
   if (sessions.has(ses)) return ses;
   sessions.add(ses);
   ses.setSpellCheckerEnabled(false);     // it would download dictionaries
-  if (wire.config.offline)               // what isn't a request (WebRTC's own connections) gets a proxy that isn't there
-    ses.setProxy({ proxyRules: 'socks5://127.0.0.1:9', proxyBypassRules: 'localhost;*.localhost;127.0.0.1/8;[::1]' }).catch(() => {});
-  const guarded = lan.on && !wire.config.offline && lan.guard(ses);
+  /* offline, what isn't a request (WebRTC's own connections) gets a proxy that isn't there */
+  const guarded = wire.config.offline ? ses.setProxy({ proxyRules: 'socks5://127.0.0.1:9', proxyBypassRules: 'localhost;*.localhost;127.0.0.1/8;[::1]' }) : lan.on && lan.guard(ses);
+  if (guarded) guarded.catch(() => {});
   for (const scheme of ['ms-appx-web', 'ms-appx']) ses.protocol.handle(scheme, r => serveFile(app.package, appPath(r.url, app), r));
   /* Windows' own addresses of files, file:///C:/..., are in the drives' folders; others are Unix's */
   ses.protocol.handle('file', r => {

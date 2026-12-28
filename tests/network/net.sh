@@ -13,7 +13,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"; LOG="$2"; shift 2
 own=$(mktemp -d) far=
 trap '[ -z "$far" ] || kill $far; rm -rf "$own"' EXIT
 printf '%s\n' '127.0.0.1 localhost' '::1 localhost' '203.0.113.5 outside.test' '192.168.50.9 lan.test' '203.0.113.5 mixed.test' '192.168.50.9 mixed.test' > "$own/hosts"
-: > "$own/resolv.conf"
+echo 'nameserver 192.168.50.9' > "$own/resolv.conf"   # which doesn't answer, but its questions are in LOG
 mount --bind "$own/hosts" /etc/hosts && mount --bind "$own/resolv.conf" /etc/resolv.conf && ip link set lo up || exit 125
 echo "$(id -g) $(id -g)" > /proc/sys/net/ipv4/ping_group_range
 mkfifo "$own/go"; : > "$LOG"

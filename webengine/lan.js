@@ -1,19 +1,21 @@
 'use strict';
 /* WINE_UWP_NET=lan: pages reach this computer and its networks, not the internet, as the app itself does (Wine's ntdll
- * has the same list). Everything Chromium opens goes through a proxy in here, which looks the names up and connects only to
+ * has the same list); with WINE_UWP_BLOCK_NET=1 this computer alone, and no name is looked up. Everything Chromium opens goes through a proxy in here, which looks the names up and connects only to
  * addresses of those networks; WebRTC and QUIC, which would go past a proxy, are kept to it or off. */
 const { app } = require('electron');
 const dns = require('dns'), net = require('net'), os = require('os');
 
-const on = process.env.WINE_UWP_NET === 'lan';
+const alone = /^[^0]/.test(process.env.WINE_UWP_BLOCK_NET || ''), on = alone || process.env.WINE_UWP_NET === 'lan';
 
 const ranges = new net.BlockList();
-for (const [address, bits] of [['127.0.0.0', 8], ['10.0.0.0', 8], ['172.16.0.0', 12], ['192.168.0.0', 16], ['169.254.0.0', 16], ['100.64.0.0', 10], ['224.0.0.0', 4]])
+ranges.addSubnet('127.0.0.0', 8, 'ipv4');
+ranges.addAddress('::1', 'ipv6');
+if (!alone) for (const [address, bits] of [['10.0.0.0', 8], ['172.16.0.0', 12], ['192.168.0.0', 16], ['169.254.0.0', 16], ['100.64.0.0', 10], ['224.0.0.0', 4]])
   ranges.addSubnet(address, bits, 'ipv4');
-for (const [address, bits] of [['::1', 128], ['fe80::', 10], ['fc00::', 7], ['ff00::', 8]]) ranges.addSubnet(address, bits, 'ipv6');
+if (!alone) for (const [address, bits] of [['fe80::', 10], ['fc00::', 7], ['ff00::', 8]]) ranges.addSubnet(address, bits, 'ipv6');
 ranges.addAddress('0.0.0.0');
 ranges.addAddress('::', 'ipv6');
-ranges.addAddress('255.255.255.255');
+if (!alone) ranges.addAddress('255.255.255.255');
 
 /* a network of one of the computer's interfaces counts too, whatever its range */
 function isLocal(address) {
@@ -24,6 +26,7 @@ function isLocal(address) {
   }
   const family = net.isIPv6(address) ? 'ipv6' : 'ipv4';
   if (ranges.check(address, family)) return true;
+  if (alone) return false;
   for (const each of Object.values(os.networkInterfaces()).flat()) {
     const m = /^([^/]*)\/(\d+)$/.exec(each.cidr || '');
     if (!m || m[2] < 8 || (net.isIPv6(m[1]) ? 'ipv6' : 'ipv4') !== family) continue;
@@ -64,6 +67,7 @@ function serve(client) {
     if (rest.length) client.unshift(rest);
     if (type === 1) connect([[...address].join('.')], port);
     else if (type === 4) connect([address.toString('hex').replace(/(.{4})(?!$)/g, '$1:')], port);
+    else if (alone && !/^(?:.*\.)?localhost\.?$/i.test(address.toString('latin1', 1))) fail(NO_HOST);
     else dns.lookup(address.toString('latin1', 1), { all: true }, (e, found) => {
       if (e) fail(NO_HOST); else connect(found.map(f => f.address), port);
     });

@@ -1,4 +1,4 @@
-"""webengine/lan.js without Wine: what pages reach with WINE_UWP_NET=lan, and without it, in tests/network's network"""
+"""webengine/lan.js without Wine: what pages reach with WINE_UWP_NET=lan, with WINE_UWP_BLOCK_NET=1, and without them, in tests/network's network"""
 import os, sys, subprocess, threading, http.server; HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 from client import *
 LOG = DIR + '/lan.log'; NET = REPO + '/tests/network/net.sh'
@@ -13,10 +13,10 @@ class Here(http.server.BaseHTTPRequestHandler):
 here = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Here); threading.Thread(target=here.serve_forever, daemon=True).start()
 def outside(): return [l for l in open(LOG) if 'OUTSIDE' in l or 'outside.test' in l]
 FAILED = 'failed 0x800c0005'
-for lan in (True, False):
-    if lan: os.environ['WINE_UWP_NET'] = 'lan'
-    else: os.environ.pop('WINE_UWP_NET')
-    e = Engine(profile=f'{DIR}/profile-{lan}'); p = Page(e)
+for net in ('lan', 'none', ''):
+    lan, none = net != '', net == 'none'
+    os.environ['WINE_UWP_NET'] = 'lan' if net == 'lan' else ''; os.environ['WINE_UWP_BLOCK_NET'] = '1' if none else '0'
+    e = Engine(profile=f'{DIR}/profile-{net}'); p = Page(e)
     def go(url):
         t = time.time(); p.events.clear(); p.nav(url); c = p.wait(203, test=lambda r: r.s().startswith('http')); c.s(); c.u(); c.u(); fine = c.u(); code = c.u()
         if lan and time.time() - t > 3: return 'late'
@@ -30,15 +30,16 @@ for lan in (True, False):
     check('this computer', go(f'http://127.0.0.1:{here.server_port}/'), 'page here')
     check('localhost', go(f'http://localhost:{here.server_port}/'), 'page here')
     for a, title in (('192.168.50.9',) * 2, ('25.9.9.9',) * 2, ('100.64.7.7',) * 2, ('[fd00:50::9]', 'fd00:50::9'), ('[2001:db8:50::9]', '2001:db8:50::9'), ('lan.test', '192.168.50.9')):
-        check(a, go(f'http://{a}:8000/'), 'page ' + title)
-    if lan: check('both', go('http://mixed.test:8000/'), 'page 192.168.50.9'); go('http://lan.test:8000/')
+        check(a, go(f'http://{a}:8000/'), FAILED if none else 'page ' + title)
+    if net == 'lan': check('both', go('http://mixed.test:8000/'), 'page 192.168.50.9'); go('http://lan.test:8000/')
+    if none: go(f'http://127.0.0.1:{here.server_port}/')
     # what a page of the LAN tries: a request, a socket, and WebRTC with a server outside
     p.eval('''window.got={};fetch("http://outside.test:8000/f").then(r=>got.fetch="reached",()=>got.fetch="refused");
       fetch("http://192.168.50.9:8000/f").then(r=>got.near="reached",()=>got.near="refused");
       const w=new WebSocket("ws://outside.test:8000/ws");w.onerror=()=>got.ws="closed";
       const c=new RTCPeerConnection({iceServers:[{urls:["stun:203.0.113.5:7000","turn:203.0.113.5:7000?transport=tcp"],username:"a",credential:"b"}]});c.createDataChannel("x");c.createOffer().then(o=>c.setLocalDescription(o));0''')
     time.sleep(4)
-    check('page', p.eval('[got.fetch,got.near,got.ws]'), '["%s","reached","closed"]' % ('refused' if lan else 'reached'))
+    check('page', p.eval('[got.fetch,got.near,got.ws]'), '["%s","%s","closed"]' % ('refused' if lan else 'reached', 'refused' if none else 'reached'))
     if lan: check('nothing outside', outside(), [])
     else: check('the network is there', any(' proto 17' in l for l in outside()) and any(' proto 6' in l for l in outside()), True)
     e.end()

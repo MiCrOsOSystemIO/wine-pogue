@@ -1,5 +1,5 @@
-/* What an app reaches with WINE_UWP_NET=lan (argument "lan") and without it ("open"): run by run.sh, whose network has
- * addresses of a LAN and of an internet, all of which would answer */
+/* What an app reaches with WINE_UWP_NET=lan (argument "lan"), WINE_UWP_BLOCK_NET=1 ("none") and without them ("open"): run
+ * by run.sh, whose network has addresses of a LAN and of an internet, all of which would answer */
 #define COBJMACROS
 #define _WIN32_WINNT 0x0A00
 #include <winsock2.h>
@@ -11,6 +11,7 @@
 #include <icmpapi.h>
 #include <initguid.h>
 #include <netlistmgr.h>
+#include <windns.h>
 #include <stdio.h>
 
 typedef BOOL (WINAPI *state_fn)( DWORD *, DWORD );
@@ -18,7 +19,7 @@ typedef BOOL (WINAPI *check_fn)( const char *, DWORD, DWORD );
 typedef void *(WINAPI *iopen_fn)( const char *, DWORD, const char *, const char *, DWORD );
 typedef void *(WINAPI *iurl_fn)( void *, const char *, const char *, DWORD, DWORD, DWORD_PTR );
 
-static int failures, checks, lan;
+static int failures, checks, lan, none;   /* lan: or less */
 
 static void check( const char *what, int ok, int error, DWORD ms )
 {
@@ -107,6 +108,12 @@ static void test_addr( const char *text, int reach )
     ret = connect( s, (struct sockaddr *)&addr, len ); err = WSAGetLastError();
     own_len = sizeof(own);
     sprintf( what, "connect a datagram socket %s", text );
+    if (none && !reach)   /* there isn't even that */
+    {
+        check( what, ret && err == WSAENETUNREACH, err, 0 );
+        closesocket( s );
+        return;
+    }
     check( what, !ret && !getsockname( s, (struct sockaddr *)&own, &own_len ), err, 0 );
     ret = send( s, "x", 1, 0 ); err = ret == 1 ? 0 : WSAGetLastError();
     check( "  send", reach ? ret == 1 : (ret == -1 && err == WSAENETUNREACH), err, 0 );
@@ -117,6 +124,66 @@ static void test_addr( const char *text, int reach )
     check( "  WriteFile", (!ret) == (!reach), err, 0 );
     CloseHandle( ovr.hEvent );
     closesocket( s );
+}
+
+/* answers on this computer as run.sh's far side does */
+static DWORD CALLBACK answer_here( void *arg )
+{
+    SOCKET *s = arg, c;
+    struct sockaddr_storage from;
+    char buf[64] = "echo ";
+    int len, size;
+    fd_set set;
+
+    for (;;)
+    {
+        FD_ZERO( &set );
+        FD_SET( s[0], &set );
+        FD_SET( s[1], &set );
+        if (select( 0, &set, NULL, NULL, NULL ) <= 0) return 1;
+        if (FD_ISSET( s[0], &set ) && (c = accept( s[0], NULL, NULL )) != INVALID_SOCKET)
+        {
+            send( c, "hello", 5, 0 );
+            closesocket( c );
+        }
+        len = sizeof(from);
+        if (FD_ISSET( s[1], &set ) && (size = recvfrom( s[1], buf + 5, sizeof(buf) - 5, 0, (struct sockaddr *)&from, &len )) > 0)
+            sendto( s[1], buf, size + 5, 0, (struct sockaddr *)&from, len );
+    }
+}
+
+static void listen_here( const char *text )
+{
+    struct sockaddr_storage addr;
+    int len = make_addr( text, 7000, &addr );
+    SOCKET *s = malloc( 2 * sizeof(*s) );
+
+    s[0] = socket( addr.ss_family, SOCK_STREAM, 0 );
+    s[1] = socket( addr.ss_family, SOCK_DGRAM, 0 );
+    check( "listening here", !bind( s[0], (struct sockaddr *)&addr, len ) && !listen( s[0], 5 ) &&
+           !bind( s[1], (struct sockaddr *)&addr, len ), WSAGetLastError(), 0 );
+    CloseHandle( CreateThread( NULL, 0, answer_here, s, 0, NULL ) );
+}
+
+/* what asks a name server: seen in run.sh's log */
+static void test_names(void)
+{
+    struct sockaddr_in addr = { AF_INET };
+    DNS_RECORDA *records = NULL;
+    char host[256] = "";
+    int ret;
+
+    ret = DnsQuery_A( "a-name.test", DNS_TYPE_A, DNS_QUERY_BYPASS_CACHE, NULL, (void *)&records, NULL );
+    check( "DnsQuery", none ? ret == DNS_ERROR_RCODE_NAME_ERROR : ret != 0, ret, 0 );
+    if (!none) return;
+    ret = DnsQuery_A( "a-name.test", DNS_TYPE_TEXT, DNS_QUERY_BYPASS_CACHE, NULL, (void *)&records, NULL );
+    check( "DnsQuery for text", ret == DNS_ERROR_RCODE_NAME_ERROR, ret, 0 );
+    addr.sin_addr.s_addr = inet_addr( "203.0.113.5" );
+    check( "gethostbyaddr", !gethostbyaddr( (char *)&addr.sin_addr, 4, AF_INET ) && WSAGetLastError() == WSAHOST_NOT_FOUND, WSAGetLastError(), 0 );
+    ret = getnameinfo( (struct sockaddr *)&addr, sizeof(addr), host, sizeof(host), NULL, 0, 0 );
+    check( "getnameinfo", !ret && !strcmp( host, "203.0.113.5" ), ret, 0 );
+    ret = getnameinfo( (struct sockaddr *)&addr, sizeof(addr), host, sizeof(host), NULL, 0, NI_NAMEREQD );
+    check( "getnameinfo, a name only", ret == EAI_NONAME, ret, 0 );
 }
 
 static void test_ping( const char *text, int reach )
@@ -177,7 +244,7 @@ static void test_xbox_live(void)
     for (i = 0; i < ARRAYSIZE(tests); i++)
     {
         ret = request( tests[i].method, tests[i].host, 443, tests[i].path, WINHTTP_FLAG_SECURE, &status, body, &err );
-        check( tests[i].what, ret && status == 200 && strstr( body, tests[i].answer ), ret ? status : err, 0 );
+        check( tests[i].what, none ? !ret : ret && status == 200 && strstr( body, tests[i].answer ), ret ? status : err, 0 );
     }
 }
 
@@ -200,17 +267,25 @@ static void test_http(void)
     ret = http( L"outside.test", 8000, L"/", 0, &status, body, &err );
     check( "winhttp outside", (!ret) == lan && (!lan || GetTickCount() - start < 1000), err, GetTickCount() - start );
     ret = http( L"lan.test", 8000, L"/", 0, &status, body, &err );
-    check( "winhttp LAN", ret && status == 200 && strstr( body, "192.168.50.9" ), err, 0 );
+    check( "winhttp LAN", none ? !ret : ret && status == 200 && strstr( body, "192.168.50.9" ), err, 0 );
     ret = http( L"lan.test", 8000, L"/redirect", 0, &status, body, &err );
     check( "winhttp sent on from the LAN to outside", (!ret) == lan, err, 0 );
     ret = http( L"mixed.test", 8000, L"/", 0, &status, body, &err );
-    check( "winhttp name with both", ret && (!lan || strstr( body, "192.168.50.9" )), err, 0 );
+    check( "winhttp name with both", none ? !ret : ret && (!lan || strstr( body, "192.168.50.9" )), err, 0 );
 
     ses = iopen( "test", 1, NULL, NULL, 0 );
     req = iurl( ses, "http://outside.test:8000/", NULL, 0, 0, 0 );
     check( "wininet outside", (!req) == lan, GetLastError(), 0 );
     req = iurl( ses, "http://lan.test:8000/", NULL, 0, 0, 0 );
-    check( "wininet LAN", req != NULL, GetLastError(), 0 );
+    check( "wininet LAN", (!req) == none, GetLastError(), 0 );
+    if (none)
+    {
+        start = GetTickCount();
+        check( "InternetCheckConnection", !check_connection( "http://outside.test:8000/", 0, 0 ) && !check_connection( "http://192.168.50.9:8000/", 0, 0 ) &&
+               !check_connection( "http://outside.test:8000/", 1, 0 ) && !check_connection( "http://192.168.50.9:8000/", 1, 0 ), GetLastError(), GetTickCount() - start );
+        check( "InternetCheckConnection here", check_connection( "http://127.0.0.1:7000/", 1, 0 ), GetLastError(), 0 );
+        return;
+    }
 
     /* there goes on being a connection */
     check( "InternetGetConnectedState", state( &flags, 0 ), GetLastError(), 0 );
@@ -245,7 +320,7 @@ static void test_gamespy(void)
     check( "GameSpy greeting", ret > 0 && strstr( buf, "challenge" ), WSAGetLastError(), 0 );
 }
 
-static void test_broadcast( const char *text )
+static void test_broadcast( const char *text, int reach )
 {
     struct sockaddr_storage addr;
     SOCKET s = socket( AF_INET, SOCK_DGRAM, 0 );
@@ -253,7 +328,7 @@ static void test_broadcast( const char *text )
 
     setsockopt( s, SOL_SOCKET, SO_BROADCAST, (char *)&on, sizeof(on) );
     ret = sendto( s, "x", 1, 0, (struct sockaddr *)&addr, len );
-    check( text, ret == 1, WSAGetLastError(), 0 );
+    check( text, (ret == 1) == reach, WSAGetLastError(), 0 );
     closesocket( s );
 }
 
@@ -262,12 +337,13 @@ int main( int argc, char **argv )
     WSADATA data;
     setvbuf( stdout, NULL, _IONBF, 0 );
     WSAStartup( 0x202, &data );
-    lan = argc > 1 && !strcmp( argv[1], "lan" );
+    none = argc > 1 && !strcmp( argv[1], "none" );
+    lan = none || (argc > 1 && !strcmp( argv[1], "lan" ));
 
     if (argc > 2 && !strcmp( argv[2], "one" ))   /* two of these at once */
     {
         int i;
-        for (i = 0; i < 20; i++) { test_addr( "203.0.113.5", !lan ); test_addr( "192.168.50.9", 1 ); Sleep( 50 ); }
+        for (i = 0; i < 20; i++) { test_addr( "203.0.113.5", !lan ); test_addr( "192.168.50.9", !none ); Sleep( 50 ); }
     }
     else if (argc > 2 && !strcmp( argv[2], "attach" ))   /* an address reached once its network is there, and no longer */
     {
@@ -303,13 +379,19 @@ int main( int argc, char **argv )
         static const char *const near_by[] = { "192.168.50.9", "25.9.9.9", "100.64.7.7", "fd00:50::9", "2001:db8:50::9", "::ffff:192.168.50.9" };
         int i;
         for (i = 0; i < ARRAYSIZE(outside); i++) test_addr( outside[i], !lan );
-        for (i = 0; i < ARRAYSIZE(near_by); i++) test_addr( near_by[i], 1 );
-        test_broadcast( "255.255.255.255" );
-        test_broadcast( "192.168.50.255" );
-        test_broadcast( "239.255.255.250" );
+        for (i = 0; i < ARRAYSIZE(near_by); i++) test_addr( near_by[i], !none );
+        listen_here( "127.0.0.1" );
+        listen_here( "::1" );
+        test_addr( "127.0.0.1", 1 );
+        test_addr( "::1", 1 );
+        test_addr( "::ffff:127.0.0.1", 1 );
+        test_broadcast( "255.255.255.255", !none );
+        test_broadcast( "192.168.50.255", !none );
+        test_broadcast( "239.255.255.250", !none );
         test_ping( "203.0.113.5", !lan );
-        test_ping( "192.168.50.9", 1 );
+        test_ping( "192.168.50.9", !none );
         test_ping( "127.0.0.1", 1 );
+        test_names();
         test_http();
         test_xbox_live();
         test_gamespy();
