@@ -1,8 +1,8 @@
 #!/bin/bash
 # Packs the builds (build-wine.sh and build-wine-arm64.sh, build-dxvk.sh and GE-Proton) into dist/ for a GitHub release:
 # the runners (scripts/make-runner.sh), which Pogue, Lutris and Heroic use, one for each kind of computer.
-#   dist/wine-pogue-runner-x86_64.tar.xz    64-bit, 32-bit and ARM apps, with Electron for web pages
-#   dist/wine-pogue-runner-aarch64.tar.xz   the same for ARM64 Linux
+#   dist/wine-pogue-x86_64.tar.xz    64-bit, 32-bit and ARM apps, with Electron for web pages
+#   dist/wine-pogue-aarch64.tar.xz   the same for ARM64 Linux
 #   and a .sha256 next to each archive, and dist/NOTES.md for the release notes
 #   With OLD_RUNNER_NAME=1 (common.sh) the x86_64 one also as dist/wine-pogue-runner-gecko-x86_64.tar.xz, for Pogue 0.8
 #   and older (a hard link of the same file, with its own .sha256)

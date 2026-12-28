@@ -7,7 +7,7 @@
 # Usage: scripts/make-runner.sh [--arm64] OUTPUT_DIR [name]
 #        name: the folder made in OUTPUT_DIR, default RUNNER_NAME (wine-<version>; --arm64: RUNNER_ARM64_NAME).
 #        --arm64: the runner for ARM64 Linux, from build/arm64 (scripts/build-wine-arm64.sh).
-# package-release.sh packs both: dist/wine-pogue-runner-x86_64.tar.xz and dist/wine-pogue-runner-aarch64.tar.xz.
+# package-release.sh packs both: dist/wine-pogue-x86_64.tar.xz and dist/wine-pogue-aarch64.tar.xz.
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
 HOST=x86_64

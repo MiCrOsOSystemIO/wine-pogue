@@ -111,18 +111,18 @@ More in [How to exit games](#how-to-exit-games); launchers can give it their own
 
 ## Lutris, Heroic and other launchers
 
-wine-pogue is also a Wine runner: add it to Lutris or Heroic like any other Wine version, and run a UWP game the way you run any Windows game. Each [release](https://github.com/geoffwoollams/wine-pogue/releases) has **`wine-pogue-runner-x86_64.tar.xz`**, the patched Wine with DXVK and vkd3d-proton built in. Nothing else needs setting up: Wine reads the app's `AppxManifest.xml` itself as it starts.
+wine-pogue is also a Wine runner: add it to Lutris or Heroic like any other Wine version, and run a UWP game the way you run any Windows game. Each [release](https://github.com/geoffwoollams/wine-pogue/releases) has **`wine-pogue-x86_64.tar.xz`**, the patched Wine with DXVK and vkd3d-proton built in. Nothing else needs setting up: Wine reads the app's `AppxManifest.xml` itself as it starts.
 
 It is for 64-bit Linux on x86-64, and runs 64-bit, 32-bit and ARM apps.
 
 Everything is in the runner, Electron for web pages included; no Wine Gecko is needed. Wine doesn't offer to download Mono when it's missing; `WINE_UWP_ADDON_DOWNLOAD=1` brings the dialog back.
 
 ```bash
-wget https://github.com/geoffwoollams/wine-pogue/releases/latest/download/wine-pogue-runner-x86_64.tar.xz
+wget https://github.com/geoffwoollams/wine-pogue/releases/latest/download/wine-pogue-x86_64.tar.xz
 mkdir -p ~/.local/share/lutris/runners/wine
-tar -xJf wine-pogue-runner-x86_64.tar.xz -C ~/.local/share/lutris/runners/wine      # Lutris
+tar -xJf wine-pogue-x86_64.tar.xz -C ~/.local/share/lutris/runners/wine      # Lutris
 mkdir -p ~/.config/heroic/tools/wine
-tar -xJf wine-pogue-runner-x86_64.tar.xz -C ~/.config/heroic/tools/wine             # Heroic
+tar -xJf wine-pogue-x86_64.tar.xz -C ~/.config/heroic/tools/wine             # Heroic
 ```
 
 The archive holds one folder, `wine-<version>` (for example `wine-12.0-rc3-pogue20`), which is the name Lutris and Heroic list it under; restart the launcher so it lists the new version. Step by step:
@@ -131,7 +131,7 @@ The archive holds one folder, `wine-<version>` (for example `wine-12.0-rc3-pogue
 
 ```bash
 mkdir -p ~/.local/share/lutris/runners/wine
-curl -L https://github.com/geoffwoollams/wine-pogue/releases/latest/download/wine-pogue-runner-x86_64.tar.xz | tar -xJ -C ~/.local/share/lutris/runners/wine
+curl -L https://github.com/geoffwoollams/wine-pogue/releases/latest/download/wine-pogue-x86_64.tar.xz | tar -xJ -C ~/.local/share/lutris/runners/wine
 ```
 
 The Flatpak version of Lutris keeps its runners in `~/.var/app/net.lutris.Lutris/data/lutris/runners/wine` instead. Then add the game:
@@ -144,7 +144,7 @@ The Flatpak version of Lutris keeps its runners in `~/.var/app/net.lutris.Lutris
 
 ```bash
 mkdir -p ~/.config/heroic/tools/wine
-curl -L https://github.com/geoffwoollams/wine-pogue/releases/latest/download/wine-pogue-runner-x86_64.tar.xz | tar -xJ -C ~/.config/heroic/tools/wine
+curl -L https://github.com/geoffwoollams/wine-pogue/releases/latest/download/wine-pogue-x86_64.tar.xz | tar -xJ -C ~/.config/heroic/tools/wine
 ```
 
 The Flatpak version of Heroic uses `~/.var/app/com.heroicgameslauncher.hgl/config/heroic/tools/wine` instead. Then **Add Game** (the **+** in the library), choose **Windows** and the executable as above, and in the game's settings pick `wine-<version>` as its **Wine version**.

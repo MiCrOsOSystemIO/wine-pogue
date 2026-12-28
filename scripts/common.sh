@@ -112,12 +112,10 @@ GE_ARM64_VERSION="GE-Proton11-19"
 GE_ARM64="${GE_ARM64:-$ARM64/ge/$GE_ARM64_VERSION-aarch64}"
 FFMPEG_ROOT_ARM64="$ARM64/obj/$(basename "$FFMPEG_ROOT")"
 RELEASE_REPO="${UWP_RELEASE_REPO:-geoffwoollams/wine-pogue}"   # GitHub repository whose releases Pogue downloads
-RELEASE_ASSET="wine-pogue-x86_64.tar.xz"
-OLD_RELEASE_ASSET="wine-uwp-x86_64.tar.xz"                   # its name before 12.0-rc1-pogue13; neither is made since pogue15 (runners only)
 # the same Wine as a runner for Pogue, Lutris, Heroic and other launchers (make-runner.sh), one for each kind of computer,
 # with everything in it; each archive has one folder, the name launchers list it under
-RUNNER_ASSET="wine-pogue-runner-x86_64.tar.xz"               # wine-12.0-rc3-pogue20: 64-bit, 32-bit and ARM apps, web pages (Electron)
-RUNNER_ARM64_ASSET="wine-pogue-runner-aarch64.tar.xz"        # wine-12.0-rc3-pogue20-aarch64: the same for ARM64 Linux
+RUNNER_ASSET="wine-pogue-x86_64.tar.xz"               # wine-12.0-rc3-pogue20: 64-bit, 32-bit and ARM apps, web pages (Electron)
+RUNNER_ARM64_ASSET="wine-pogue-aarch64.tar.xz"        # wine-12.0-rc3-pogue20-aarch64: the same for ARM64 Linux
 # Pogue 0.8 and older look for the runner with web pages under this name, which no release has since the -gecko and
 # -64only runners became one. 1 publishes the x86_64 runner under it too (the same archive), with an empty
 # share/wine/gecko, by which those Pogues tell that web pages work. Without it they stay on the wine-pogue they have until
