@@ -1,0 +1,58 @@
+Subject: twinapi.appcore: Call all AcceleratorKeyActivated handlers and block SC_KEYMENU except Alt+Space
+
+Matches the upstream fix described by geoffwoollams in PR #16:
+- Halo Wars 2 subscribes to AcceleratorKeyActivated twice; the first handler
+  marks Shift, Ctrl, Alt and F10 as handled, which previously stopped
+  raise_accelerator() from invoking the game's second handler. Invoke every
+  registered handler while keeping virtual keys generic (VK_SHIFT, VK_CONTROL,
+  VK_MENU).
+- Intercept WM_SYSCOMMAND with SC_KEYMENU in core_window_proc and stage_proc so
+  Alt/F10 cannot activate an invisible Win32 menu bar and freeze input, while
+  still allowing Alt+Space to open the window menu.
+diff --git a/dlls/twinapi.appcore/core_gen.c b/dlls/twinapi.appcore/core_gen.c
+--- a/dlls/twinapi.appcore/core_gen.c
++++ b/dlls/twinapi.appcore/core_gen.c
+@@ -3896,6 +3896,9 @@
+     if (stage_hwnd && ((msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) || msg == WM_MOUSELEAVE ||
+                        (msg >= WM_POINTERUPDATE && msg <= WM_POINTERHWHEEL)))
+         return DefWindowProcW(hwnd, msg, wparam, lparam);
++    /* CoreWindow apps have no Win32 menu bar: prevent Alt/F10 from entering SC_KEYMENU and stealing focus
++     * while keeping Alt+Space (window menu), Alt+F4 and other DefWindowProcW system commands intact. */
++    if (msg == WM_SYSCOMMAND && (wparam & 0xfff0) == SC_KEYMENU && lparam != VK_SPACE) return 0;
+     if (window && core_input_message(hwnd, msg, wparam, lparam, &window->ICoreWindow_iface))
+     {
+         if (msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP || msg == WM_ACTIVATE || msg == WM_SIZE || msg == WM_SHOWWINDOW)
+@@ -4329,6 +4332,9 @@
+         if (cursor_clipped != created_hwnd) overlay_pointer(created_hwnd, (short)HIWORD(lparam) + rect.top, msg == WM_LBUTTONDOWN);
+         break;
+     }
++    /* CoreWindow apps have no Win32 menu bar: prevent Alt/F10 from entering SC_KEYMENU and stealing focus
++     * while keeping Alt+Space (window menu), Alt+F4 and other DefWindowProcW system commands intact. */
++    if (msg == WM_SYSCOMMAND && (wparam & 0xfff0) == SC_KEYMENU && lparam != VK_SPACE) return 0;
+     /* the app's pointer (mouse, touch, pen) and keys: as the window's (core_window_proc) */
+     if (!(msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) && !(msg >= WM_KEYFIRST && msg <= WM_KEYLAST) &&
+         !(msg >= WM_POINTERUPDATE && msg <= WM_POINTERHWHEEL) && msg != WM_MOUSELEAVE && msg != WM_TIMER)
+diff --git a/dlls/twinapi.appcore/core_input_gen.c b/dlls/twinapi.appcore/core_input_gen.c
+--- a/dlls/twinapi.appcore/core_input_gen.c
++++ b/dlls/twinapi.appcore/core_input_gen.c
+@@ -1530,7 +1530,10 @@
+ 
+     if (!handlers[EV_ACCELERATOR].n || FAILED(ICoreWindow_get_Dispatcher(sender, &dispatcher))) return FALSE;
+     count = handler_list(EV_ACCELERATOR, &list);
+-    for (i = 0; i < count && !handled; i++)
++    /* Invoke every AcceleratorKeyActivated handler even if an earlier one sets Handled:
++     * apps like Halo Wars 2 subscribe twice and the first handler marks modifiers/F10 handled
++     * before the game's own keyboard input handler runs. */
++    for (i = 0; i < count; i++)
+     {
+         struct accel_args *args = calloc(1, sizeof(*args));
+         if (!args) break;
+@@ -1543,7 +1546,7 @@
+         ITypedEventHandler_CoreDispatcher_AcceleratorKeyEventArgs_Invoke(
+                 (ITypedEventHandler_CoreDispatcher_AcceleratorKeyEventArgs *)list[i], dispatcher,
+                 &args->IAcceleratorKeyEventArgs_iface);
+-        handled = args->handled;
++        if (args->handled) handled = TRUE;
+         IAcceleratorKeyEventArgs_Release(&args->IAcceleratorKeyEventArgs_iface);
+     }
+     handler_list_free(list, count);
